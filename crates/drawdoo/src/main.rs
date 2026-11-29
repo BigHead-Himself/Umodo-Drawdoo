@@ -1,1 +1,1214 @@
-fn main() {}
+//! Drawdoo for Windows. One process (mutex `Local\Drawdoo`), a hidden window
+//! of class `Drawdoo` that takes commands (message 0x8541; AutoHotkey's
+//! CapsLock & d / f / g, Mindoo's capture asks for the state), the hook
+//! thread, the two see-through layers, and the files.
+//!
+//! Commands (wParam of 0x8541; lParam: a window to post the state to, 0x8542,
+//! wParam = bits 1 active, 2 visible, 4 peeking, 8 has objects):
+//! 0 hello (AutoHotkey started or reloaded: the hooks are set again),
+//! 1 CapsLock & d: on / off, 2 CapsLock & f down: hide / show (while active:
+//! hidden while held), 3 CapsLock & f up, 4 CapsLock & g: on with a new file,
+//! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value).
+//!
+//! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
+//! [--replay SCRIPT --shots DIR]`.
+
+#![windows_subsystem = "windows"]
+
+mod hooks;
+mod layers;
+mod render;
+mod store;
+mod sys;
+mod targets;
+
+use drawdoo_core::editor::{self as ed, Effect, Editor, FileNav, Input, Ui};
+use drawdoo_core::model::{Monitor, Space};
+use layers::{Layer, Painter};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use skia_safe::{Canvas, IRect};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use sys::wide;
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::Threading as T;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+const MSG_CMD: u32 = 0x8541;
+const MSG_STATE: u32 = 0x8542;
+const CLASS: &str = "Drawdoo";
+
+thread_local! {
+    static CMDS: RefCell<VecDeque<(usize, isize)>> = const { RefCell::new(VecDeque::new()) };
+    static BITS: Cell<u32> = const { Cell::new(0) };
+}
+
+static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn log(what: &str) {
+    if let Some(p) = LOG_PATH.get() {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{} {what}", sys::now_ms());
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+struct Settings {
+    /// Where the drawdoos are kept.
+    dir: String,
+    select_radius: f64,
+    extend_zone: f64,
+    curve_zone: f64,
+    thickness: f64,
+    arrow_thickness: f64,
+    rect_curvature: f64,
+    handle_step: f64,
+    bar_height: f64,
+    batch_radius: f64,
+    /// Seconds between setting the hooks again while active.
+    rehook_seconds: f64,
+    /// Look up what shapes point at (window, UI element).
+    targets: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        let c = ed::Config::default();
+        let dir = if Path::new(r"O:\Mindoos").is_dir() {
+            r"O:\Mindoos\Drawdoos".to_string()
+        } else {
+            std::env::var("USERPROFILE").map(|h| format!(r"{h}\Documents\Drawdoos")).unwrap_or_else(|_| r"C:\Drawdoos".into())
+        };
+        Settings {
+            dir,
+            select_radius: c.select_radius,
+            extend_zone: c.extend_zone,
+            curve_zone: c.curve_zone,
+            thickness: c.thickness,
+            arrow_thickness: c.arrow_thickness,
+            rect_curvature: c.rect_curvature,
+            handle_step: c.handle_step,
+            bar_height: c.bar_height,
+            batch_radius: c.batch_radius,
+            rehook_seconds: 5.0,
+            targets: true,
+        }
+    }
+}
+
+const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes in full-HD pixels, times the screen's scale).
+# dir: where the drawdoos are kept (drawdoo-#####.json + .ops.jsonl, events.jsonl)
+# select_radius: 16      # a point's selection zone (smaller between close points)
+# extend_zone: 70        # an extremity's insert zone
+# curve_zone: 28         # a curve's insert zone
+# thickness: 2           # new lines and shapes
+# arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %)
+# rect_curvature: 0.15   # D's corners
+# handle_step: 0.04      # the wheel's handle, per notch, of the segment's length
+# bar_height: 300        # the popup bar
+# batch_radius: 40       # C's circle
+# rehook_seconds: 5      # the hooks set again while active (AutoHotkey reloads)
+# targets: true          # look up what shapes point at (window, UI element)
+";
+
+impl Settings {
+    fn editor(&self) -> ed::Config {
+        ed::Config {
+            select_radius: self.select_radius,
+            extend_zone: self.extend_zone,
+            curve_zone: self.curve_zone,
+            thickness: self.thickness,
+            arrow_thickness: self.arrow_thickness,
+            rect_curvature: self.rect_curvature,
+            handle_step: self.handle_step,
+            bar_height: self.bar_height,
+            batch_radius: self.batch_radius,
+            ..ed::Config::default()
+        }
+    }
+}
+
+struct Args {
+    cmd: Option<usize>,
+    ahk: isize,
+    test: bool,
+    dir: Option<PathBuf>,
+    app_dir: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    shots: Option<PathBuf>,
+}
+
+fn args() -> Args {
+    let mut a = Args { cmd: None, ahk: 0, test: false, dir: None, app_dir: None, replay: None, shots: None };
+    let v: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < v.len() {
+        let next = v.get(i + 1).cloned().unwrap_or_default();
+        match v[i].as_str() {
+            "--cmd" => {
+                a.cmd = next.parse().ok();
+                i += 1;
+            }
+            "--ahk" => {
+                a.ahk = next.parse().unwrap_or(0);
+                i += 1;
+            }
+            "--test" => a.test = true,
+            "--dir" => {
+                a.dir = Some(next.into());
+                i += 1;
+            }
+            "--app-dir" => {
+                a.app_dir = Some(next.into());
+                i += 1;
+            }
+            "--replay" => {
+                a.replay = Some(next.into());
+                i += 1;
+            }
+            "--shots" => {
+                a.shots = Some(next.into());
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    a
+}
+
+unsafe extern "system" fn msg_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    match msg {
+        MSG_CMD => {
+            if wparam == 10 {
+                return BITS.with(|b| b.get()) as F::LRESULT;
+            }
+            CMDS.with(|c| c.borrow_mut().push_back((wparam, lparam)));
+            unsafe { W::PostMessageW(hwnd, W::WM_NULL, 0, 0) };
+            return 0;
+        }
+        W::WM_DISPLAYCHANGE => {
+            CMDS.with(|c| c.borrow_mut().push_back((100, 0)));
+        }
+        W::WM_ENDSESSION if wparam != 0 => {
+            CMDS.with(|c| c.borrow_mut().push_back((9, 0)));
+        }
+        _ => {}
+    }
+    unsafe { W::DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn message_window() -> F::HWND {
+    unsafe {
+        let name = wide(CLASS);
+        let class = W::WNDCLASSEXW {
+            cbSize: std::mem::size_of::<W::WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(msg_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: sys::module(),
+            hIcon: null_mut(),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: name.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        W::RegisterClassExW(&class);
+        W::CreateWindowExW(W::WS_EX_TOOLWINDOW, name.as_ptr(), name.as_ptr(), W::WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), sys::module(), null())
+    }
+}
+
+/// A command for the Drawdoo already running; false when none runs.
+fn forward(cmd: usize, ahk: isize) -> bool {
+    let name = wide(CLASS);
+    let h = unsafe { W::FindWindowW(name.as_ptr(), null()) };
+    if h.is_null() {
+        return false;
+    }
+    unsafe { W::PostMessageW(h, MSG_CMD, cmd, ahk) };
+    true
+}
+
+struct App {
+    editor: Editor,
+    store: store::Store,
+    settings: Settings,
+    app_dir: PathBuf,
+    msg_hwnd: F::HWND,
+    draw: Layer,
+    edit: Layer,
+    draw_p: Painter,
+    edit_p: Painter,
+    renderer: render::Renderer,
+    screens: Vec<sys::Screen>,
+    desktop: [i32; 4],
+    active: bool,
+    visible: bool,
+    peek: bool,
+    listener: isize,
+    keys: HashSet<u16>,
+    save_due: Option<Instant>,
+    rehook_at: Vec<Instant>,
+    next_rehook: Instant,
+    lookups: Option<std::sync::mpsc::Sender<targets::Job>>,
+    pending_lookups: usize,
+    veil_back_at: Option<Instant>,
+    replay: bool,
+    last_render: Instant,
+}
+
+fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
+    Space { kind: "screen".into(), desktop, monitors: screens.iter().map(|s| Monitor { rect: s.rect, work: s.work, scale: s.scale, primary: s.primary }).collect() }
+}
+
+fn rect_union(a: Option<[f64; 4]>, b: [f64; 4]) -> Option<[f64; 4]> {
+    Some(match a {
+        Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+        None => b,
+    })
+}
+
+impl App {
+    fn new(a: &Args) -> Result<App, String> {
+        let app_dir = a.app_dir.clone().unwrap_or_else(|| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Users\Public".into())).join("Umodo").join("Drawdoo"));
+        std::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+        let _ = LOG_PATH.set(app_dir.join("drawdoo.log"));
+        let cfg_path = app_dir.join("config.yaml");
+        if !cfg_path.exists() {
+            let _ = std::fs::write(&cfg_path, DEFAULT_SETTINGS);
+        }
+        let settings: Settings = std::fs::read_to_string(&cfg_path).ok().and_then(|t| serde_norway::from_str::<Option<Settings>>(&t).map_err(|e| log(&format!("config.yaml: {e}"))).ok().flatten()).unwrap_or_default();
+        let dir = a.dir.clone().unwrap_or_else(|| PathBuf::from(&settings.dir));
+        let store = store::Store::new(dir)?;
+        let screens = sys::screens();
+        let desktop = sys::desktop();
+        let now = sys::now_ms();
+        let (doc, ops) = match store.list().last() {
+            Some(e) => store.load(&e.path).unwrap_or_else(|err| {
+                log(&format!("could not read {}: {err}", e.path.display()));
+                (store.new_doc(now, screen_space(&screens, desktop)), Vec::new())
+            }),
+            None => (store.new_doc(now, screen_space(&screens, desktop)), Vec::new()),
+        };
+        let mut editor = Editor::new(doc, ops, settings.editor());
+        editor.now = now;
+        let draw = Layer::new("Drawdoo", desktop, true, false)?;
+        let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
+        let (w, h) = (draw.w, draw.h);
+        let msg_hwnd = message_window();
+        Ok(App {
+            editor,
+            store,
+            settings,
+            app_dir,
+            msg_hwnd,
+            draw,
+            edit,
+            draw_p: Painter::new(w, h),
+            edit_p: Painter::new(w, h),
+            renderer: render::Renderer::default(),
+            screens,
+            desktop,
+            active: false,
+            visible: true,
+            peek: false,
+            listener: a.ahk,
+            keys: HashSet::new(),
+            save_due: None,
+            rehook_at: Vec::new(),
+            next_rehook: Instant::now(),
+            lookups: None,
+            pending_lookups: 0,
+            veil_back_at: None,
+            replay: a.replay.is_some(),
+            last_render: Instant::now(),
+        })
+    }
+
+    fn file_label(&self) -> String {
+        let d = &self.editor.doc;
+        if d.number == 0 { "a new drawdoo".into() } else { d.name.clone() }
+    }
+
+    fn event(&self, ev: &str, extra: Value) {
+        self.store.event(sys::now_ms(), ev, &self.editor.doc, extra);
+    }
+
+    /// The state for AutoHotkey (0x8542), Mindoo's capture (state.json) and command 10.
+    fn publish(&mut self) {
+        let d = &self.editor.doc;
+        let bits = self.active as u32 | (self.visible as u32) << 1 | (self.peek as u32) << 2 | ((!d.objects.is_empty()) as u32) << 3;
+        BITS.with(|b| b.set(bits));
+        if self.listener != 0 {
+            unsafe { W::PostMessageW(self.listener as F::HWND, MSG_STATE, bits as usize, self.msg_hwnd as isize) };
+        }
+        let path = (d.number != 0).then(|| self.store.snapshot_path(&d.name));
+        let state = json!({
+            "pid": std::process::id(), "active": self.active, "visible": self.visible, "peek": self.peek,
+            "file": if d.number == 0 { Value::Null } else { json!(d.name) }, "number": d.number,
+            "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
+            "events": self.store.dir.join("events.jsonl").display().to_string(),
+            "objects": d.objects.len(), "t": sys::now_ms(),
+        });
+        let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
+    }
+
+    fn update_screen_at(&mut self, x: i32, y: i32) {
+        let s = sys::screen_at(&self.screens, x, y);
+        let sc = [s.work[0] as f64, s.work[1] as f64, s.work[2] as f64, s.work[3] as f64];
+        if self.editor.scale != s.scale || self.editor.screen != sc {
+            self.editor.scale = s.scale;
+            self.editor.screen = sc;
+            self.editor.dirty = true;
+        }
+        let d = self.desktop;
+        self.editor.desktop = [d[0] as f64, d[1] as f64, d[2] as f64, d[3] as f64];
+    }
+
+    /// The screens changed: new layers the size of the new desktop.
+    fn refresh_screens(&mut self) {
+        let desktop = sys::desktop();
+        self.screens = sys::screens();
+        if desktop != self.desktop {
+            self.desktop = desktop;
+            match (Layer::new("Drawdoo", desktop, !self.active || self.replay, false), Layer::new("Drawdoo editing", desktop, true, true)) {
+                (Ok(d), Ok(e)) => {
+                    self.draw = d;
+                    self.edit = e;
+                    self.draw_p = Painter::new(self.draw.w, self.draw.h);
+                    self.edit_p = Painter::new(self.edit.w, self.edit.h);
+                }
+                (Err(e), _) | (_, Err(e)) => log(&format!("new layers failed: {e}")),
+            }
+        }
+        self.editor.doc.space = screen_space(&self.screens, self.desktop);
+        self.editor.dirty = true;
+        self.draw_p.invalidate();
+        self.edit_p.invalidate();
+    }
+
+    fn activate(&mut self) {
+        if self.active {
+            hooks::rehook();
+            return;
+        }
+        self.refresh_screens();
+        self.active = true;
+        self.visible = true;
+        self.peek = false;
+        if !self.replay {
+            hooks::set_active(true);
+            self.draw.set_click_through(false);
+        }
+        self.draw.show();
+        self.draw.raise();
+        self.edit.show();
+        self.edit.raise();
+        let (x, y) = sys::cursor();
+        self.update_screen_at(x, y);
+        self.editor.now = sys::now_ms();
+        self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+        let fg = sys::foreground();
+        let fi = sys::window_info(fg);
+        if !self.replay && sys::elevated_above_us(fg) {
+            self.editor.toast(format!("{} runs as administrator: its keys don't reach Drawdoo (the mouse does)", fi.exe), 4000);
+        } else {
+            let n = self.editor.doc.objects.len();
+            let label = self.file_label();
+            self.editor.toast(format!("Drawdoo · {label}{} · Esc leaves", if n > 0 { format!(" · {n} object{}", if n == 1 { "" } else { "s" }) } else { String::new() }), 1800);
+        }
+        self.next_rehook = Instant::now() + Duration::from_secs_f64(self.settings.rehook_seconds.max(1.0));
+        self.event("activated", json!({"foreground": {"title": fi.title, "exe": fi.exe}}));
+        self.publish();
+        self.force_render();
+        log(&format!("activated ({})", self.file_label()));
+    }
+
+    fn deactivate(&mut self, hide: bool) {
+        if !self.active {
+            if hide && self.visible {
+                self.set_visible(false);
+            }
+            return;
+        }
+        self.editor.cancel_all();
+        self.editor.effects.clear();
+        sys::clip_cursor(None);
+        self.active = false;
+        self.peek = false;
+        hooks::set_active(false);
+        self.draw.set_click_through(true);
+        self.edit.hide();
+        if hide {
+            self.visible = false;
+        }
+        self.flush();
+        self.event("deactivated", json!({"hidden": hide}));
+        self.publish();
+        self.force_render();
+        log("deactivated");
+    }
+
+    fn set_visible(&mut self, on: bool) {
+        self.visible = on;
+        self.event(if on { "shown" } else { "hidden" }, json!({}));
+        self.publish();
+        self.force_render();
+    }
+
+    fn force_render(&mut self) {
+        self.draw_p.invalidate();
+        self.edit_p.invalidate();
+        self.editor.dirty = true;
+        self.render();
+    }
+
+    fn flush(&mut self) {
+        self.save_due = None;
+        let was_new = self.editor.doc.number == 0;
+        let e = &mut self.editor;
+        if let Err(err) = self.store.save(&mut e.doc, &mut e.history, &e.targets) {
+            log(&format!("save failed: {err}"));
+            self.editor.toast(format!("Drawdoo could not save: {err}"), 4000);
+        }
+        if was_new && self.editor.doc.number != 0 {
+            self.event("file", json!({"created": true, "path": self.store.snapshot_path(&self.editor.doc.name).display().to_string()}));
+            self.publish();
+        }
+    }
+
+    fn switch_to(&mut self, doc: drawdoo_core::model::Doc, ops: Vec<drawdoo_core::ops::Op>) {
+        self.flush();
+        self.store.leave(&self.editor.doc, &self.editor.history);
+        self.editor.replace_doc(doc, ops);
+        let n = self.editor.doc.objects.len();
+        let label = self.file_label();
+        self.editor.toast(format!("{label} · {n} object{}", if n == 1 { "" } else { "s" }), 1600);
+        self.event("file", json!({"path": (self.editor.doc.number != 0).then(|| self.store.snapshot_path(&self.editor.doc.name).display().to_string())}));
+        self.publish();
+        self.force_render();
+    }
+
+    fn new_file(&mut self) {
+        let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
+        self.switch_to(d, Vec::new());
+    }
+
+    fn open_file(&mut self, nav: FileNav) {
+        self.flush();
+        let list = self.store.list();
+        let cur = self.editor.doc.number;
+        let target = match nav {
+            FileNav::Previous => list.iter().rev().find(|e| cur == 0 || e.number < cur),
+            FileNav::Next => list.iter().find(|e| cur != 0 && e.number > cur),
+            FileNav::Latest => list.last(),
+        };
+        let Some(t) = target.cloned() else {
+            let msg = match nav {
+                FileNav::Previous => "No earlier drawdoo",
+                FileNav::Next => "No later drawdoo",
+                FileNav::Latest => "No drawdoos yet",
+            };
+            self.editor.toast(msg, 1200);
+            return;
+        };
+        if t.number == cur {
+            self.editor.toast(format!("{} is the latest", t.name), 1200);
+            return;
+        }
+        match self.store.load(&t.path) {
+            Ok((doc, ops)) => self.switch_to(doc, ops),
+            Err(e) => self.editor.toast(format!("Could not open {}: {e}", t.name), 3000),
+        }
+    }
+
+    fn rename_file(&mut self, wanted: &str) {
+        let old = self.editor.doc.name.clone();
+        match self.store.rename(&self.editor.doc, wanted) {
+            Ok(name) => {
+                self.editor.file_renamed(&old, &name);
+                self.flush();
+                self.event("file", json!({"renamed": {"from": old, "to": name}}));
+                self.publish();
+            }
+            Err(e) => self.editor.toast(format!("Could not rename: {e}"), 2500),
+        }
+    }
+
+    fn command(&mut self, cmd: usize, lparam: isize) {
+        log(&format!("command {cmd}"));
+        if lparam != 0 && lparam != self.msg_hwnd as isize {
+            self.listener = lparam;
+        }
+        match cmd {
+            0 => {
+                // AutoHotkey started or reloaded: its hooks come first now; ours go on top again.
+                if self.active {
+                    hooks::rehook();
+                    let now = Instant::now();
+                    self.rehook_at = vec![now + Duration::from_millis(500), now + Duration::from_millis(2000)];
+                }
+                self.publish();
+            }
+            1 => {
+                if self.active { self.deactivate(false) } else { self.activate() }
+            }
+            2 => {
+                if self.active {
+                    self.peek = true;
+                    self.event("peek", json!({}));
+                    self.publish();
+                    self.force_render();
+                } else {
+                    let v = !self.visible;
+                    self.set_visible(v);
+                }
+            }
+            3 => {
+                if self.peek {
+                    self.peek = false;
+                    self.event("unpeek", json!({}));
+                    self.publish();
+                    self.force_render();
+                }
+            }
+            4 => {
+                self.new_file();
+                self.activate();
+            }
+            5 => self.activate(),
+            6 => self.deactivate(false),
+            7 => {
+                if self.active {
+                    self.deactivate(true)
+                } else {
+                    self.set_visible(false)
+                }
+            }
+            8 => self.set_visible(true),
+            9 => {
+                self.deactivate(false);
+                self.flush();
+                unsafe { W::PostQuitMessage(0) };
+            }
+            100 => self.refresh_screens(),
+            _ => {}
+        }
+    }
+
+    fn input(&mut self, raw: hooks::Raw) {
+        use hooks::Raw;
+        self.editor.now = sys::now_ms();
+        match raw {
+            Raw::FailSafe => {
+                log("the main thread did not answer for 3 s: the hooks let go");
+                self.deactivate(false);
+            }
+            _ if !self.active => {
+                if let Raw::Key { vk, down: false } = raw {
+                    self.keys.remove(&vk);
+                }
+            }
+            Raw::Key { vk, down } => {
+                if down {
+                    self.keys.insert(vk);
+                } else {
+                    self.keys.remove(&vk);
+                }
+                let text = down && self.editor.wants_text();
+                let chars = if text { sys::key_text(vk, &self.keys) } else { None };
+                self.editor.input(Input::Key { vk, down });
+                if let Some(s) = chars {
+                    if self.editor.wants_text() {
+                        for c in s.chars() {
+                            self.editor.input(Input::Char(c));
+                        }
+                    }
+                }
+            }
+            Raw::Button { b, down, x, y } => {
+                self.update_screen_at(x, y);
+                self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+                self.editor.input(Input::Button { b, down });
+            }
+            Raw::Move { x, y } => {
+                self.update_screen_at(x, y);
+                self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+            }
+            Raw::Wheel { notches } => self.editor.input(Input::Wheel { notches }),
+        }
+    }
+
+    fn effects(&mut self) {
+        let effects = std::mem::take(&mut self.editor.effects);
+        for e in effects {
+            match e {
+                Effect::Clip(r) => {
+                    if !self.replay {
+                        sys::clip_cursor(r)
+                    }
+                }
+                Effect::Warp(x, y) => {
+                    if !self.replay {
+                        sys::set_cursor(x, y)
+                    }
+                }
+                Effect::Saved => {
+                    if self.save_due.is_none() {
+                        self.save_due = Some(Instant::now() + Duration::from_millis(250));
+                    }
+                }
+                Effect::Targets(ids) => self.look_up(ids),
+                Effect::Deactivate { hide } => self.deactivate(hide),
+                Effect::OpenFile(nav) => self.open_file(nav),
+                Effect::RenameFile(name) => self.rename_file(&name),
+            }
+        }
+    }
+
+    fn look_up(&mut self, ids: Vec<u64>) {
+        if !self.settings.targets {
+            return;
+        }
+        if self.lookups.is_none() {
+            self.lookups = Some(targets::start(sys::thread_id()));
+        }
+        self.editor.prepare();
+        let jobs: Vec<targets::Job> = ids
+            .into_iter()
+            .map(|id| targets::Job { id, points: self.editor.probe_points(id).into_iter().map(|(at, p)| (at, [p.x, p.y])).collect() })
+            .filter(|j| !j.points.is_empty())
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        // The veil lets the lookup see what is under it, for a moment.
+        self.draw.set_click_through(true);
+        self.veil_back_at = Some(Instant::now() + Duration::from_millis(1500));
+        for j in jobs {
+            self.pending_lookups += 1;
+            if let Some(tx) = &self.lookups {
+                let _ = tx.send(j);
+            }
+        }
+    }
+
+    fn lookups_done(&mut self) {
+        for (id, t) in targets::take() {
+            self.pending_lookups = self.pending_lookups.saturating_sub(1);
+            self.editor.now = sys::now_ms();
+            self.editor.set_targets(id, t);
+        }
+        if self.pending_lookups == 0 {
+            self.veil_back();
+        }
+    }
+
+    fn veil_back(&mut self) {
+        self.veil_back_at = None;
+        if self.active && !self.replay {
+            self.draw.set_click_through(false);
+        }
+    }
+
+    /// Timers: saving, the toast's end, setting the hooks again.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if self.save_due.is_some_and(|t| t <= now) {
+            self.flush();
+            self.publish();
+        }
+        if self.veil_back_at.is_some_and(|t| t <= now) {
+            self.pending_lookups = 0;
+            self.veil_back();
+        }
+        if let Some((_, until)) = &self.editor.toast {
+            if *until <= sys::now_ms() {
+                self.editor.toast = None;
+                self.editor.dirty = true;
+            }
+        }
+        if self.active && !self.replay {
+            let due: Vec<Instant> = self.rehook_at.iter().copied().filter(|t| *t <= now).collect();
+            if !due.is_empty() || (now >= self.next_rehook && !self.editor.busy()) {
+                self.rehook_at.retain(|t| *t > now);
+                self.next_rehook = now + Duration::from_secs_f64(self.settings.rehook_seconds.max(1.0));
+                hooks::rehook();
+            }
+        }
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        let now = Instant::now();
+        let mut next = now + Duration::from_millis(250);
+        for t in [self.save_due, self.veil_back_at].into_iter().flatten() {
+            next = next.min(t);
+        }
+        for t in &self.rehook_at {
+            next = next.min(*t);
+        }
+        next.saturating_duration_since(now).as_millis().clamp(1, 250) as u32
+    }
+
+    fn render(&mut self) {
+        if !self.editor.dirty {
+            return;
+        }
+        self.editor.dirty = false;
+        self.last_render = Instant::now();
+        self.editor.prepare();
+        let e = &self.editor;
+        let s = e.scale;
+        let (lx, ly) = (self.draw.x as f32, self.draw.y as f32);
+        let to_layer = |r: [f64; 4]| -> IRect { IRect::new((r[0] as f32 - lx).floor() as i32 - 2, (r[1] as f32 - ly).floor() as i32 - 2, (r[2] as f32 - lx).ceil() as i32 + 2, (r[3] as f32 - ly).ceil() as i32 + 2) };
+        let dynamic: Vec<u64> = e.dynamic().to_vec();
+        let live: Vec<u64> = e.doc.objects.iter().map(|o| o.id).collect();
+        self.renderer.retain(&live);
+
+        // The drawing layer: shown in recordings.
+        let strokes = self.visible && !self.peek;
+        if !strokes && !self.active {
+            self.draw.hide();
+        } else {
+            if e.doc.objects.is_empty() && !self.active && !self.replay {
+                self.draw.hide();
+            } else {
+                self.draw.show();
+            }
+            let key = e.base_version.wrapping_mul(8) + (strokes as u64) * 2 + self.active as u64;
+            let mut dyn_rect: Option<[f64; 4]> = None;
+            if strokes {
+                for id in &dynamic {
+                    if let Some(g) = e.geo(*id) {
+                        dyn_rect = rect_union(dyn_rect, [g.bbox[0] - 3.0 * s, g.bbox[1] - 3.0 * s, g.bbox[2] + 3.0 * s, g.bbox[3] + 3.0 * s]);
+                    }
+                }
+                if let Some((raw, w)) = e.preview() {
+                    for p in raw {
+                        let r = w / 2.0 + 3.0 * s;
+                        dyn_rect = rect_union(dyn_rect, [p.x - r, p.y - r, p.x + r, p.y + r]);
+                    }
+                }
+            }
+            let veil = self.active && !self.replay;
+            let renderer = &mut self.renderer;
+            let draw_base = |c: &Canvas| {
+                if veil {
+                    c.clear(skia_safe::Color::from_argb(1, 0, 0, 0));
+                }
+                if strokes {
+                    c.save();
+                    c.translate((-lx, -ly));
+                    for o in &e.doc.objects {
+                        if dynamic.contains(&o.id) {
+                            continue;
+                        }
+                        if let Some(g) = e.geo(o.id) {
+                            renderer.object(c, o, g, e.rev(o.id), s);
+                        }
+                    }
+                    c.restore();
+                }
+            };
+            // The base keeps its paths cached; the gesture's own objects change every frame anyway.
+            let dyn_irect = dyn_rect.map(to_layer);
+            {
+                let mut objs: Vec<&drawdoo_core::model::Object> = Vec::new();
+                if strokes {
+                    for id in &dynamic {
+                        if let Some(o) = e.doc.get(*id) {
+                            objs.push(o);
+                        }
+                    }
+                }
+                let preview = if strokes { e.preview() } else { None };
+                let mut cache2 = render::Renderer::default();
+                let draw_dyn = |c: &Canvas| {
+                    c.save();
+                    c.translate((-lx, -ly));
+                    for o in &objs {
+                        if let Some(g) = e.geo(o.id) {
+                            cache2.object(c, o, g, e.rev(o.id), s);
+                        }
+                    }
+                    if let Some((raw, w)) = preview {
+                        render::Renderer::default().preview(c, raw, w, s);
+                    }
+                    c.restore();
+                };
+                self.draw_p.paint(&mut self.draw, key, draw_base, dyn_irect, draw_dyn);
+            }
+        }
+
+        // The editing layer: points, dots, popups, menus; not in recordings.
+        if !self.active || self.peek {
+            self.edit.hide();
+            return;
+        }
+        self.edit.show();
+        let key = e.base_version;
+        let mut dyn_rect: Option<[f64; 4]> = None;
+        for id in &dynamic {
+            if let Some(o) = e.doc.get(*id) {
+                let b = o.point_bounds();
+                dyn_rect = rect_union(dyn_rect, [b[0] - 10.0 * s, b[1] - 10.0 * s, b[2] + 10.0 * s, b[3] + 10.0 * s]);
+            }
+        }
+        if let Some(h) = e.hint {
+            let p = match h {
+                ed::Hint::Extremity(p) | ed::Hint::Curve(p) => p,
+            };
+            dyn_rect = rect_union(dyn_rect, [p.x - 9.0 * s, p.y - 9.0 * s, p.x + 9.0 * s, p.y + 9.0 * s]);
+        }
+        let batch = e.batch_view();
+        if let Some((c, r, _)) = &batch {
+            dyn_rect = rect_union(dyn_rect, render::batch_rect(*c, *r, s));
+        }
+        let popup = e.popup();
+        if let Some(p) = &popup {
+            dyn_rect = rect_union(dyn_rect, render::popup_rect(p, s));
+        }
+        let ui_rect = match &e.ui {
+            Ui::Align(m) => Some(m.rect),
+            Ui::Color(p) => Some(p.rect),
+            Ui::Text(t) => Some(t.rect),
+            Ui::None => None,
+        };
+        if let Some(r) = ui_rect {
+            dyn_rect = rect_union(dyn_rect, [r[0] - 16.0 * s, r[1] - 16.0 * s, r[0] + r[2] + 16.0 * s, r[1] + r[3] + 18.0 * s]);
+        }
+        let toast = e.toast.as_ref().map(|(t, _)| t.clone());
+        if let Some(t) = &toast {
+            dyn_rect = rect_union(dyn_rect, render::toast_rect(t, e.screen, s));
+        }
+        let draw_base = |c: &Canvas| {
+            c.save();
+            c.translate((-lx, -ly));
+            for o in &e.doc.objects {
+                if !dynamic.contains(&o.id) {
+                    render::marks(c, o, e, s);
+                }
+            }
+            c.restore();
+        };
+        let cursor = e.cursor;
+        let draw_dyn = |c: &Canvas| {
+            c.save();
+            c.translate((-lx, -ly));
+            for id in &dynamic {
+                if let Some(o) = e.doc.get(*id) {
+                    render::marks(c, o, e, s);
+                }
+            }
+            if let Some(h) = e.hint {
+                render::hint(c, h, s);
+            }
+            if let Some((ctr, r, under)) = &batch {
+                render::batch(c, *ctr, *r, under, s);
+            }
+            if let Some(p) = &popup {
+                render::popup(c, p, s);
+            }
+            match &e.ui {
+                Ui::Align(m) => render::menu(c, m, cursor, s),
+                Ui::Color(p) => render::color_panel(c, p, cursor),
+                Ui::Text(t) => render::text_field(c, t, s),
+                Ui::None => {}
+            }
+            if let Some(t) = &toast {
+                render::toast(c, t, e.screen, s);
+            }
+            c.restore();
+        };
+        self.edit_p.paint(&mut self.edit, key, draw_base, dyn_rect.map(to_layer), draw_dyn);
+    }
+
+    fn run(&mut self) {
+        let mut msg: W::MSG = unsafe { std::mem::zeroed() };
+        loop {
+            hooks::alive();
+            let t = self.timeout_ms();
+            unsafe { W::MsgWaitForMultipleObjects(0, null(), 0, t, W::QS_ALLINPUT) };
+            let mut input_ready = false;
+            let mut targets_ready = false;
+            while unsafe { W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_REMOVE) } != 0 {
+                if msg.message == W::WM_QUIT {
+                    return;
+                }
+                if msg.hwnd.is_null() {
+                    match msg.message {
+                        hooks::WM_INPUT_READY => input_ready = true,
+                        targets::WM_TARGETS_DONE => targets_ready = true,
+                        _ => {}
+                    }
+                    continue;
+                }
+                unsafe {
+                    W::TranslateMessage(&msg);
+                    W::DispatchMessageW(&msg);
+                }
+            }
+            hooks::alive();
+            while let Some((c, l)) = CMDS.with(|q| q.borrow_mut().pop_front()) {
+                self.command(c, l);
+                if c == 9 {
+                    return;
+                }
+            }
+            if input_ready {
+                for raw in hooks::take() {
+                    self.input(raw);
+                    self.effects();
+                }
+            }
+            if targets_ready {
+                self.lookups_done();
+                self.effects();
+            }
+            self.tick();
+            self.render();
+        }
+    }
+}
+
+// ------------------------------------------------------------------ replay (tests without the hooks)
+
+fn key_code(name: &str) -> Option<u16> {
+    let n = name.to_ascii_lowercase();
+    if n.len() == 1 {
+        let c = n.chars().next()?.to_ascii_uppercase();
+        if c.is_ascii_alphanumeric() {
+            return Some(c as u16);
+        }
+    }
+    Some(match n.as_str() {
+        "space" => ed::vk::SPACE,
+        "tab" => ed::vk::TAB,
+        "esc" => ed::vk::ESC,
+        "enter" => ed::vk::ENTER,
+        "ctrl" => ed::vk::LCTRL,
+        "shift" => ed::vk::LSHIFT,
+        "alt" => ed::vk::LALT,
+        "vkc0" => ed::vk::OEM3,
+        "delete" => ed::vk::DELETE,
+        "insert" => ed::vk::INSERT,
+        "backspace" => ed::vk::BACK,
+        "f1" => ed::vk::F1,
+        "f2" => ed::vk::F2,
+        "f3" => ed::vk::F3,
+        _ => return None,
+    })
+}
+
+/// Saves both layers over four backgrounds (white, light grey, Blender grey, dark), as one PNG.
+fn shot(app: &mut App, path: &Path) {
+    let (w, h) = (app.draw.w, app.draw.h);
+    let Some(mut surf) = skia_safe::surfaces::raster_n32_premul((w, h)) else { return };
+    let c = surf.canvas();
+    let bands = [skia_safe::Color::WHITE, skia_safe::Color::from_rgb(0xbd, 0xbd, 0xbd), skia_safe::Color::from_rgb(0x3d, 0x3d, 0x3d), skia_safe::Color::from_rgb(0x1e, 0x1e, 0x1e)];
+    for (i, col) in bands.iter().enumerate() {
+        let mut p = skia_safe::Paint::default();
+        p.set_color(*col);
+        c.draw_rect(skia_safe::Rect::from_xywh(i as f32 * w as f32 / 4.0, 0.0, w as f32 / 4.0 + 1.0, h as f32), &p);
+    }
+    let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+    for layer in [&mut app.draw, &mut app.edit] {
+        if !layer.shown() {
+            continue;
+        }
+        let row = (w * 4) as usize;
+        let px = layer.pixels().to_vec();
+        if let Some(img) = skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&px), row) {
+            c.draw_image(&img, (0, 0), None);
+        }
+    }
+    if let Some(data) = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None) {
+        let _ = std::fs::write(path, data.as_bytes());
+    }
+}
+
+fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), String> {
+    let text = std::fs::read_to_string(script).map_err(|e| e.to_string())?;
+    app.activate();
+    let feed = |app: &mut App, ev: Input| {
+        app.editor.now = sys::now_ms();
+        if let Input::Move { x, y } = ev {
+            app.update_screen_at(x as i32, y as i32);
+        }
+        app.editor.input(ev);
+        app.effects();
+    };
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let Some(&op) = w.first() else { continue };
+        let num = |i: usize| w.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+        match op {
+            "#" => {}
+            "move" => feed(app, Input::Move { x: num(1), y: num(2) }),
+            "down" | "up" => {
+                if let Some(k) = w.get(1).and_then(|k| key_code(k)) {
+                    feed(app, Input::Key { vk: k, down: op == "down" });
+                }
+            }
+            "key" => {
+                if let Some(k) = w.get(1).and_then(|k| key_code(k)) {
+                    feed(app, Input::Key { vk: k, down: true });
+                    feed(app, Input::Key { vk: k, down: false });
+                }
+            }
+            "press" | "release" => {
+                let b = match w.get(1).copied().unwrap_or("L") {
+                    "R" => ed::Btn::R,
+                    "M" => ed::Btn::M,
+                    _ => ed::Btn::L,
+                };
+                feed(app, Input::Button { b, down: op == "press" });
+            }
+            "drag" => {
+                // drag KEY|L|R|M x0 y0 x1 y1
+                let (x0, y0, x1, y1) = (num(2), num(3), num(4), num(5));
+                let who = w.get(1).copied().unwrap_or("L");
+                feed(app, Input::Move { x: x0, y: y0 });
+                let (down, up): (Input, Input) = match who {
+                    "L" | "R" | "M" => {
+                        let b = match who {
+                            "R" => ed::Btn::R,
+                            "M" => ed::Btn::M,
+                            _ => ed::Btn::L,
+                        };
+                        (Input::Button { b, down: true }, Input::Button { b, down: false })
+                    }
+                    k => {
+                        let k = key_code(k).unwrap_or(ed::vk::A);
+                        (Input::Key { vk: k, down: true }, Input::Key { vk: k, down: false })
+                    }
+                };
+                feed(app, down);
+                for s in 1..=24 {
+                    let t = s as f64 / 24.0;
+                    feed(app, Input::Move { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t });
+                    app.render();
+                }
+                feed(app, up);
+            }
+            "circle" => {
+                // circle KEY cx cy r: a free-hand loop
+                let k = key_code(w.get(1).copied().unwrap_or("q")).unwrap_or(ed::vk::Q);
+                let (cx, cy, r) = (num(2), num(3), num(4));
+                feed(app, Input::Move { x: cx + r, y: cy });
+                feed(app, Input::Key { vk: k, down: true });
+                for s in 0..=120 {
+                    let a = s as f64 / 120.0 * std::f64::consts::TAU * 0.95;
+                    let wob = 1.0 + 0.03 * (a * 5.0).sin();
+                    feed(app, Input::Move { x: cx + r * wob * a.cos(), y: cy + r * wob * a.sin() });
+                }
+                feed(app, Input::Key { vk: k, down: false });
+            }
+            "wheel" => feed(app, Input::Wheel { notches: num(1) }),
+            "type" => {
+                for c in line.splitn(2, ' ').nth(1).unwrap_or("").chars() {
+                    feed(app, Input::Char(c));
+                }
+            }
+            "wait" => {
+                let end = Instant::now() + Duration::from_millis(num(1) as u64);
+                while Instant::now() < end {
+                    app.tick();
+                    app.render();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            "shot" => {
+                app.editor.dirty = true;
+                app.render();
+                if let Some(dir) = shots {
+                    let _ = std::fs::create_dir_all(dir);
+                    shot(app, &dir.join(format!("{}.png", w.get(1).unwrap_or(&"shot"))));
+                }
+            }
+            "lookups" => {
+                // Waits for the target lookups to come back.
+                let end = Instant::now() + Duration::from_millis(3000);
+                while app.pending_lookups > 0 && Instant::now() < end {
+                    let mut msg: W::MSG = unsafe { std::mem::zeroed() };
+                    while unsafe { W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_REMOVE) } != 0 {
+                        if !msg.hwnd.is_null() {
+                            unsafe {
+                                W::TranslateMessage(&msg);
+                                W::DispatchMessageW(&msg);
+                            }
+                        }
+                    }
+                    app.lookups_done();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            _ => log(&format!("replay: what is \"{line}\"?")),
+        }
+        app.render();
+    }
+    app.deactivate(true);
+    app.flush();
+    Ok(())
+}
+
+fn main() {
+    let a = args();
+    if let Some(cmd) = a.cmd {
+        if a.replay.is_none() && forward(cmd, a.ahk) {
+            return;
+        }
+    }
+    let name = wide(if a.replay.is_some() || a.test { "Local\\DrawdooTest" } else { "Local\\Drawdoo" });
+    let mutex = unsafe { T::CreateMutexW(null(), 1, name.as_ptr()) };
+    if !mutex.is_null() && unsafe { F::GetLastError() } == F::ERROR_ALREADY_EXISTS {
+        if let Some(cmd) = a.cmd {
+            forward(cmd, a.ahk);
+        }
+        return;
+    }
+    sys::dpi_aware();
+    std::panic::set_hook(Box::new(|info| {
+        // Never leave the keyboard trapped: the hooks let go, and the process ends (which removes them).
+        hooks::release_all();
+        sys::clip_cursor(None);
+        log(&format!("panic: {info}"));
+        std::process::exit(3);
+    }));
+    let mut app = match App::new(&a) {
+        Ok(app) => app,
+        Err(e) => {
+            sys::message_box(&format!("Drawdoo could not start: {e}"));
+            return;
+        }
+    };
+    log(&format!("started (pid {}, files in {})", std::process::id(), app.store.dir.display()));
+    if let Some(script) = &a.replay {
+        hooks::start(sys::thread_id(), true);
+        if let Err(e) = replay(&mut app, script, a.shots.as_deref()) {
+            log(&format!("replay failed: {e}"));
+        }
+        hooks::stop();
+        return;
+    }
+    hooks::start(sys::thread_id(), a.test);
+    app.event("started", json!({"pid": std::process::id()}));
+    app.publish();
+    if let Some(cmd) = a.cmd {
+        app.command(cmd, a.ahk);
+    }
+    app.run();
+    app.deactivate(false);
+    app.flush();
+    app.event("quit", json!({}));
+    hooks::stop();
+}

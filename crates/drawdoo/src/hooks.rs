@@ -1,0 +1,324 @@
+//! The low-level keyboard and mouse hooks, on a thread of their own that does
+//! nothing else, so a busy drawing thread never slows the computer's input.
+//!
+//! While Drawdoo is active the hooks swallow every key and button and the
+//! wheel, and hand them to the main thread, with these exceptions:
+//! - CapsLock, and whatever is pressed while it is held, go on to AutoHotkey
+//!   (CapsLock & d/f/g reach Drawdoo through AutoHotkey; Mindoo's CapsLock
+//!   keys keep working while you draw);
+//! - a key going up whose going down was passed on is passed on too (the
+//!   CapsLock & d that turned Drawdoo on);
+//! - a key going up whose going down was swallowed is swallowed too, even
+//!   after Drawdoo went inactive;
+//! - keys and clicks sent by other programs pass (AutoHotkey's Send), except
+//!   the tests' own, marked ones.
+//! Pointer moves always pass (the pointer must move); they are handed over too.
+//!
+//! The main thread proves it is alive (`alive`); if it stops for 3 seconds the
+//! hooks let everything through, so a stuck Drawdoo can never trap the
+//! keyboard. Hooks installed last are called first, so the hooks are set
+//! again on each activation, when AutoHotkey says hello after a reload, and
+//! every few seconds while active.
+
+use drawdoo_core::editor::Btn;
+use std::collections::HashSet;
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::SeqCst};
+use windows_sys::Win32::Foundation as F;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+/// What the tests' own input carries (as in tools/drawdoo-feasibility).
+pub const TEST_MARK: usize = 0x0D0D_D00D;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Raw {
+    Key { vk: u16, down: bool },
+    Button { b: Btn, down: bool, x: i32, y: i32 },
+    Move { x: i32, y: i32 },
+    Wheel { notches: f64 },
+    /// The main thread stopped answering and the hooks let go.
+    FailSafe,
+}
+
+pub const WM_INPUT_READY: u32 = W::WM_APP + 40;
+const CMD_HOOK: u32 = W::WM_APP + 41;
+const CMD_UNHOOK: u32 = W::WM_APP + 42;
+const CMD_QUIT: u32 = W::WM_APP + 43;
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static TEST_ONLY: AtomicBool = AtomicBool::new(false);
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+static ALIVE: AtomicU64 = AtomicU64::new(0);
+static KB: AtomicIsize = AtomicIsize::new(0);
+static MS: AtomicIsize = AtomicIsize::new(0);
+static QUEUE: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
+
+struct State {
+    caps: bool,
+    swallowed: HashSet<u16>,
+    buttons: HashSet<u8>,
+    want_unhook: bool,
+}
+
+thread_local! {
+    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
+}
+
+fn push(e: Raw) {
+    if let Ok(mut q) = QUEUE.lock() {
+        q.push(e);
+    }
+    if !WAKE_PENDING.swap(true, SeqCst) {
+        unsafe { W::PostThreadMessageW(MAIN_THREAD.load(SeqCst), WM_INPUT_READY, 0, 0) };
+    }
+}
+
+/// Everything the hooks handed over since the last call.
+pub fn take() -> Vec<Raw> {
+    WAKE_PENDING.store(false, SeqCst);
+    QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// The main thread is alive (call it often: each turn of its loop and on a timer).
+pub fn alive() {
+    ALIVE.store(crate::sys::tick_ms(), SeqCst);
+}
+
+fn stale() -> bool {
+    crate::sys::tick_ms().saturating_sub(ALIVE.load(SeqCst)) > 3000
+}
+
+/// While active, the hooks take the input (they are set again each time).
+pub fn set_active(on: bool) {
+    ACTIVE.store(on, SeqCst);
+    let t = HOOK_THREAD.load(SeqCst);
+    if t != 0 {
+        unsafe { W::PostThreadMessageW(t, if on { CMD_HOOK } else { CMD_UNHOOK }, 0, 0) };
+    }
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(SeqCst)
+}
+
+/// Sets the hooks again, so they come before hooks set since (AutoHotkey reloaded).
+pub fn rehook() {
+    if ACTIVE.load(SeqCst) {
+        let t = HOOK_THREAD.load(SeqCst);
+        unsafe { W::PostThreadMessageW(t, CMD_HOOK, 0, 0) };
+    }
+}
+
+/// Lets everything through at once (a panic, the end).
+pub fn release_all() {
+    ACTIVE.store(false, SeqCst);
+}
+
+fn hooked() -> bool {
+    KB.load(SeqCst) != 0
+}
+
+fn set_hooks() {
+    unsafe {
+        let module = GetModuleHandleW(null());
+        // Old ones first, new ones straight after: the gap is a few microseconds on this thread.
+        for slot in [&KB, &MS] {
+            let old = slot.swap(0, SeqCst);
+            if old != 0 {
+                W::UnhookWindowsHookEx(old as W::HHOOK);
+            }
+        }
+        let kb = W::SetWindowsHookExW(W::WH_KEYBOARD_LL, Some(kbd_proc), module, 0);
+        let ms = W::SetWindowsHookExW(W::WH_MOUSE_LL, Some(mouse_proc), module, 0);
+        KB.store(kb as isize, SeqCst);
+        MS.store(ms as isize, SeqCst);
+    }
+}
+
+fn unhook() {
+    for slot in [&KB, &MS] {
+        let old = slot.swap(0, SeqCst);
+        if old != 0 {
+            unsafe { W::UnhookWindowsHookEx(old as W::HHOOK) };
+        }
+    }
+}
+
+/// Once inactive, the hooks go when no key or button they swallowed is still down.
+fn maybe_unhook(s: &mut State) {
+    if s.want_unhook && s.swallowed.is_empty() && s.buttons.is_empty() && !ACTIVE.load(SeqCst) {
+        s.want_unhook = false;
+        unhook();
+    }
+}
+
+fn key(vk: u16, down: bool) -> bool {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if vk == 0x14 {
+            s.caps = down;
+            return false;
+        }
+        let swallow = if down {
+            if !ACTIVE.load(SeqCst) || s.caps {
+                false
+            } else if stale() {
+                ACTIVE.store(false, SeqCst);
+                push(Raw::FailSafe);
+                false
+            } else {
+                s.swallowed.insert(vk);
+                push(Raw::Key { vk, down: true });
+                true
+            }
+        } else if s.swallowed.remove(&vk) {
+            push(Raw::Key { vk, down: false });
+            true
+        } else {
+            false
+        };
+        maybe_unhook(&mut s);
+        swallow
+    })
+}
+
+unsafe extern "system" fn kbd_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    if code == W::HC_ACTION as i32 {
+        let k = unsafe { &*(lparam as *const W::KBDLLHOOKSTRUCT) };
+        let marked = k.dwExtraInfo == TEST_MARK;
+        let injected = k.flags & W::LLKHF_INJECTED != 0;
+        let counts = if TEST_ONLY.load(SeqCst) { marked } else { marked || !injected };
+        if counts {
+            let down = matches!(wparam as u32, W::WM_KEYDOWN | W::WM_SYSKEYDOWN);
+            if key(k.vkCode as u16, down) {
+                return 1;
+            }
+        }
+    }
+    unsafe { W::CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let swallow = if down {
+            if !ACTIVE.load(SeqCst) || s.caps {
+                false
+            } else if stale() {
+                ACTIVE.store(false, SeqCst);
+                push(Raw::FailSafe);
+                false
+            } else {
+                s.buttons.insert(code);
+                push(Raw::Button { b, down: true, x, y });
+                true
+            }
+        } else if s.buttons.remove(&code) {
+            push(Raw::Button { b, down: false, x, y });
+            true
+        } else {
+            false
+        };
+        maybe_unhook(&mut s);
+        swallow
+    })
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    if code == W::HC_ACTION as i32 {
+        let m = unsafe { &*(lparam as *const W::MSLLHOOKSTRUCT) };
+        let marked = m.dwExtraInfo == TEST_MARK;
+        let injected = m.flags & W::LLMHF_INJECTED != 0;
+        let counts = if TEST_ONLY.load(SeqCst) { marked } else { marked || !injected };
+        let (x, y) = (m.pt.x, m.pt.y);
+        let msg = wparam as u32;
+        if msg == W::WM_MOUSEMOVE {
+            if ACTIVE.load(SeqCst) {
+                push(Raw::Move { x, y });
+            }
+        } else if counts {
+            let xb = ((m.mouseData >> 16) & 0xFFFF) as u16;
+            let ev = match msg {
+                W::WM_LBUTTONDOWN => Some((Btn::L, 1, true)),
+                W::WM_LBUTTONUP => Some((Btn::L, 1, false)),
+                W::WM_RBUTTONDOWN => Some((Btn::R, 2, true)),
+                W::WM_RBUTTONUP => Some((Btn::R, 2, false)),
+                W::WM_MBUTTONDOWN => Some((Btn::M, 3, true)),
+                W::WM_MBUTTONUP => Some((Btn::M, 3, false)),
+                W::WM_XBUTTONDOWN => Some((if xb == 1 { Btn::X1 } else { Btn::X2 }, 3 + xb as u8, true)),
+                W::WM_XBUTTONUP => Some((if xb == 1 { Btn::X1 } else { Btn::X2 }, 3 + xb as u8, false)),
+                _ => None,
+            };
+            if let Some((b, c, down)) = ev {
+                if button(b, c, down, x, y) {
+                    return 1;
+                }
+            } else if (msg == W::WM_MOUSEWHEEL || msg == W::WM_MOUSEHWHEEL) && ACTIVE.load(SeqCst) && !STATE.with(|s| s.borrow().caps) {
+                if msg == W::WM_MOUSEWHEEL {
+                    let d = ((m.mouseData >> 16) & 0xFFFF) as u16 as i16;
+                    push(Raw::Wheel { notches: d as f64 / 120.0 });
+                }
+                return 1;
+            }
+        }
+    }
+    unsafe { W::CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+/// Starts the hook thread. `test_only`: only the tests' marked input counts;
+/// the user's own keys and clicks always pass.
+pub fn start(main_thread: u32, test_only: bool) {
+    MAIN_THREAD.store(main_thread, SeqCst);
+    TEST_ONLY.store(test_only, SeqCst);
+    alive();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("hooks".into())
+        .spawn(move || unsafe {
+            let mut msg: W::MSG = std::mem::zeroed();
+            W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_NOREMOVE);
+            HOOK_THREAD.store(crate::sys::thread_id(), SeqCst);
+            let _ = tx.send(());
+            while W::GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                match msg.message {
+                    CMD_HOOK => {
+                        if ACTIVE.load(SeqCst) {
+                            STATE.with(|s| s.borrow_mut().want_unhook = false);
+                            set_hooks();
+                        }
+                    }
+                    CMD_UNHOOK => STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        if hooked() {
+                            s.want_unhook = true;
+                            maybe_unhook(&mut s);
+                        }
+                    }),
+                    CMD_QUIT => break,
+                    _ => {
+                        W::TranslateMessage(&msg);
+                        W::DispatchMessageW(&msg);
+                    }
+                }
+            }
+            unhook();
+        })
+        .expect("the hook thread starts");
+    let _ = rx.recv();
+}
+
+pub fn stop() {
+    ACTIVE.store(false, SeqCst);
+    let t = HOOK_THREAD.load(SeqCst);
+    if t != 0 {
+        unsafe { W::PostThreadMessageW(t, CMD_QUIT, 0, 0) };
+    }
+}
+
+pub fn installed() -> bool {
+    hooked()
+}

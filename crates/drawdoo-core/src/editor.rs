@@ -1384,7 +1384,10 @@ impl Editor {
         match l {
             L::A => self.press_a(m),
             L::Q => self.begin_free(m),
-            L::Z => self.gesture = Gesture::Arrow { main: m, start: p, obj: None, notches: 0.0 },
+            L::Z => {
+                self.begin_edit();
+                self.gesture = Gesture::Arrow { main: m, start: p, obj: None, notches: 0.0 };
+            }
             L::D => self.begin_rect(m, false, true),
             L::S => self.begin_rect(m, true, true),
             L::X => self.begin_delete(m, false),

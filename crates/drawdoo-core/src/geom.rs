@@ -346,30 +346,38 @@ pub fn head_len(thick: f64) -> f64 {
 /// The arrow head at the end of the samples; the samples are cut where the
 /// shaft should stop (inside the head, a third of the way from its base).
 pub fn arrow_head(samples: &mut Vec<Sample>, thick_end: f64, scale: f64) -> Option<Head> {
-    let tip = samples.last()?.p;
-    let len = head_len(thick_end / scale.max(0.1)) * scale.max(0.1);
-    let mut acc = 0.0;
-    let mut base = None;
-    for i in (0..samples.len().saturating_sub(1)).rev() {
-        acc += (samples[i + 1].p - samples[i].p).len();
-        if acc >= len {
-            base = Some(i);
-            break;
-        }
+    let n = samples.len();
+    if n < 2 {
+        return None;
     }
-    let i = base.unwrap_or(0);
-    let dir = (tip - samples[i].p).norm();
+    let tip = samples[n - 1].p;
+    let len = head_len(thick_end / scale.max(0.1)) * scale.max(0.1);
+    // The place `d` back along the curve from the tip: the point, the sample before it, how far past that sample.
+    let back_at = |s: &[Sample], d: f64| -> (V, usize, f64) {
+        let mut acc = 0.0;
+        for j in (0..s.len() - 1).rev() {
+            let seg = (s[j + 1].p - s[j].p).len();
+            if seg > 0.0 && acc + seg >= d {
+                let t = 1.0 - (d - acc) / seg;
+                return (s[j].p.lerp(s[j + 1].p, t), j, t);
+            }
+            acc += seg;
+        }
+        (s[0].p, 0, 0.0)
+    };
+    let (base, _, _) = back_at(samples, len);
+    let dir = (tip - base).norm();
     if dir.len() == 0.0 {
         return None;
     }
     let back = tip - dir * len;
     let half = len * 0.42;
-    let stop = back + dir * (len / 3.0);
-    let mut cut = samples.len() - 1;
-    while cut > 0 && (samples[cut].p - tip).len() < (stop - tip).len() {
-        cut -= 1;
-    }
-    samples.truncate(cut + 1);
+    // The shaft stops inside the head, a third of the way from its base to the tip, exactly there.
+    let (cut, j, t) = back_at(samples, len * 2.0 / 3.0);
+    let w = samples[j].w + (samples[(j + 1).min(n - 1)].w - samples[j].w) * t;
+    let edge = samples[(j + 1).min(n - 1)].edge;
+    samples.truncate(j + 1);
+    samples.push(Sample { p: cut, w, edge });
     Some(Head { tip, left: back + dir.perp() * half, right: back - dir.perp() * half })
 }
 

@@ -138,6 +138,7 @@ fn z_draws_an_arrow_with_its_thickness_preset() {
     assert_eq!((a.kind, a.arrow, a.points.len()), (Kind::Arrow, true, 3));
     let t: Vec<f64> = a.points.iter().map(|p| p.thickness).collect();
     assert_eq!(t, vec![1.0, 3.2, 4.0]);
+    assert_eq!(e.history.ops[0].note, "drew arrow-1");
     assert_eq!(e.point_state(a.points[2].id), PointState::Active);
     // Space+Z: back to a line.
     key(&mut e, vk::SPACE, true);
