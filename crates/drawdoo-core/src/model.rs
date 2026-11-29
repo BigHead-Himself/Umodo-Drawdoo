@@ -79,9 +79,6 @@ pub struct Object {
     /// Reserved for Curator's masks: none for now.
     #[serde(default)]
     pub fill: Option<[f64; 4]>,
-    /// Its name is shown above it, in the drawing (Space+N).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub show_name: bool,
     pub created: i64,
     pub modified: i64,
     pub points: Vec<Point>,
@@ -93,7 +90,7 @@ pub fn auto_name(kind: Kind, id: Id) -> String {
 
 impl Object {
     pub fn new(id: Id, kind: Kind, now: i64) -> Object {
-        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, show_name: false, created: now, modified: now, points: Vec::new() }
+        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new() }
     }
 
     /// Closed with at least 3 corners (fewer are drawn as an open object).
@@ -487,7 +484,15 @@ pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option
             let len = if e >= s { e - s + 1 } else { e + n - s + 1 };
             let before = if closed { Some((s + n - 1) % n) } else { s.checked_sub(1) };
             let after = if closed { Some((e + 1) % n) } else { (e + 1 < n).then_some(e + 1) };
-            let free: Vec<usize> = [before, after].into_iter().flatten().filter_map(new_of).collect();
+            let mut free: Vec<usize> = [before, after].into_iter().flatten().filter_map(new_of).collect();
+            // A free-hand line is meant to be smooth: its sharp corners (curvature 0) stay as they are,
+            // and its other points stay rounded (0.5 to 1).
+            let min_c = if o.kind == Kind::Free {
+                free.retain(|&i| g[i].curv > 0.0);
+                0.5
+            } else {
+                0.0
+            };
             if free.is_empty() {
                 continue;
             }
@@ -497,7 +502,7 @@ pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option
             // ...against the new one round the merged edge.
             let a = before.and_then(new_of).map(|x| x as isize).unwrap_or(-1);
             let keep_new = geom::edge_window(a - 1, 3, m, new_closed);
-            geom::refit_curvature(&target, &mut g, new_closed, &free, &keep_new, 0.5);
+            geom::refit_curvature(&target, &mut g, new_closed, &free, &keep_new, 0.5, min_c);
         }
         for (p, gp) in out.points.iter_mut().zip(&g) {
             if (p.curvature - gp.curv).abs() > 1e-12 {

@@ -9,7 +9,9 @@
 //! 1 CapsLock & d: on / off, 2 CapsLock & f down: hide / show (while active:
 //! hidden while held), 3 CapsLock & f up, 4 CapsLock & g: on with a new file,
 //! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value),
-//! 11 CapsLock alone while on: the cheat sheet on / off.
+//! 11 CapsLock alone while on: the cheat sheet on / off, 12 / 13 / 14 the
+//! artistic mode (glitchy pixels) on / off / switched (Mindoo's xplaindoo, later).
+//! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 artistic, 32 names.
 //!
 //! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
 //! [--replay SCRIPT --shots DIR]`.
@@ -52,12 +54,23 @@ thread_local! {
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Logs only when DRAWDOO_DEBUG is set.
-fn debug(what: &str) {
-    if std::env::var_os("DRAWDOO_DEBUG").is_some() {
-        log(what);
-    }
+static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn debug_on() -> bool {
+    *DEBUG.get_or_init(|| std::env::var_os("DRAWDOO_DEBUG").is_some())
 }
+
+/// Logs only when DRAWDOO_DEBUG is set (nothing is even formatted otherwise).
+macro_rules! debug {
+    ($($t:tt)*) => {
+        if debug_on() {
+            log(&format!($($t)*));
+        }
+    };
+}
+
+/// Draws at most this often (the screen shows 60 to 144 frames a second; a 1000 Hz mouse needn't be drawn 1000 times).
+const RENDER_GAP: Duration = Duration::from_millis(7);
 
 fn log(what: &str) {
     if let Some(p) = LOG_PATH.get() {
@@ -321,6 +334,10 @@ struct App {
     /// The selection last written to events.jsonl, and when to look again.
     sel_logged: Value,
     sel_check_at: Instant,
+    /// The cheat sheet laid out for (screen, side, scale).
+    cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
+    /// The view settings last saved (names, artistic): prefs.json.
+    views: (bool, bool),
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -358,6 +375,11 @@ impl App {
         };
         let mut editor = Editor::new(doc, ops, settings.editor());
         editor.now = now;
+        // The view settings stay as they were left (Space+N names, F4 artistic).
+        let prefs: Value = std::fs::read_to_string(app_dir.join("prefs.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        editor.names = prefs["names"].as_bool().unwrap_or(false);
+        editor.artistic = prefs["artistic"].as_bool().unwrap_or(false);
+        let views = (editor.names, editor.artistic);
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
         let (w, h) = (draw.w, draw.h);
@@ -393,6 +415,8 @@ impl App {
             last_warp: None,
             sel_logged: Value::Null,
             sel_check_at: Instant::now(),
+            cheat_cache: None,
+            views,
         })
     }
 
@@ -403,6 +427,23 @@ impl App {
 
     fn event(&self, ev: &str, extra: Value) {
         self.store.event(sys::now_ms(), ev, &self.editor.doc, extra);
+    }
+
+    /// Names (Space+N) or the artistic mode (F4) changed: kept in prefs.json, told to Mindoo.
+    fn views_changed(&mut self) {
+        let now = (self.editor.names, self.editor.artistic);
+        if now == self.views {
+            return;
+        }
+        if now.0 != self.views.0 {
+            self.event("names", json!({"on": now.0}));
+        }
+        if now.1 != self.views.1 {
+            self.event("artistic", json!({"on": now.1}));
+        }
+        self.views = now;
+        let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&json!({"names": now.0, "artistic": now.1})).unwrap_or_default());
+        self.publish();
     }
 
     /// Which object has the active point (and what is selected), written to
@@ -419,7 +460,7 @@ impl App {
     /// The state for AutoHotkey (0x8542), Mindoo's capture (state.json) and command 10.
     fn publish(&mut self) {
         let d = &self.editor.doc;
-        let bits = self.active as u32 | (self.visible as u32) << 1 | (self.peek as u32) << 2 | ((!d.objects.is_empty()) as u32) << 3;
+        let bits = self.active as u32 | (self.visible as u32) << 1 | (self.peek as u32) << 2 | ((!d.objects.is_empty()) as u32) << 3 | (self.editor.artistic as u32) << 4 | (self.editor.names as u32) << 5;
         BITS.with(|b| b.set(bits));
         if self.listener != 0 {
             unsafe { W::PostMessageW(self.listener as F::HWND, MSG_STATE, bits as usize, self.msg_hwnd as isize) };
@@ -430,7 +471,7 @@ impl App {
             "file": if d.number == 0 { Value::Null } else { json!(d.name) }, "number": d.number,
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
-            "objects": d.objects.len(), "t": sys::now_ms(),
+            "objects": d.objects.len(), "t": sys::now_ms(), "artistic": self.editor.artistic, "names": self.editor.names,
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
@@ -483,10 +524,6 @@ impl App {
             hooks::set_active(true);
             self.draw.set_click_through(false);
         }
-        self.draw.show();
-        self.draw.raise();
-        self.edit.show();
-        self.edit.raise();
         let (x, y) = sys::cursor();
         self.update_screen_at(x, y);
         self.editor.now = sys::now_ms();
@@ -505,7 +542,10 @@ impl App {
         self.sel_logged = Value::Null;
         self.log_selection();
         self.publish();
+        // Drawn first, then shown: a layer shown before it is drawn flashes its old picture.
         self.force_render();
+        self.draw.raise();
+        self.edit.raise();
         log(&format!("activated ({})", self.file_label()));
     }
 
@@ -687,6 +727,16 @@ impl App {
                     self.editor.dirty = true;
                 }
             }
+            12..=14 => {
+                let on = match cmd {
+                    12 => true,
+                    13 => false,
+                    _ => !self.editor.artistic,
+                };
+                self.editor.set_artistic(on);
+                self.views_changed();
+                self.force_render();
+            }
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -732,13 +782,13 @@ impl App {
             }
             Raw::Move { x, y } => {
                 if self.relative {
-                    debug(&format!("move {x} {y} while relative"));
+                    debug!("move {x} {y} while relative");
                 }
                 self.update_screen_at(x, y);
                 self.editor.input(Input::Move { x: x as f64, y: y as f64 });
             }
             Raw::Delta { dx, dy } => {
-                debug(&format!("delta {dx} {dy}"));
+                debug!("delta {dx} {dy}");
                 self.editor.input(Input::Delta { dx: dx as f64, dy: dy as f64 })
             }
             Raw::Wheel { notches } => self.editor.input(Input::Wheel { notches }),
@@ -750,7 +800,7 @@ impl App {
         for e in effects {
             match e {
                 Effect::Relative(on) => {
-                    debug(&format!("relative {on}"));
+                    debug!("relative {on}");
                     self.relative = on;
                     self.last_warp = None;
                     if !self.replay {
@@ -758,7 +808,7 @@ impl App {
                     }
                 }
                 Effect::Warp(x, y) => {
-                    debug(&format!("warp {x} {y} (cursor {:?})", sys::cursor()));
+                    debug!("warp {x} {y} (cursor {:?})", sys::cursor());
                     if self.relative {
                         self.last_warp = Some((x, y));
                     }
@@ -831,7 +881,7 @@ impl App {
             if let Some(w) = self.last_warp {
                 let c = sys::cursor();
                 if c != w {
-                    debug(&format!("pointer at {c:?}, put back at {w:?}"));
+                    debug!("pointer at {c:?}, put back at {w:?}");
                     sys::set_cursor(w.0, w.1);
                 }
             }
@@ -888,6 +938,9 @@ impl App {
         if self.relative {
             next = next.min(now + Duration::from_millis(15));
         }
+        if self.editor.dirty {
+            next = next.min(self.last_render + RENDER_GAP);
+        }
         next.saturating_duration_since(now).as_millis().clamp(1, 250) as u32
     }
 
@@ -899,14 +952,19 @@ impl App {
         self.last_render = Instant::now();
         self.editor.prepare();
         let cheat = if self.editor.cheat && self.active {
-            let l = render::cheat_layout(ed::CHEAT_SHEET, self.editor.screen, self.editor.cheat_right, self.editor.scale);
+            let sc = self.editor.screen;
+            let key = ([sc[0] as i64, sc[1] as i64, sc[2] as i64, sc[3] as i64], self.editor.cheat_right, self.editor.scale.to_bits());
+            if self.cheat_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+                self.cheat_cache = Some((key, render::cheat_layout(ed::CHEAT_SHEET, sc, self.editor.cheat_right, self.editor.scale)));
+            }
+            let l = &self.cheat_cache.as_ref().unwrap().1;
             self.editor.cheat_rect = Some(l.rect);
             self.editor.cheat_max_scroll = l.max_scroll;
             self.editor.cheat_scroll = self.editor.cheat_scroll.min(l.max_scroll);
-            Some(l)
+            true
         } else {
             self.editor.cheat_rect = None;
-            None
+            false
         };
         if self.active && !self.replay {
             let shape = self.editor.cursor_shape();
@@ -922,28 +980,26 @@ impl App {
 
         // The drawing layer: shown in recordings.
         let strokes = self.visible && !self.peek;
+        let art = e.artistic;
         if !strokes && !self.active {
             self.draw.hide();
         } else {
-            if e.doc.objects.is_empty() && !self.active && !self.replay {
-                self.draw.hide();
-            } else {
-                self.draw.show();
-            }
-            let key = e.base_version.wrapping_mul(8) + (strokes as u64) * 2 + self.active as u64;
+            let show_draw = !(e.doc.objects.is_empty() && !self.active && !self.replay);
+            let key = e.draw_version.wrapping_mul(16) + (art as u64) * 4 + (strokes as u64) * 2 + self.active as u64;
             let mut dyn_rect: Option<[f64; 4]> = None;
             if strokes {
+                let m = if art { render::art_margin(s) } else { 3.0 * s };
                 for id in &dynamic {
                     if let Some(g) = e.geo(*id) {
-                        dyn_rect = rect_union(dyn_rect, [g.bbox[0] - 3.0 * s, g.bbox[1] - 3.0 * s, g.bbox[2] + 3.0 * s, g.bbox[3] + 3.0 * s]);
-                        if let Some(r) = e.doc.get(*id).and_then(|o| render::name_rect(o, g, s)) {
+                        dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
+                        if let Some(r) = e.doc.get(*id).filter(|o| e.name_shown(o)).and_then(|o| render::name_rect(o, g, s)) {
                             dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
                         }
                     }
                 }
                 if let Some((raw, w)) = e.preview() {
                     for p in raw {
-                        let r = w / 2.0 + 3.0 * s;
+                        let r = w / 2.0 + m;
                         dyn_rect = rect_union(dyn_rect, [p.x - r, p.y - r, p.x + r, p.y + r]);
                     }
                 }
@@ -962,12 +1018,12 @@ impl App {
                             continue;
                         }
                         if let Some(g) = e.geo(o.id) {
-                            renderer.object(c, o, g, e.rev(o.id), s);
+                            if art { renderer.object_art(c, o, g, e.rev(o.id), s) } else { renderer.object(c, o, g, e.rev(o.id), s) }
                         }
                     }
                     // Names shown (Space+N) sit over every stroke.
                     for o in &e.doc.objects {
-                        if o.show_name && !dynamic.contains(&o.id) {
+                        if e.name_shown(o) && !dynamic.contains(&o.id) {
                             if let Some(g) = e.geo(o.id) {
                                 render::name_label(c, o, g, s);
                             }
@@ -994,21 +1050,22 @@ impl App {
                     c.translate((-lx, -ly));
                     for o in &objs {
                         if let Some(g) = e.geo(o.id) {
-                            cache2.object(c, o, g, e.rev(o.id), s);
+                            if art { cache2.object_art(c, o, g, e.rev(o.id), s) } else { cache2.object(c, o, g, e.rev(o.id), s) }
                         }
                     }
                     for o in &objs {
-                        if let Some(g) = e.geo(o.id) {
+                        if let (Some(g), true) = (e.geo(o.id), e.name_shown(o)) {
                             render::name_label(c, o, g, s);
                         }
                     }
                     if let Some((raw, w)) = preview {
-                        render::Renderer::default().preview(c, raw, w, s);
+                        if art { render::Renderer::default().preview_art(c, raw, w, s) } else { render::Renderer::default().preview(c, raw, w, s) }
                     }
                     c.restore();
                 };
                 self.draw_p.paint(&mut self.draw, key, draw_base, dyn_irect, draw_dyn);
             }
+            if show_draw { self.draw.show() } else { self.draw.hide() }
         }
 
         // The editing layer: points, dots, popups, menus; not in recordings.
@@ -1016,9 +1073,13 @@ impl App {
             self.edit.hide();
             return;
         }
-        self.edit.show();
         let key = e.base_version;
         let mut dyn_rect: Option<[f64; 4]> = None;
+        // In a curve's insert zone all its points show, however far from the pointer.
+        if let Some(o) = e.hover_curve().and_then(|id| e.doc.get(id)) {
+            let b = o.point_bounds();
+            dyn_rect = rect_union(dyn_rect, [b[0] - 12.0 * s, b[1] - 12.0 * s, b[2] + 12.0 * s, b[3] + 12.0 * s]);
+        }
         for id in &dynamic {
             if let Some(o) = e.doc.get(*id) {
                 let b = o.point_bounds();
@@ -1060,7 +1121,7 @@ impl App {
         if let Some(t) = &toast {
             dyn_rect = rect_union(dyn_rect, render::toast_rect(t, e.screen, s));
         }
-        let cheat = cheat.as_ref();
+        let cheat = if cheat { self.cheat_cache.as_ref().map(|(_, l)| l) } else { None };
         let cheat_scroll = e.cheat_scroll;
         let draw_base = |c: &Canvas| {
             c.save();
@@ -1106,6 +1167,7 @@ impl App {
             c.restore();
         };
         self.edit_p.paint(&mut self.edit, key, draw_base, dyn_rect.map(to_layer), draw_dyn);
+        self.edit.show();
     }
 
     fn run(&mut self) {
@@ -1145,13 +1207,16 @@ impl App {
                     self.input(raw);
                     self.effects();
                 }
+                self.views_changed();
             }
             if targets_ready {
                 self.lookups_done();
                 self.effects();
             }
             self.tick();
-            self.render();
+            if self.editor.dirty && self.last_render.elapsed() >= RENDER_GAP {
+                self.render();
+            }
         }
     }
 }
@@ -1294,6 +1359,7 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             "delta" => feed(app, Input::Delta { dx: num(1), dy: num(2) }),
             // CapsLock alone (AutoHotkey's command 11): the cheat sheet.
             "cheat" => app.command(11, 0),
+            "artistic" => app.command(14, 0),
             "cursorshot" => {
                 // The four-triangle pointer, 4 times as large, over a light and a dark band.
                 if let Some(dir) = shots {

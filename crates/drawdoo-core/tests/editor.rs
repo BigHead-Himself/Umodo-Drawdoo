@@ -553,15 +553,25 @@ fn tab_mbutton_selects_whole_objects_and_space_n_shows_their_names() {
     key(&mut e, vk::TAB, false);
     assert_eq!(e.selected().len(), 2);
     assert_eq!(e.doc.objects[0].points.len(), 2, "MButton with Tab deletes nothing");
+    // Space+N: names on; a selected object shows its name, and stops when nothing of it is selected.
+    let ops = e.history.ops.len();
     key(&mut e, vk::SPACE, true);
     tap(&mut e, vk::N);
     key(&mut e, vk::SPACE, false);
-    assert!(e.doc.objects[0].show_name);
-    assert_eq!(e.history.ops.last().unwrap().action, "names");
+    assert!(e.names);
+    assert_eq!(e.history.ops.len(), ops, "a view setting, not an edit");
+    let o = e.doc.objects[0].clone();
+    assert!(e.name_shown(&o));
+    let v0 = e.draw_version;
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    assert!(!e.name_shown(&o));
+    assert!(e.draw_version > v0, "the drawing is drawn again without the name");
     key(&mut e, vk::SPACE, true);
     tap(&mut e, vk::N);
     key(&mut e, vk::SPACE, false);
-    assert!(!e.doc.objects[0].show_name);
+    assert!(!e.names);
 }
 
 #[test]
@@ -622,8 +632,9 @@ fn unselected_points_show_near_the_pointer_only() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
     let o = e.doc.objects[0].clone();
-    // The start is unselected: hidden 100 px away, 6 px at 70 px, 12 px inside its selection zone.
-    mv(&mut e, 200.0, 100.0);
+    // The start is unselected: hidden 100 px away (and off the line), 6 px at 70 px, 12 px inside its
+    // selection zone.
+    mv(&mut e, 200.0, 200.0);
     assert_eq!(e.mark_size(&o, 0), 0.0);
     mv(&mut e, 170.0, 100.0);
     assert!((e.mark_size(&o, 0) - 6.0).abs() < 1e-9);
@@ -643,4 +654,119 @@ fn the_cheat_sheet_goes_on_the_side_with_less_drawing() {
     assert!(!e.cheat_right, "the drawing is on the right");
     e.toggle_cheat();
     assert!(!e.cheat);
+}
+
+#[test]
+fn selecting_redraws_the_drawing_only_while_names_are_on() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    let v0 = e.draw_version;
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    assert_eq!(e.draw_version, v0, "points are on the editing layer");
+    // Moving the pointer over empty screen draws nothing again.
+    mv(&mut e, 900.0, 900.0);
+    e.dirty = false;
+    mv(&mut e, 950.0, 900.0);
+    assert!(!e.dirty);
+    // Near a point it does (the point grows as the pointer comes).
+    mv(&mut e, 150.0, 140.0);
+    assert!(e.dirty);
+}
+
+#[test]
+fn in_a_curves_insert_zone_all_its_points_show_and_no_others() {
+    let mut e = ed();
+    // A long line with a middle point far from where the pointer will be, and another line nearby.
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (900.0, 100.0));
+    drag_btn(&mut e, Btn::L, (925.0, 100.0), (1300.0, 100.0));
+    drag_btn(&mut e, Btn::L, (500.0, 160.0), (700.0, 160.0));
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    let long = e.doc.objects[0].clone();
+    let other = e.doc.objects[1].clone();
+    // 10 px under the long line, at x 600: its insert zone (the green dot).
+    mv(&mut e, 600.0, 110.0);
+    assert_eq!(e.hover_curve(), Some(long.id));
+    for i in 0..long.points.len() {
+        assert!(e.mark_size(&long, i) >= 6.0, "point {i} of the long line shows");
+    }
+    // The other line's start (500, 160) is 50 px away, but hidden.
+    assert_eq!(e.mark_size(&other, 0), 0.0);
+    // Tab+LButton: every point of the nearest object, nothing else.
+    key(&mut e, vk::TAB, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::TAB, false);
+    assert_eq!(e.selected().len(), long.points.len());
+    assert!(long.points.iter().all(|p| e.point_state(p.id) != PointState::Unselected));
+}
+
+#[test]
+fn a_short_free_line_keeps_a_middle_point() {
+    let mut e = ed();
+    mv(&mut e, 100.0, 100.0);
+    key(&mut e, vk::Q, true);
+    for k in 1..=6 {
+        mv(&mut e, 100.0 + k as f64 * 2.0, 100.0);
+    }
+    key(&mut e, vk::Q, false);
+    let o = &e.doc.objects[0];
+    assert_eq!(o.points.len(), 3);
+    assert_eq!(o.points.iter().map(|p| p.thickness).collect::<Vec<_>>(), vec![1.0, 4.0, 1.0]);
+}
+
+#[test]
+fn space_while_drawing_a_square_moves_it_and_the_wheel_still_rounds_it() {
+    let mut e = ed();
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::S, true);
+    mv(&mut e, 550.0, 550.0);
+    // Space: the square follows the pointer instead of growing.
+    key(&mut e, vk::SPACE, true);
+    mv(&mut e, 600.0, 580.0);
+    mv(&mut e, 650.0, 600.0);
+    e.input(Input::Wheel { notches: 3.0 });
+    key(&mut e, vk::SPACE, false);
+    // Let go of Space: it grows again, from where it is now.
+    mv(&mut e, 660.0, 610.0);
+    key(&mut e, vk::S, false);
+    let o = &e.doc.objects[0];
+    // Centre moved by (100, 50) to (600, 550); half size 50 + 10.
+    assert_eq!(xy(&e, 0), vec![(540.0, 490.0), (660.0, 490.0), (660.0, 610.0), (540.0, 610.0)]);
+    assert!(o.points[0].curvature > Config::default().rect_curvature, "the wheel worked while moving");
+}
+
+#[test]
+fn shift_x_keeps_a_free_line_smooth() {
+    let mut e = ed();
+    let wave = |x: f64| 300.0 + 60.0 * (x / 90.0).sin() + 25.0 * (x / 37.0).cos();
+    mv(&mut e, 100.0, wave(100.0));
+    key(&mut e, vk::Q, true);
+    for k in 0..=400 {
+        let x = 100.0 + k as f64 * 2.0;
+        mv(&mut e, x, wave(x));
+    }
+    key(&mut e, vk::Q, false);
+    for _ in 0..4 {
+        key(&mut e, vk::LSHIFT, true);
+        tap(&mut e, vk::X);
+        key(&mut e, vk::LSHIFT, false);
+    }
+    let o = &e.doc.objects[0];
+    let n = o.points.len();
+    assert!(o.points[1..n - 1].iter().all(|p| p.curvature >= 0.5), "{:?}", o.points.iter().map(|p| p.curvature).collect::<Vec<_>>());
+}
+
+#[test]
+fn f4_switches_the_artistic_mode() {
+    let mut e = ed();
+    let v0 = e.draw_version;
+    tap(&mut e, vk::F4);
+    assert!(e.artistic);
+    assert!(e.draw_version > v0);
+    tap(&mut e, vk::F4);
+    assert!(!e.artistic);
 }

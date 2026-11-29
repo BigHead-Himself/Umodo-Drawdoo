@@ -7,6 +7,7 @@
 
 use drawdoo_core::editor::{ColorPanel, Editor, Geo, HSVA_MAX, Hint, Menu, PointState, PopupView, TextField};
 use drawdoo_core::geom::{self, Sample, V};
+use drawdoo_core::glitch::{self, Pix};
 use drawdoo_core::model::{Id, Object};
 use skia_safe::{Canvas, Color4f, Font, FontMgr, FontStyle, Paint, PaintStyle, Path, PathBuilder, Point, RRect, Rect, TileMode, Typeface, font::Edging, gradient};
 use std::collections::HashMap;
@@ -139,12 +140,57 @@ fn panel(c: &Canvas, r: Rect, s: f32) {
 #[derive(Default)]
 pub struct Renderer {
     cache: HashMap<Id, Cached>,
+    /// The artistic mode's pixels per object, by (rev, scale).
+    art: HashMap<Id, (u64, u64, Vec<Pix>)>,
+}
+
+/// Flat boxes: those lined up with the screen crisp (no smoothing), turned ones smoothed.
+pub fn draw_pixels(c: &Canvas, px: &[Pix]) {
+    for p in px {
+        let mut paint = Paint::new(hsv(p.color[0], p.color[1], p.color[2], p.color[3]), None);
+        if p.angle == 0.0 {
+            paint.set_anti_alias(false);
+            c.draw_rect(Rect::from_xywh((p.x - p.w / 2.0) as f32, (p.y - p.h / 2.0) as f32, p.w as f32, p.h as f32), &paint);
+        } else {
+            paint.set_anti_alias(true);
+            c.save();
+            c.translate((p.x as f32, p.y as f32));
+            c.rotate(p.angle.to_degrees() as f32, None);
+            c.draw_rect(Rect::from_xywh((-p.w / 2.0) as f32, (-p.h / 2.0) as f32, p.w as f32, p.h as f32), &paint);
+            c.restore();
+        }
+    }
+}
+
+/// How far the artistic mode's pixels may reach beyond an object's box (sprinkles, ghosts, streaks).
+pub fn art_margin(s: f64) -> f64 {
+    80.0 * s
 }
 
 impl Renderer {
     /// Forgets the paths of objects that are gone.
     pub fn retain(&mut self, live: &[Id]) {
         self.cache.retain(|id, _| live.contains(id));
+        self.art.retain(|id, _| live.contains(id));
+    }
+
+    /// The object in the artistic mode (F4): glitchy flat-colour pixels.
+    pub fn object_art(&mut self, c: &Canvas, o: &Object, g: &Geo, rev: u64, scale: f64) {
+        let e = self.art.entry(o.id).or_insert_with(|| (u64::MAX, 0, Vec::new()));
+        if e.0 != rev || e.1 != scale.to_bits() {
+            *e = (rev, scale.to_bits(), glitch::pixels(o, g, scale));
+        }
+        draw_pixels(c, &e.2);
+    }
+
+    /// A free-hand stroke while it is drawn, as pixels.
+    pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, scale: f64) {
+        let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0 }).collect();
+        let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
+        let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
+        let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
+        draw_pixels(c, &glitch::pixels(&o, &g, scale));
     }
 
     pub fn object(&mut self, c: &Canvas, o: &Object, g: &Geo, rev: u64, scale: f64) {
@@ -255,7 +301,7 @@ pub fn near_marks(c: &Canvas, near: &[(Id, V, f64)], ed: &Editor, s: f64) {
 /// highest point (between them when several are as high, as a rectangle's
 /// top corners), clear of the stroke. Left, top, right, bottom of the label.
 pub fn name_rect(o: &Object, g: &Geo, s: f64) -> Option<[f64; 4]> {
-    if !o.show_name || o.points.is_empty() {
+    if o.points.is_empty() {
         return None;
     }
     let top_y = o.points.iter().map(|p| p.y).fold(f64::MAX, f64::min);

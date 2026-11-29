@@ -545,8 +545,9 @@ pub fn gap_to(from: &[V], pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> boo
 
 /// Chooses the curvature of the points `free` (indices of `pts`) again so the
 /// curve on `keep`'s edges comes as close as it can to the points `target`
-/// (two rounds over the points, curvature 0 to 1 in tenths). The gap left.
-pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usize], keep: &dyn Fn(usize) -> bool, tol: f64) -> f64 {
+/// (two rounds over the points, curvature `min_c` to 1 in tenths). The gap left.
+#[allow(clippy::too_many_arguments)]
+pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usize], keep: &dyn Fn(usize) -> bool, tol: f64, min_c: f64) -> f64 {
     let mut best = gap_to(target, pts, closed, keep, tol);
     for _ in 0..2 {
         for &i in free {
@@ -557,7 +558,7 @@ pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usiz
             let mut best_c = keep_c;
             for k in 0..=10 {
                 let c = k as f64 / 10.0;
-                if (c - keep_c).abs() < 1e-9 {
+                if c < min_c - 1e-9 || (c - keep_c).abs() < 1e-9 {
                     continue;
                 }
                 pts[i].curv = c;
@@ -902,7 +903,7 @@ mod tests {
         let target = points_on(&pts, false, &|_| true, 0.5);
         let mut fewer = vec![pts[0], pts[2], pts[3]];
         fewer[1].curv = 0.7;
-        let g = refit_curvature(&target, &mut fewer, false, &[0, 1], &|_| true, 0.5);
+        let g = refit_curvature(&target, &mut fewer, false, &[0, 1], &|_| true, 0.5, 0.0);
         assert!(g < 0.6, "{g}");
         assert_eq!(fewer[1].curv, 0.0, "the corner at (100, 0) is sharp again");
     }

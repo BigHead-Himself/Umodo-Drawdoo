@@ -64,6 +64,7 @@ pub mod vk {
     pub const F1: u16 = 0x70;
     pub const F2: u16 = 0x71;
     pub const F3: u16 = 0x72;
+    pub const F4: u16 = 0x73;
     pub const LSHIFT: u16 = 0xA0;
     pub const RSHIFT: u16 = 0xA1;
     pub const LCTRL: u16 = 0xA2;
@@ -177,8 +178,8 @@ impl Default for Config {
             curvature_step: 0.1,
             bar_height: 300.0,
             batch_radius: 40.0,
-            fit_tolerance: 2.0,
-            free_smoothing: 4.0,
+            fit_tolerance: 4.0,
+            free_smoothing: 6.0,
             corner_degrees: 55.0,
             min_thickness: 1.0,
             max_thickness: 30.0,
@@ -201,18 +202,22 @@ pub enum CursorShape {
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Basics"),
     ("", "Points 16 px, line ends 18 px: press on one to select it, drag to move it."),
-    ("", "Blue dot: extend the line from its end (32 px). Green dot: insert on the curve (28 px)."),
+    ("", "Blue dot: extend the line from its end (32 px). Green dot: insert on the curve (28 px); its points show."),
     ("", "A press starts, letting go ends, Esc cancels. Leading keys can be let go once the main key is down."),
     ("", "Selected points are bright, the active one yellow. Unselected points show near the pointer."),
     ("#", "Drawing"),
-    ("A or Lmouse (drag)", "Select, move, extend, insert, or a new point / line"),
+    ("A (drag)", "Select, move, extend, insert, or a new point / line"),
+    ("Lmouse (drag)", "Same as above."),
     ("Space+A", "A new point or line, wherever you are"),
+    ("Space+Lmouse", "Same as above."),
     ("Wheel (while drawing)", "Bends the new segment (a middle point)"),
     ("Ctrl (after the press)", "Keeps the movement on the X or Y axis"),
+    ("Space (while drawing)", "The new object follows the pointer; let go to resize again"),
     ("Z (drag)", "Arrow: tail where pressed, head where let go"),
     ("D / S (drag)", "Rectangle / square; Wheel: rounder, to ellipse / circle"),
     ("Space+D / Space+S (drag)", "The same, from a corner instead of the centre"),
-    ("Q or Rmouse (drag)", "Free-hand line"),
+    ("Q (drag)", "Free-hand line"),
+    ("Rmouse (drag)", "Same as above."),
     ("#", "Changing"),
     ("1 (drag up/down)", "Curvature of the selected points"),
     ("2 (drag up/down)", "Thickness of the selected points"),
@@ -226,19 +231,28 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space (drag)", "Move the object nearest the pointer"),
     ("Space+Z", "Line to arrow, arrow to line"),
     ("F", "Close the active object, or join two selected ends"),
-    ("N / Space+N", "Rename the active object / show or hide names"),
+    ("N", "Rename the active object"),
+    ("Space+N", "Names on / off: selected objects show their names"),
     ("Insert", "Rename the file"),
+    ("F4", "Artistic mode: glitchy pixels instead of smooth strokes"),
     ("#", "Selecting"),
     ("Ctrl+Lmouse", "A point in or out of the selection"),
     ("Shift+Lmouse", "From the active point to this one"),
-    ("Ctrl+A / Alt+A", "Select all / none"),
+    ("Ctrl+A", "Select all"),
+    ("Alt+A", "Select none"),
+    ("Alt+Lmouse", "Same as above."),
     ("Alt+Q", "Only the active object's points"),
+    ("Tab+A", "All points of the nearest object, nothing else"),
+    ("Tab+Lmouse", "Same as above."),
     ("Tab+Mmouse", "All points of the selected objects"),
     ("Tab+Wheel", "Grow / shrink the selection"),
     ("#", "Deleting"),
-    ("X, Mmouse or Delete (drag)", "Delete points (an object may split)"),
-    ("Alt+X (drag)", "Dissolve points: their neighbours stay joined"),
-    ("Space+X (drag)", "Delete segments"),
+    ("X or Delete (drag)", "Delete points (an object may split)"),
+    ("Mmouse (drag)", "Same as above."),
+    ("Alt+X or Alt+Delete (drag)", "Dissolve points: their neighbours stay joined"),
+    ("Alt+Mmouse (drag)", "Same as above."),
+    ("Space+X or Space+Delete (drag)", "Delete segments"),
+    ("Space+Mmouse (drag)", "Same as above."),
     ("Shift+X (hold)", "Dissolve the least useful point, again every 0.5 s"),
     ("#", "Other"),
     ("C", "Batch mode: A select, Q deselect, X delete, Alt dissolve, S segments; Wheel size"),
@@ -389,6 +403,7 @@ enum L {
     F1,
     F2,
     F3,
+    F4,
     Other,
 }
 
@@ -531,6 +546,7 @@ fn logical(m: Main) -> (L, bool) {
                 vk::F1 => L::F1,
                 vk::F2 => L::F2,
                 vk::F3 => L::F3,
+                vk::F4 => L::F4,
                 _ => L::Other,
             },
             false,
@@ -607,6 +623,17 @@ pub struct Editor {
     pub cheat_rect: Option<[f64; 4]>,
     /// On the right of the screen (the side with less drawing).
     pub cheat_right: bool,
+    /// Space+N: the names of the objects with a selected point are shown above them (in the drawing).
+    pub names: bool,
+    /// F4: the drawing is shown as glitchy flat-colour pixels instead of smooth strokes (`glitch`).
+    pub artistic: bool,
+    /// Goes up whenever the drawing layer must be drawn again (objects, the gesture's own objects,
+    /// names shown, artistic mode); `base_version` covers the editing layer (points, selection).
+    pub draw_version: u64,
+    /// The object whose curve's insert zone the pointer is in (the green dot): its points all show.
+    hover_curve: Option<Id>,
+    /// Space pressed while drawing a new object: the object follows the pointer (from here) until Space goes up.
+    space_move: Option<V>,
 }
 
 impl Editor {
@@ -653,6 +680,11 @@ impl Editor {
             cheat_max_scroll: 0.0,
             cheat_rect: None,
             cheat_right: true,
+            names: false,
+            artistic: false,
+            draw_version: 1,
+            hover_curve: None,
+            space_move: None,
         };
         e.load_targets();
         e
@@ -736,10 +768,15 @@ impl Editor {
         if self.sel_set.contains(&p.id) {
             return self.sz(16.0);
         }
+        // In a curve's insert zone (the green dot): that object's points all show (6 px at least), no other's.
+        let curve = self.hover_curve;
+        if curve.is_some_and(|c| c != o.id) {
+            return 0.0;
+        }
         let d = p.p().dist(self.cursor);
         let far = self.sz(self.cfg.show_zone);
         if d > far {
-            return 0.0;
+            return if curve == Some(o.id) { self.sz(6.0) } else { 0.0 };
         }
         let r = self.sel_radius(o, i);
         if d <= r || far <= r {
@@ -754,8 +791,12 @@ impl Editor {
         let far = self.sz(self.cfg.show_zone);
         let mut out = Vec::new();
         for o in &self.doc.objects {
+            if self.hover_curve.is_some_and(|c| c != o.id) {
+                continue;
+            }
+            let all = self.hover_curve == Some(o.id);
             for (i, p) in o.points.iter().enumerate() {
-                if !self.sel_set.contains(&p.id) && (p.x - self.cursor.x).abs() <= far && (p.y - self.cursor.y).abs() <= far {
+                if !self.sel_set.contains(&p.id) && (all || ((p.x - self.cursor.x).abs() <= far && (p.y - self.cursor.y).abs() <= far)) {
                     let d = self.mark_size(o, i);
                     if d > 0.0 {
                         out.push((p.id, p.p(), d));
@@ -790,7 +831,27 @@ impl Editor {
             self.cheat_right = right <= left;
             self.cheat_scroll = 0.0;
         }
-        self.base_changed();
+        self.edit_changed();
+    }
+
+    /// The object whose curve's insert zone the pointer is in (its points all show).
+    pub fn hover_curve(&self) -> Option<Id> {
+        self.hover_curve
+    }
+
+    /// Whether the object's name is shown now (Space+N on, and it has a selected point).
+    pub fn name_shown(&self, o: &Object) -> bool {
+        self.names && o.points.iter().any(|p| self.sel_set.contains(&p.id))
+    }
+
+    /// F4 (and Mindoo's commands): the glitchy pixel look on or off.
+    pub fn set_artistic(&mut self, on: bool) {
+        if self.artistic != on {
+            self.artistic = on;
+            self.draw_version += 1;
+            self.dirty = true;
+            self.toast(if on { "Artistic mode: glitchy pixels (F4 back to smooth strokes)" } else { "Smooth strokes (F4: artistic mode)" }, 1500);
+        }
     }
 
     /// Which object has the active point, and what is selected: Mindoo logs it
@@ -973,6 +1034,7 @@ impl Editor {
         self.geo.remove(&id);
         self.rev += 1;
         self.revs.insert(id, self.rev);
+        self.draw_version += 1;
         self.dirty = true;
     }
 
@@ -984,13 +1046,30 @@ impl Editor {
             self.revs.insert(id, self.rev);
         }
         self.base_version += 1;
+        self.draw_version += 1;
         self.dirty = true;
         self.fix_selection();
     }
 
+    /// Both layers must be drawn again.
     fn base_changed(&mut self) {
         self.base_version += 1;
+        self.draw_version += 1;
         self.dirty = true;
+    }
+
+    /// Only the editing layer (points, menus, the cheat sheet).
+    fn edit_changed(&mut self) {
+        self.base_version += 1;
+        self.dirty = true;
+    }
+
+    /// The selection changed: the editing layer, and the drawing when names are shown.
+    fn sel_changed(&mut self) {
+        self.edit_changed();
+        if self.names {
+            self.draw_version += 1;
+        }
     }
 
     fn set_dynamic(&mut self, ids: Vec<Id>) {
@@ -1021,7 +1100,7 @@ impl Editor {
         self.sel = pts.to_vec();
         self.sel_set = pts.iter().copied().collect();
         self.active = active.or_else(|| pts.last().copied());
-        self.base_changed();
+        self.sel_changed();
     }
 
     fn select_add(&mut self, pt: Id, make_active: bool) {
@@ -1031,7 +1110,7 @@ impl Editor {
         if make_active {
             self.active = Some(pt);
         }
-        self.base_changed();
+        self.sel_changed();
     }
 
     fn deselect(&mut self, pt: Id) {
@@ -1040,7 +1119,7 @@ impl Editor {
             if self.active == Some(pt) {
                 self.active = self.sel.last().copied();
             }
-            self.base_changed();
+            self.sel_changed();
         }
     }
 
@@ -1049,7 +1128,7 @@ impl Editor {
             self.sel.clear();
             self.sel_set.clear();
             self.active = None;
-            self.base_changed();
+            self.sel_changed();
         }
     }
 
@@ -1169,7 +1248,9 @@ impl Editor {
         self.batch = None;
         self.hint = None;
         self.hover_pt = None;
+        self.hover_curve = None;
         self.space_at = None;
+        self.space_move = None;
         self.held.clear();
         self.vkc0_alone = false;
         self.dirty = true;
@@ -1343,6 +1424,10 @@ impl Editor {
         if k == vk::SPACE {
             let idle = !self.busy() && matches!(self.ui, Ui::None) && self.batch.is_none();
             self.space_at = idle.then_some(self.cursor);
+            // Space while a new object is being drawn: it follows the pointer instead of growing.
+            if matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. }) {
+                self.space_move = Some(self.cursor);
+            }
         } else {
             self.space_at = None;
         }
@@ -1379,6 +1464,7 @@ impl Editor {
         let was = self.held.remove(&k);
         if k == vk::SPACE {
             self.space_at = None;
+            self.space_move = None;
         }
         if k == vk::OEM3 {
             let alone = std::mem::take(&mut self.vkc0_alone);
@@ -1456,9 +1542,8 @@ impl Editor {
         if p == self.cursor {
             return;
         }
+        let old = self.cursor;
         self.cursor = p;
-        // Unselected points near the pointer grow and shrink with its distance.
-        self.dirty = true;
         if self.busy() {
             self.gesture_move(p);
             return;
@@ -1475,18 +1560,34 @@ impl Editor {
             }
         }
         if self.batch.is_some() || !matches!(self.ui, Ui::None) {
+            // The batch circle and a menu's highlight follow the pointer.
             self.hint = None;
             self.hover_pt = None;
+            self.hover_curve = None;
+            self.dirty = true;
             return;
         }
-        let (hint, hover) = match self.hit(p, true) {
-            Hit::Extend { at, .. } => (Some(Hint::Extremity(at)), None),
-            Hit::Curve { at, .. } => (Some(Hint::Curve(at)), None),
-            Hit::Point { pt, .. } => (None, Some(pt)),
-            Hit::Outer => (None, None),
+        let (hint, hover, curve) = match self.hit(p, true) {
+            Hit::Extend { at, .. } => (Some(Hint::Extremity(at)), None, None),
+            Hit::Curve { obj, at, .. } => (Some(Hint::Curve(at)), None, Some(obj)),
+            Hit::Point { pt, .. } => (None, Some(pt), None),
+            Hit::Outer => (None, None, None),
         };
+        let changed = hint != self.hint || hover != self.hover_pt || curve != self.hover_curve;
         self.hint = hint;
         self.hover_pt = hover;
+        self.hover_curve = curve;
+        // Drawn again only when something near the pointer looks different (unselected points grow and
+        // shrink with its distance): a pointer moving over empty screen costs nothing.
+        if changed || curve.is_some() || self.points_near(old) || self.points_near(p) {
+            self.dirty = true;
+        }
+    }
+
+    /// An unselected point near enough to `c` to be shown.
+    fn points_near(&self, c: V) -> bool {
+        let far = self.sz(self.cfg.show_zone + 2.0);
+        self.doc.objects.iter().any(|o| o.points.iter().any(|q| !self.sel_set.contains(&q.id) && (q.x - c.x).abs() <= far && (q.y - c.y).abs() <= far))
     }
 
     fn on_wheel(&mut self, notches: f64) {
@@ -1531,7 +1632,7 @@ impl Editor {
                     let s = (self.cheat_scroll - notches * 60.0 * self.scale).clamp(0.0, self.cheat_max_scroll.max(0.0));
                     if s != self.cheat_scroll {
                         self.cheat_scroll = s;
-                        self.base_changed();
+                        self.edit_changed();
                     }
                 }
             }
@@ -1717,6 +1818,7 @@ impl Editor {
                 (L::R, _) => self.begin_popup(m, BarKind::Rotate, true),
                 (L::E, _) => self.begin_popup(m, BarKind::Scale, true),
                 (L::X, Main::Btn(Btn::M)) => self.select_whole_objects(),
+                (L::A, _) => self.select_nearest_object(p),
                 _ => {}
             }
             return;
@@ -1772,6 +1874,10 @@ impl Editor {
             L::F1 => self.effects.push(Effect::OpenFile(FileNav::Previous)),
             L::F2 => self.effects.push(Effect::OpenFile(FileNav::Next)),
             L::F3 => self.effects.push(Effect::OpenFile(FileNav::Latest)),
+            L::F4 => {
+                let on = !self.artistic;
+                self.set_artistic(on);
+            }
             _ => {}
         }
     }
@@ -1825,9 +1931,27 @@ impl Editor {
     /// Space held and the pointer moved: the object whose curve (or lone
     /// point) is nearest where Space went down moves whole, whatever is selected.
     fn begin_object_drag(&mut self, at: V) {
+        let Some(id) = self.nearest_object(at) else { return };
+        self.begin_edit();
+        let pts: Vec<(Id, V)> = self.doc.get(id).map(|o| o.points.iter().map(|p| (p.id, p.p())).collect()).unwrap_or_default();
+        self.set_dynamic(vec![id]);
+        self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id) };
+    }
+
+    /// The object whose curve (or lone point) is nearest `at`, however far.
+    fn nearest_object(&mut self, at: V) -> Option<Id> {
         self.prepare();
         let mut best: Option<(f64, Id)> = None;
         for o in self.doc.objects.iter().rev() {
+            // Its box first: an object whose box is further than the best distance so far cannot win.
+            if let (Some(g), Some((bd, _))) = (self.geo.get(&o.id), best) {
+                let b = g.bbox;
+                let dx = (b[0] - at.x).max(at.x - b[2]).max(0.0);
+                let dy = (b[1] - at.y).max(at.y - b[3]).max(0.0);
+                if dx.hypot(dy) > bd {
+                    continue;
+                }
+            }
             let d = match self.geo.get(&o.id) {
                 Some(g) if o.points.len() >= 2 => geom::nearest_on(&g.samples, at, o.is_closed_shape()).0,
                 _ => o.points.iter().map(|p| p.p().dist(at)).fold(f64::MAX, f64::min),
@@ -1836,11 +1960,17 @@ impl Editor {
                 best = Some((d, o.id));
             }
         }
-        let Some((_, id)) = best else { return };
-        self.begin_edit();
-        let pts: Vec<(Id, V)> = self.doc.get(id).map(|o| o.points.iter().map(|p| (p.id, p.p())).collect()).unwrap_or_default();
-        self.set_dynamic(vec![id]);
-        self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id) };
+        best.map(|(_, id)| id)
+    }
+
+    /// Tab+LButton (Tab+A): every point of the object nearest the pointer, and nothing else; the
+    /// point nearest the pointer is the active one.
+    fn select_nearest_object(&mut self, at: V) {
+        let Some(id) = self.nearest_object(at) else { return };
+        let Some(o) = self.doc.get(id) else { return };
+        let pts: Vec<Id> = o.points.iter().map(|p| p.id).collect();
+        let act = o.points.iter().min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+        self.select_only(&pts, act);
     }
 
     fn begin_extend(&mut self, m: Main, obj: Id, at_start: bool, anchor: V) {
@@ -1982,25 +2112,13 @@ impl Editor {
         }
     }
 
-    /// Space+N: the names of the objects with a selected point shown above
-    /// them (in the drawing), or hidden again.
+    /// Space+N: names on or off: while on, the objects with a selected point show their names above
+    /// them (in the drawing, so in recordings), and only while they have one.
     fn toggle_names(&mut self) {
-        let objs = self.selected_objects();
-        if objs.is_empty() {
-            self.toast("Select points first: Space+N shows their objects' names", 1500);
-            return;
-        }
-        let show = objs.iter().any(|id| self.doc.get(*id).is_some_and(|o| !o.show_name));
-        self.edit(|e| {
-            let now = e.now;
-            for id in &objs {
-                if let Some(o) = e.doc.get_mut(*id) {
-                    o.show_name = show;
-                    o.modified = now;
-                }
-            }
-            Some(("names".into(), format!("{} the name{} of {}", if show { "showed" } else { "hid" }, if objs.len() == 1 { "" } else { "s" }, e.names(&objs))))
-        });
+        self.names = !self.names;
+        self.draw_version += 1;
+        self.dirty = true;
+        self.toast(if self.names { "Names on: selected objects show their names (Space+N: off)" } else { "Names off" }, 1500);
     }
 
     /// The curve nearest the pointer within the curve zone (Space+X).
@@ -2028,6 +2146,15 @@ impl Editor {
         let now = self.now;
         let drag = self.sz(self.cfg.drag_start);
         let step = self.cfg.handle_step;
+        if let Some(h) = self.space_move {
+            // Space held while drawing a new object: it follows the pointer (its size and the wheel's
+            // roundness stay); letting Space go resumes growing from where it is now.
+            let d = p - h;
+            self.space_move = Some(p);
+            if d.x != 0.0 || d.y != 0.0 {
+                self.translate_new(d);
+            }
+        }
         // The gestures that keep growing lists are handled in place (no copies at the mouse's rate).
         match &mut self.gesture {
             Gesture::Free { raw, path, t0, .. } => {
@@ -2248,7 +2375,7 @@ impl Editor {
                     let pid = self.doc.get(id).map(|o| o.points[near].id);
                     if self.active != pid {
                         self.active = pid;
-                        self.base_changed();
+                        self.sel_changed();
                     }
                     self.touched(id);
                 }
@@ -2259,13 +2386,46 @@ impl Editor {
         self.dirty = true;
     }
 
+    /// Moves the object being drawn (and where its drawing started) by `d`.
+    fn translate_new(&mut self, d: V) {
+        let obj = match &mut self.gesture {
+            Gesture::New { start, obj, .. } => {
+                *start = *start + d;
+                Some(*obj)
+            }
+            Gesture::Arrow { start, obj, .. } | Gesture::Rect { start, obj, .. } => {
+                *start = *start + d;
+                *obj
+            }
+            Gesture::Free { raw, .. } => {
+                for q in raw.iter_mut() {
+                    *q = *q + d;
+                }
+                self.dirty = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some(id) = obj {
+            let now = self.now;
+            if let Some(o) = self.doc.get_mut(id) {
+                for q in &mut o.points {
+                    q.x += d.x;
+                    q.y += d.y;
+                    q.modified = now;
+                }
+            }
+            self.touched(id);
+        }
+    }
+
     fn finish_gesture(&mut self) {
         let g = std::mem::replace(&mut self.gesture, Gesture::None);
         match g {
             Gesture::Press { pt, was_selected, .. } => {
                 if was_selected {
                     self.active = Some(pt);
-                    self.base_changed();
+                    self.sel_changed();
                 }
             }
             Gesture::Move { pts, path, whole, .. } => {
@@ -2327,6 +2487,11 @@ impl Editor {
                     self.snap = None;
                 } else {
                     let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, self.sz(self.cfg.free_thickness), self.sz(self.cfg.free_smoothing));
+                    if pts.len() == 2 {
+                        // A short stroke still gets a middle point (thick), not a thin straight line.
+                        let mid = geom::GPt { p: (pts[0].p + pts[1].p) * 0.5, thick: self.sz(self.cfg.free_thickness), curv: 1.0 };
+                        pts.insert(1, mid);
+                    }
                     if let Some(f) = pts.first_mut() {
                         f.thick = self.sz(self.cfg.free_end_thickness);
                     }
@@ -2739,7 +2904,7 @@ impl Editor {
             self.select_add(id, false);
         }
         self.active = Some(pt);
-        self.base_changed();
+        self.sel_changed();
     }
 
     fn grow_selection(&mut self) {

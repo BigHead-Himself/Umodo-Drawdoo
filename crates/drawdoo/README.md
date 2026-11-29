@@ -17,7 +17,7 @@ in `Drawdoo - evaluation.md` beside it.
 | CapsLock & d | On / off, with the latest file open |
 | CapsLock & f | Off: hide / show the drawings. On: the drawings are hidden while f is held (peek) |
 | CapsLock & g | On, with a new empty file |
-| CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does, on the side of the screen with less drawing (a quarter of the way in), scrolled with the wheel when the screen is too short |
+| CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 
 While it is on, Drawdoo takes the keyboard and mouse itself: its hooks come before AutoHotkey's, and the program in
@@ -31,7 +31,8 @@ implementing Drawdoo.").
 Sizes are full-HD pixels, scaled with the screen (150 %: half as large again).
 
 **Points and the pointer.** Selected points are 16 px wide (the active one pale yellow). Unselected points show only
-within 70 px of the pointer: 6 px there, growing to 12 px at the edge of their selection zone. In a point's selection
+within 70 px of the pointer: 6 px there, growing to 12 px at the edge of their selection zone. In a curve's insert
+zone (the green dot) all of that object's points show (6 px at least) and no other object's. In a point's selection
 zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
 point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
 
@@ -43,11 +44,12 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
 | wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
 | Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
+| Space (pressed while drawing a new line, arrow, rectangle, square or free-hand line) | The new object follows the pointer instead of growing (the wheel still rounds a rectangle); let Space go and it grows again from there |
 | Z | An arrow: press at the tail, let go at the head; the wheel bends it. Thickness: tail 5 %, middle 80 %, head 100 % of 4 px |
 | D | A rectangle growing from its centre (rounded corners); wheel: rounder, all the way to an ellipse |
 | S | A square growing from its centre, as round as the last square; wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
-| Q or RButton | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 4 px) and fitted to few points (within 2 px; corners kept sharp); thickness 1, 4, 1 |
+| Q or RButton | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
 
 **Changing what is selected** (held popups: the bar follows the pointer sideways, letting go keeps the value, Esc puts
 it back; the wheel moves along the bar; several different values show "Various" and all move by the same amount: the
@@ -68,11 +70,13 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
 | n / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
-| Space+N | The names of the objects with a selected point shown above them, or hidden again: in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away |
+| Space+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
+| F4 | Artistic mode on / off: the drawing (what recordings show) becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. Decided by a hash of each grid cell, so they stay put while an object stands still. Points and menus look the same. Remembered between runs |
 
 **Selecting**: LButton a point (only it), Ctrl+LButton (in or out of the selection), Shift+LButton (the points from
 the active one to it, the short way round), Ctrl+A (all), Alt+A or Alt+LButton (none), Alt+Q (only the active
-object's), Tab+MButton (all of the objects with a selected point), Tab+wheel (grow / shrink along the objects).
+object's), Tab+MButton (all of the objects with a selected point), Tab+LButton or Tab+A (every point of the object
+nearest the pointer, and nothing else), Tab+wheel (grow / shrink along the objects).
 
 **Deleting**: X, MButton or Delete deletes the selected points, or only the unselected point under the pointer (the
 selection stays); keep it held and drag to delete every point the pointer crosses. With Space, the same for segments:
@@ -81,6 +85,7 @@ object may split in two. A closed object cut open becomes an open one along the 
 Alt+MButton, Alt+Delete) the points are dissolved instead: taken out with their neighbours still joined, whose curvature
 is chosen again to keep the curve as close as it can to what it was. Shift+X dissolves the active object's least useful
 point (the one whose going changes the curve least; the ends stay), and again every half second while X is held.
+A free-hand line stays smooth: its sharp corners are left as they are and its other points keep curvature 0.5 or more.
 
 **Batch mode (C)**: a circle around the pointer (wheel: its size). Held: A select, Q deselect, X delete points, Alt
 dissolve points, S delete segments, for everything the circle passes over. Only Esc (leaves batch mode only), C,
@@ -111,7 +116,8 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
   history.
 
 `%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, defaults; read at start), `state.json`
-(on, shown, the file, the folder), `drawdoo.log`.
+(on, shown, the file, the folder, artistic, names), `prefs.json` (names and artistic mode as last left),
+`drawdoo.log`. `events.jsonl` also gets `names` and `artistic` lines when they are switched.
 
 ## Mindoo
 
@@ -143,24 +149,30 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 - **Windows** (`layers.rs`): two layered windows over the whole desktop, never activated. The drawing window carries
   an alpha-1 veil while Drawdoo is on (the mouse goes to it; the cursor is a cross); otherwise it is click-through.
   For a UI Automation lookup the veil is click-through for a moment.
+- **Drawing less** (the lag after the second round): the screen is drawn at most every 7 ms; a pointer moving over
+  empty screen draws nothing (only near unselected points, which grow and shrink with its distance); the drawing
+  layer has its own version (`draw_version`), so selecting points no longer redraws every stroke (unless names are
+  on); the cheat sheet is laid out once. A layer is drawn before it is shown (CapsLock & g no longer flashes the
+  previous file).
 - **Drawing** (`render.rs`, Skia on the processor): each stroke is one path, the union of its sample circles and the
   hulls between them (a see-through stroke is not darker where it crosses itself), with a thin edge: value 30 around
   objects of value 50 or more, 70 around darker ones, same hue and saturation. Everything that doesn't change during
   a gesture is kept as a picture; only the changed part is drawn again.
 - **Commands**: message 0x8541 to the window of class `Drawdoo` (0 hello, 1 on/off, 2/3 CapsLock & f down/up, 4 new
-  file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply); the state goes to AutoHotkey as 0x8542
-  (bits: 1 on, 2 shown, 4 peeking, 8 has objects). `drawdoo.exe --cmd N` hands N to the running one.
+  file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply, 11 the cheat sheet, 12 / 13 / 14 the
+  artistic mode on / off / switched); the state goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has
+  objects, 16 artistic, 32 names). `drawdoo.exe --cmd N` hands N to the running one.
 
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry and every gesture (45 tests)
+cargo test -p drawdoo-core                       # the model, geometry, glitch pixels and every gesture (53 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
 
 `--replay` feeds a script to the editor without the hooks (`drag L 200 200 500 200`, `down d` / `up d`, `wheel 3`,
-`circle q 600 750 120`, `key 3`, `press L`, `type text`, `delta 0 -40`, `cheat`, `shot name`, `cursorshot name 1.5`,
+`circle q 600 750 120`, `key 3`, `press L`, `type text`, `delta 0 -40`, `cheat`, `artistic`, `shot name`, `cursorshot name 1.5`,
 `lookups`, `wait 300`) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
 `DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log.

@@ -85,6 +85,42 @@ Second round:
   circle came out with half the points (test).
 - `selection` events: written when the selection changes while on, checked every 150 ms.
 
+## Third round (2026-11-29 night): the user's 10 points
+
+Request (persist-m): 1 Space+N a toggle: while on, selected objects show their names, hidden when not selected;
+2 in a curve's insert zone (green dot) all its points show (6 px at least) and no other object's; Tab+LButton selects
+every point of the nearest object only; 3 a little lag; 4 fewer free-hand points; 5 three points at least on a free
+line; 6 the cheat sheet's mouse variants on the line after the keyboard ones ("Same as above."); 7 Shift+X keeps free
+lines smooth; 8 CapsLock+G flashed the previous file; 9 Space pressed while drawing a new object moves it (the wheel
+still works), letting go resumes; 10 F4 artistic mode: glitchy flat-colour pixels instead of strokes, for BigHead
+software demos (xplaindoo, later).
+
+Done and tested:
+- Core (53 tests): names toggle (`Editor::names`, `name_shown`; the per-object `show_name` field is gone), hover
+  curve marks, Tab+LButton / Tab+A (`select_nearest_object`, nearest object found with a box check first), free-hand
+  fit 4 px and smoothing 6 px (a shaky circle: 26 -> 9 points, within 2.4 px of the intended circle; a spiral 47 ->
+  20), 3 points at least, free lines refit with curvature 0.5 to 1 (corners left alone), Space moves a new object
+  (`space_move`, `translate_new`), F4 (`set_artistic`), `glitch.rs` (deterministic pixels, 2 tests), `draw_version`
+  for the drawing layer, `on_move` marks dirty only near unselected points.
+- Host: drawing layer keyed by `draw_version`; names drawn for `name_shown`; artistic pixels cached per object rev;
+  drawn at most every 7 ms; cheat layout cached; `debug!` macro formats nothing unless DRAWDOO_DEBUG; layers drawn
+  before shown (activate and render); commands 12/13/14, state bits 16/32, prefs.json, events `names`/`artistic`.
+- Replay shots: names, artistic pixels (zoomed), hover curve, Tab+LButton, Space-moved square with the wheel.
+- Mindoo: timeline lines for `names` and `artistic` events.
+
+Decisions taken without asking:
+- Names stay in the drawing layer (recordings show them), as before.
+- Tab+A does what Tab+LButton does (the plan's A = LButton). The active point is the one nearest the pointer.
+- Space only moves a new object when pressed after the main key (Space held from before is Space+A/S/D's own).
+- Artistic pixels: grid cells about as wide as the stroke (4 to 14 px), global screen grid (an object moving crawls
+  across it, as pixel art does); 12 % offset colour, 5 % stretched (mostly sideways), 4 % turned, 7 % double-size
+  blocks, 10 % with 1-3 sprinkles, 45 % of edge cells see-through, 4 % cyan/magenta ghosts, a shadow under each
+  (value 30 under light colours, 70 under dark). Static: nothing animates (cheap; no constant redrawing). The
+  free-hand preview while drawing is pixelated too. Names, points and menus unchanged.
+- The lag: not measured on your machine; the likely causes (the editing layer redrawn on every mouse move since the
+  second round, the drawing layer redrawn on every selection change, the cheat sheet laid out on every frame) are
+  all gone.
+
 ## Next
 
 - One window pair per screen; focus fallback for administrator windows.
