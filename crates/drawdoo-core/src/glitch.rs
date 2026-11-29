@@ -1,4 +1,4 @@
-//! The artistic mode (F4): an object drawn as flat-colour boxes ("pixels") on
+//! The glitch look (F5): an object drawn as flat-colour boxes ("pixels") on
 //! a screen grid instead of a smooth stroke, with cheap glitch effects: some
 //! boxes in an offset colour, some stretched or turned, small ones sprinkled
 //! round bigger ones, see-through ones along the edges, bigger blocks here and
@@ -8,7 +8,7 @@
 //! does. Hosts draw the boxes (`Pix`) as they like; nothing here draws.
 
 use crate::editor::Geo;
-use crate::geom::{V, v};
+use crate::geom::{self, V, v};
 use crate::model::Object;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
@@ -117,31 +117,51 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
             visit(a.p.lerp(b.p, t), a.w + (b.w - a.w) * t);
         }
     }
-    // An arrow's head: the cells inside its triangle.
+    let col = o.color;
+    let mut shadows = Vec::new();
+    let mut chroma = Vec::new();
+    let mut ring = Vec::new();
+    let mut head_px = Vec::new();
+    // Near an arrow's head the shaft's pixels stay plain (no streaks, blocks, sprinkles or ghosts over it).
+    let mut calm: Option<[f64; 4]> = None;
+    // An arrow's head, so it reads as one: fine pixels filling its outline (about a twelfth of its
+    // length), solid, ringed by a dark pixel outline as pixel-art sprites are, with a cyan and a
+    // magenta copy split off to either side and an offset colour now and then: glitchy, yet clearly a
+    // head. The shaft's bigger pixels stop at its outline.
     if let Some(h) = g.head {
-        let c = cell_of(o.points.last().map(|p| p.thickness).unwrap_or(2.0 * s), s);
-        let (lo, hi) = ([h.tip, h.left, h.right].iter().fold(v(f64::MAX, f64::MAX), |m, p| v(m.x.min(p.x), m.y.min(p.y))), [h.tip, h.left, h.right].iter().fold(v(f64::MIN, f64::MIN), |m, p| v(m.x.max(p.x), m.y.max(p.y))));
-        let inside = |q: V| {
-            let (a, b, cc) = (h.tip, h.left, h.right);
-            let s1 = (b - a).cross(q - a);
-            let s2 = (cc - b).cross(q - b);
-            let s3 = (a - cc).cross(q - cc);
-            (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0)
-        };
-        for cx in (lo.x / c).floor() as i64..=(hi.x / c).floor() as i64 {
-            for cy in (lo.y / c).floor() as i64..=(hi.y / c).floor() as i64 {
-                let centre = v((cx as f64 + 0.5) * c, (cy as f64 + 0.5) * c);
-                let key = (cx, cy, c as i64);
-                if inside(centre) && !index.contains_key(&key) {
-                    index.insert(key, cells.len());
-                    cells.push((cx, cy, c, 0.3));
+        let poly = h.outline();
+        cells.retain(|&(cx, cy, c, _)| !geom::in_polygon(&poly, v((cx as f64 + 0.5) * c, (cy as f64 + 0.5) * c)));
+        let shaft_c = cell_of(o.points.last().map(|p| p.thickness).unwrap_or(2.0 * s), s);
+        let hc = (h.len() / 12.0).clamp(2.5 * s, (shaft_c * 0.5).max(2.5 * s)).round().max(2.0);
+        let (lo, hi) = poly.iter().fold((v(f64::MAX, f64::MAX), v(f64::MIN, f64::MIN)), |(lo, hi), p| (v(lo.x.min(p.x), lo.y.min(p.y)), v(hi.x.max(p.x), hi.y.max(p.y))));
+        let m = shaft_c * 1.5;
+        calm = Some([lo.x - m, lo.y - m, hi.x + m, hi.y + m]);
+        let (x0, x1) = ((lo.x / hc).floor() as i64 - 1, (hi.x / hc).floor() as i64 + 1);
+        let (y0, y1) = ((lo.y / hc).floor() as i64 - 1, (hi.y / hc).floor() as i64 + 1);
+        let inside: std::collections::HashSet<(i64, i64)> =
+            (x0..=x1).flat_map(|cx| (y0..=y1).map(move |cy| (cx, cy))).filter(|&(cx, cy)| geom::in_polygon(&poly, v((cx as f64 + 0.5) * hc, (cy as f64 + 0.5) * hc))).collect();
+        let split = (2.0 * s).max(hc * 0.75);
+        let edge_col = shadow_color(col);
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                let centre = v((cx as f64 + 0.5) * hc, (cy as f64 + 0.5) * hc);
+                if !inside.contains(&(cx, cy)) {
+                    // The outline: a cell outside touching one inside.
+                    if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| inside.contains(&(cx + dx, cy + dy))) {
+                        ring.push(Pix { x: centre.x, y: centre.y, w: hc, h: hc, angle: 0.0, color: [edge_col[0], edge_col[1], edge_col[2], col[3] * 0.85] });
+                    }
+                    continue;
                 }
+                let d = Dice::new(cx, cy, hc as i64, o.id ^ 0x4EAD);
+                let color = if d.at(3) < 0.06 { offset_color(col, d.at(4), d.at(5)) } else { col };
+                chroma.push(Pix { x: centre.x - split, y: centre.y, w: hc, h: hc, angle: 0.0, color: [185.0, 75.0, 100.0, col[3] * 0.5] });
+                chroma.push(Pix { x: centre.x + split, y: centre.y, w: hc, h: hc, angle: 0.0, color: [305.0, 70.0, 100.0, col[3] * 0.5] });
+                head_px.push(Pix { x: centre.x, y: centre.y, w: hc, h: hc, angle: 0.0, color });
             }
         }
     }
+    let calm_at = |p: V| calm.is_some_and(|b| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3]);
 
-    let col = o.color;
-    let mut shadows = Vec::new();
     let mut core = Vec::new();
     let mut big = Vec::new();
     let mut small = Vec::new();
@@ -150,9 +170,10 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
     for &(cx, cy, c, edge) in &cells {
         let d = Dice::new(cx, cy, c as i64, o.id);
         let centre = v((cx as f64 + 0.5) * c, (cy as f64 + 0.5) * c);
+        let quiet = calm_at(centre);
         let mut color = col;
         // See-through pixels along the edges.
-        let see_through = edge > 0.7 && d.at(1) < 0.45;
+        let see_through = !quiet && edge > 0.7 && d.at(1) < 0.45;
         if see_through {
             color[3] = col[3] * (0.3 + 0.35 * d.at(2));
         }
@@ -161,7 +182,7 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
             color = offset_color(color, d.at(4), d.at(5));
         }
         let (mut w, mut h, mut angle) = (c, c, 0.0);
-        let shape = d.at(6);
+        let shape = if quiet { 1.0 } else { d.at(6) };
         if shape < 0.05 {
             // Stretched: mostly a sideways streak, sometimes upright, sometimes any direction.
             let (long, thin) = (c * (2.0 + 3.0 * d.at(7)), c * (0.35 + 0.35 * d.at(8)));
@@ -179,6 +200,9 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
             shadows.push(Pix { x: centre.x + sh, y: centre.y + sh, w: w + sh, h: h + sh, angle, color: shadow_color(color) });
         }
         if angle == 0.0 && w == c { core.push(px) } else { big.push(px) }
+        if quiet {
+            continue;
+        }
         // Now and then a bigger block (two cells wide), in the middle of the stroke.
         if edge < 0.6 && d.at(13) < 0.07 {
             let (bx, by) = (cx.div_euclid(2), cy.div_euclid(2));
@@ -209,10 +233,14 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
         }
     }
     let mut out = shadows;
+    out.extend(chroma);
+    out.extend(ring);
     out.extend(core);
     out.extend(big);
     out.extend(small);
     out.extend(ghosts);
+    // The head over the shaft's last pixels.
+    out.extend(head_px);
     out
 }
 
@@ -243,6 +271,24 @@ mod tests {
         // Some glitches: offset colours, stretched or turned ones, sprinkles.
         assert!(a.iter().any(|p| p.color[0] != 0.0 || p.color[1] != 0.0));
         assert!(a.iter().any(|p| p.angle != 0.0 || (p.w - p.h).abs() > 0.5));
+    }
+
+    #[test]
+    fn an_arrow_head_is_finer_pixels_filling_its_outline() {
+        let mut o = line(5, &[(100.0, 300.0), (300.0, 300.0), (500.0, 300.0)], 6.0);
+        o.arrow = true;
+        let g = make_geo(&o, 1.0);
+        let h = g.head.unwrap();
+        let poly = h.outline();
+        let px = pixels(&o, &g, 1.0);
+        let shaft_c = 6.0 * 0.9;
+        // Head pixels: smaller than the shaft's, and the most of them inside the outline.
+        let head: Vec<&Pix> = px.iter().filter(|p| p.w < shaft_c - 0.5 && p.color[3] > 99.0 && geom::in_polygon(&poly, v(p.x, p.y))).collect();
+        assert!(head.len() > 15, "{}", head.len());
+        // No shaft pixel (as big as the shaft's) has its centre inside the head.
+        assert!(px.iter().filter(|p| (p.w - shaft_c.round()).abs() < 0.01 && p.angle == 0.0 && p.color[3] > 99.0).all(|p| !geom::in_polygon(&poly, v(p.x, p.y))));
+        // A cyan and a magenta copy split off it.
+        assert!(px.iter().any(|p| p.color[0] == 185.0) && px.iter().any(|p| p.color[0] == 305.0));
     }
 
     #[test]

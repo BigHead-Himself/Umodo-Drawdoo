@@ -486,10 +486,13 @@ pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option
             let after = if closed { Some((e + 1) % n) } else { (e + 1 < n).then_some(e + 1) };
             let mut free: Vec<usize> = [before, after].into_iter().flatten().filter_map(new_of).collect();
             // A free-hand line is meant to be smooth: its sharp corners (curvature 0) stay as they are,
-            // and its other points stay rounded (0.5 to 1).
+            // and its other points stay rounded (0.5 to 1). Pinches (below 0) are tried only on an object
+            // that has some already.
             let min_c = if o.kind == Kind::Free {
                 free.retain(|&i| g[i].curv > 0.0);
                 0.5
+            } else if o.points.iter().any(|p| p.curvature < 0.0) {
+                -1.0
             } else {
                 0.0
             };

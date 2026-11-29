@@ -9,9 +9,14 @@
 //! 1 CapsLock & d: on / off, 2 CapsLock & f down: hide / show (while active:
 //! hidden while held), 3 CapsLock & f up, 4 CapsLock & g: on with a new file,
 //! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value),
-//! 11 CapsLock alone while on: the cheat sheet on / off, 12 / 13 / 14 the
-//! artistic mode (glitchy pixels) on / off / switched (Mindoo's xplaindoo, later).
-//! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 artistic, 32 names.
+//! 11 CapsLock alone while on: the cheat sheet on / off, 12 glitch pixels on,
+//! 13 the artistic looks off, 14 glitch pixels switched, 15 scribbles on,
+//! 16 scribbles switched (Mindoo's xplaindoo, later), 20 a recodoo is recording
+//! (the state as the reply; Mindoo sends it five times a second: for 2.5 s
+//! after each, everyone sees plain strokes, so the video never shows the
+//! artistic looks), 21 the recording ended.
+//! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 glitch, 32 names,
+//! 64 scribbles, 128 plain strokes shown for a recording.
 //!
 //! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
 //! [--replay SCRIPT --shots DIR]`.
@@ -26,7 +31,7 @@ mod store;
 mod sys;
 mod targets;
 
-use drawdoo_core::editor::{self as ed, Effect, Editor, FileNav, Input, Ui};
+use drawdoo_core::editor::{self as ed, Art, Effect, Editor, FileNav, Input, NewColor, Ui};
 use drawdoo_core::model::{Monitor, Space};
 use layers::{Layer, Painter};
 use serde::Deserialize;
@@ -50,6 +55,16 @@ const CLASS: &str = "Drawdoo";
 thread_local! {
     static CMDS: RefCell<VecDeque<(usize, isize)>> = const { RefCell::new(VecDeque::new()) };
     static BITS: Cell<u32> = const { Cell::new(0) };
+    /// A recodoo records until this Unix ms (command 20 pushes it on, 21 ends it).
+    static REC_UNTIL: Cell<i64> = const { Cell::new(0) };
+}
+
+/// How long one "recording" (command 20) lasts without the next.
+const REC_HOLD_MS: i64 = 2500;
+
+/// Whether a recodoo records now.
+fn recording_now() -> bool {
+    REC_UNTIL.with(|r| r.get()) > sys::now_ms()
 }
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -146,7 +161,7 @@ const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes
 # arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %)
 # rect_curvature: 0.15   # D's corners
 # handle_step: 0.04      # the wheel's handle, per notch, of the segment's length
-# extend_curvature: 0.3  # an end a line is extended from (it becomes a middle point)
+# extend_curvature: 1    # an end a line is extended from (it becomes a middle point; -1 pinched to 1 smooth)
 # bar_height: 300        # the popup bar
 # batch_radius: 40       # C's circle
 # fit_tolerance: 4       # free-hand lines: how far the fitted curve may stray from the stroke
@@ -251,6 +266,16 @@ unsafe extern "system" fn msg_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, l
             if wparam == 10 {
                 return BITS.with(|b| b.get()) as F::LRESULT;
             }
+            if wparam == 20 || wparam == 21 {
+                // A recodoo's capture: plain strokes while it records (answered at once, drawn next).
+                let was = recording_now();
+                REC_UNTIL.with(|r| r.set(if wparam == 20 { sys::now_ms() + REC_HOLD_MS } else { 0 }));
+                if was != recording_now() {
+                    CMDS.with(|c| c.borrow_mut().push_back((22, 0)));
+                    unsafe { W::PostMessageW(hwnd, W::WM_NULL, 0, 0) };
+                }
+                return BITS.with(|b| b.get()) as F::LRESULT;
+            }
             CMDS.with(|c| c.borrow_mut().push_back((wparam, lparam)));
             unsafe { W::PostMessageW(hwnd, W::WM_NULL, 0, 0) };
             return 0;
@@ -336,8 +361,10 @@ struct App {
     sel_check_at: Instant,
     /// The cheat sheet laid out for (screen, side, scale).
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
-    /// The view settings last saved (names, artistic): prefs.json.
-    views: (bool, bool),
+    /// The settings last saved (names, the artistic look, new objects' colour, the padlock): prefs.json.
+    views: (bool, Art, NewColor, bool),
+    /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
+    rec_shown: bool,
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -375,11 +402,16 @@ impl App {
         };
         let mut editor = Editor::new(doc, ops, settings.editor());
         editor.now = now;
-        // The view settings stay as they were left (Space+N names, F4 artistic).
+        // The settings stay as they were left (Space+N names, F5 / F6 looks, F4 colours, the padlock).
         let prefs: Value = std::fs::read_to_string(app_dir.join("prefs.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         editor.names = prefs["names"].as_bool().unwrap_or(false);
-        editor.artistic = prefs["artistic"].as_bool().unwrap_or(false);
-        let views = (editor.names, editor.artistic);
+        editor.art = match prefs["art"].as_str() {
+            Some(w) => Art::from_word(w),
+            None => if prefs["artistic"].as_bool().unwrap_or(false) { Art::Glitch } else { Art::None },
+        };
+        editor.new_color = NewColor::from_word(prefs["new_color"].as_str().unwrap_or("default"));
+        editor.color_locked = prefs["color_locked"].as_bool().unwrap_or(true);
+        let views = (editor.names, editor.art, editor.new_color, editor.color_locked);
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
         let (w, h) = (draw.w, draw.h);
@@ -417,6 +449,7 @@ impl App {
             sel_check_at: Instant::now(),
             cheat_cache: None,
             views,
+            rec_shown: false,
         })
     }
 
@@ -429,9 +462,11 @@ impl App {
         self.store.event(sys::now_ms(), ev, &self.editor.doc, extra);
     }
 
-    /// Names (Space+N) or the artistic mode (F4) changed: kept in prefs.json, told to Mindoo.
+    /// Names (Space+N), the artistic look (F5, F6), new objects' colour (F4) or the padlock changed:
+    /// kept in prefs.json, told to Mindoo.
     fn views_changed(&mut self) {
-        let now = (self.editor.names, self.editor.artistic);
+        let e = &self.editor;
+        let now = (e.names, e.art, e.new_color, e.color_locked);
         if now == self.views {
             return;
         }
@@ -439,10 +474,30 @@ impl App {
             self.event("names", json!({"on": now.0}));
         }
         if now.1 != self.views.1 {
-            self.event("artistic", json!({"on": now.1}));
+            self.event("artistic", json!({"on": now.1 != Art::None, "look": now.1.word()}));
+        }
+        if now.2 != self.views.2 {
+            self.event("new-colour", json!({"mode": now.2.word()}));
         }
         self.views = now;
-        let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&json!({"names": now.0, "artistic": now.1})).unwrap_or_default());
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "new_color": now.2.word(), "color_locked": now.3});
+        let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
+        self.publish();
+    }
+
+    /// A recodoo began or stopped recording: plain strokes for it (everyone sees them: what the video
+    /// shows), the artistic look back after.
+    fn recording_changed(&mut self) {
+        let rec = recording_now();
+        if rec == self.rec_shown {
+            return;
+        }
+        self.rec_shown = rec;
+        if self.editor.art != Art::None {
+            self.editor.toast(if rec { "Recording: plain strokes (the artistic look comes back after)" } else { "Recording ended: the artistic look is back" }, 2200);
+        }
+        self.event("recording", json!({"on": rec}));
+        self.force_render();
         self.publish();
     }
 
@@ -460,7 +515,15 @@ impl App {
     /// The state for AutoHotkey (0x8542), Mindoo's capture (state.json) and command 10.
     fn publish(&mut self) {
         let d = &self.editor.doc;
-        let bits = self.active as u32 | (self.visible as u32) << 1 | (self.peek as u32) << 2 | ((!d.objects.is_empty()) as u32) << 3 | (self.editor.artistic as u32) << 4 | (self.editor.names as u32) << 5;
+        let art = self.editor.art;
+        let bits = self.active as u32
+            | (self.visible as u32) << 1
+            | (self.peek as u32) << 2
+            | ((!d.objects.is_empty()) as u32) << 3
+            | ((art == Art::Glitch) as u32) << 4
+            | (self.editor.names as u32) << 5
+            | ((art == Art::Scribbles) as u32) << 6
+            | (self.rec_shown as u32) << 7;
         BITS.with(|b| b.set(bits));
         if self.listener != 0 {
             unsafe { W::PostMessageW(self.listener as F::HWND, MSG_STATE, bits as usize, self.msg_hwnd as isize) };
@@ -471,7 +534,8 @@ impl App {
             "file": if d.number == 0 { Value::Null } else { json!(d.name) }, "number": d.number,
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
-            "objects": d.objects.len(), "t": sys::now_ms(), "artistic": self.editor.artistic, "names": self.editor.names,
+            "objects": d.objects.len(), "t": sys::now_ms(), "artistic": art != Art::None, "art": art.word(), "names": self.editor.names,
+            "recording": self.rec_shown, "new_color": self.editor.new_color.word(),
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
@@ -727,16 +791,20 @@ impl App {
                     self.editor.dirty = true;
                 }
             }
-            12..=14 => {
-                let on = match cmd {
-                    12 => true,
-                    13 => false,
-                    _ => !self.editor.artistic,
+            12..=16 => {
+                let cur = self.editor.art;
+                let art = match cmd {
+                    12 => Art::Glitch,
+                    13 => Art::None,
+                    14 => if cur == Art::Glitch { Art::None } else { Art::Glitch },
+                    15 => Art::Scribbles,
+                    _ => if cur == Art::Scribbles { Art::None } else { Art::Scribbles },
                 };
-                self.editor.set_artistic(on);
+                self.editor.set_art(art);
                 self.views_changed();
                 self.force_render();
             }
+            22 => self.recording_changed(),
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -874,9 +942,12 @@ impl App {
         }
     }
 
-    /// Timers: saving, the toast's end, setting the hooks again.
+    /// Timers: saving, the toast's end, setting the hooks again, a recording's end.
     fn tick(&mut self) {
         let now = Instant::now();
+        if self.rec_shown != recording_now() {
+            self.recording_changed();
+        }
         if self.relative && !self.replay {
             if let Some(w) = self.last_warp {
                 let c = sys::cursor();
@@ -938,6 +1009,10 @@ impl App {
         if self.relative {
             next = next.min(now + Duration::from_millis(15));
         }
+        if self.rec_shown {
+            let ms = (REC_UNTIL.with(|r| r.get()) - sys::now_ms()).clamp(0, 250) as u64;
+            next = next.min(now + Duration::from_millis(ms + 1));
+        }
         if self.editor.dirty {
             next = next.min(self.last_render + RENDER_GAP);
         }
@@ -978,17 +1053,59 @@ impl App {
         let live: Vec<u64> = e.doc.objects.iter().map(|o| o.id).collect();
         self.renderer.retain(&live);
 
-        // The drawing layer: shown in recordings.
+        // Unselected points near the pointer (not over a menu or in batch mode), for both layers.
+        let near: Vec<(u64, drawdoo_core::geom::V, f64)> =
+            if self.active && e.batch.is_none() { e.near_points().into_iter().filter(|(id, _, _)| e.doc.locate(*id).is_some_and(|(oi, _)| !dynamic.contains(&e.doc.objects[oi].id))).collect() } else { Vec::new() };
+
+        // The drawing layer: shown in recordings. A recodoo recording gets plain strokes.
         let strokes = self.visible && !self.peek;
-        let art = e.artistic;
+        let art = if self.rec_shown { Art::None } else { e.art };
+        // Over glitch pixels the points get room round them (the user's view; never while recording).
+        let room = self.active && art == Art::Glitch && strokes;
+        let veil = self.active && !self.replay;
         if !strokes && !self.active {
             self.draw.hide();
         } else {
             let show_draw = !(e.doc.objects.is_empty() && !self.active && !self.replay);
-            let key = e.draw_version.wrapping_mul(16) + (art as u64) * 4 + (strokes as u64) * 2 + self.active as u64;
+            let art_code = match art {
+                Art::None => 0u64,
+                Art::Glitch => 1,
+                Art::Scribbles => 2,
+            };
+            let key = e.draw_version.wrapping_mul(16) + art_code * 4 + (strokes as u64) * 2 + self.active as u64;
             let mut dyn_rect: Option<[f64; 4]> = None;
+            // The room round the points: the selected ones' in the base, the near ones' on top.
+            let mut base_room: Vec<(drawdoo_core::geom::V, f64)> = Vec::new();
+            let mut dyn_room: Vec<(drawdoo_core::geom::V, f64)> = Vec::new();
+            if room {
+                for o in &e.doc.objects {
+                    let is_dyn = dynamic.contains(&o.id);
+                    for (i, p) in o.points.iter().enumerate() {
+                        let st = e.point_state(p.id);
+                        if is_dyn {
+                            let d = e.mark_size(o, i);
+                            if d > 0.0 {
+                                dyn_room.push((p.p(), d));
+                            }
+                        } else if st != ed::PointState::Unselected {
+                            base_room.push((p.p(), e.mark_size(o, i)));
+                        }
+                    }
+                }
+                for &(_, p, d) in &near {
+                    dyn_room.push((p, d));
+                }
+                for &(p, d) in &dyn_room {
+                    let r = d / 2.0 + 5.0 * s;
+                    dyn_rect = rect_union(dyn_rect, [p.x - r, p.y - r, p.x + r, p.y + r]);
+                }
+            }
             if strokes {
-                let m = if art { render::art_margin(s) } else { 3.0 * s };
+                let m = match art {
+                    Art::Glitch => render::art_margin(s),
+                    Art::Scribbles => drawdoo_core::scribble::margin(s),
+                    Art::None => 3.0 * s,
+                };
                 for id in &dynamic {
                     if let Some(g) = e.geo(*id) {
                         dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
@@ -1004,7 +1121,6 @@ impl App {
                     }
                 }
             }
-            let veil = self.active && !self.replay;
             let renderer = &mut self.renderer;
             let draw_base = |c: &Canvas| {
                 if veil {
@@ -1018,8 +1134,15 @@ impl App {
                             continue;
                         }
                         if let Some(g) = e.geo(o.id) {
-                            if art { renderer.object_art(c, o, g, e.rev(o.id), s) } else { renderer.object(c, o, g, e.rev(o.id), s) }
+                            match art {
+                                Art::Glitch => renderer.object_art(c, o, g, e.rev(o.id), s),
+                                Art::Scribbles => renderer.object_scribbles(c, o, g, e.rev(o.id), s),
+                                Art::None => renderer.object(c, o, g, e.rev(o.id), s),
+                            }
                         }
+                    }
+                    if room {
+                        render::holes(c, &base_room, s, veil);
                     }
                     // Names shown (Space+N) sit over every stroke.
                     for o in &e.doc.objects {
@@ -1050,7 +1173,11 @@ impl App {
                     c.translate((-lx, -ly));
                     for o in &objs {
                         if let Some(g) = e.geo(o.id) {
-                            if art { cache2.object_art(c, o, g, e.rev(o.id), s) } else { cache2.object(c, o, g, e.rev(o.id), s) }
+                            match art {
+                                Art::Glitch => cache2.object_art(c, o, g, e.rev(o.id), s),
+                                Art::Scribbles => cache2.object_scribbles(c, o, g, e.rev(o.id), s),
+                                Art::None => cache2.object(c, o, g, e.rev(o.id), s),
+                            }
                         }
                     }
                     for o in &objs {
@@ -1059,7 +1186,14 @@ impl App {
                         }
                     }
                     if let Some((raw, w)) = preview {
-                        if art { render::Renderer::default().preview_art(c, raw, w, s) } else { render::Renderer::default().preview(c, raw, w, s) }
+                        match art {
+                            Art::Glitch => render::Renderer::default().preview_art(c, raw, w, e.preview_color(), s),
+                            Art::Scribbles => render::Renderer::default().preview_scribbles(c, raw, w, e.preview_color(), s),
+                            Art::None => render::Renderer::default().preview(c, raw, w, e.preview_color(), s),
+                        }
+                    }
+                    if room {
+                        render::holes(c, &dyn_room, s, veil);
                     }
                     c.restore();
                 };
@@ -1086,9 +1220,6 @@ impl App {
                 dyn_rect = rect_union(dyn_rect, [b[0] - 12.0 * s, b[1] - 12.0 * s, b[2] + 12.0 * s, b[3] + 12.0 * s]);
             }
         }
-        // Unselected points show near the pointer only (not over a menu or in batch mode).
-        let near: Vec<(u64, drawdoo_core::geom::V, f64)> =
-            if e.batch.is_none() { e.near_points().into_iter().filter(|(id, _, _)| e.doc.locate(*id).is_some_and(|(oi, _)| !dynamic.contains(&e.doc.objects[oi].id))).collect() } else { Vec::new() };
         {
             let r = e.cfg.show_zone * s + 10.0 * s;
             let c = e.cursor;
@@ -1246,6 +1377,9 @@ fn key_code(name: &str) -> Option<u16> {
         "f1" => ed::vk::F1,
         "f2" => ed::vk::F2,
         "f3" => ed::vk::F3,
+        "f4" => ed::vk::F4,
+        "f5" => ed::vk::F5,
+        "f6" => ed::vk::F6,
         _ => return None,
     })
 }
@@ -1360,6 +1494,13 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             // CapsLock alone (AutoHotkey's command 11): the cheat sheet.
             "cheat" => app.command(11, 0),
             "artistic" => app.command(14, 0),
+            "scribbles" => app.command(16, 0),
+            // A recodoo recording (Mindoo's command 20) or its end (21).
+            "recording" => {
+                let on = w.get(1).copied() != Some("off");
+                REC_UNTIL.with(|r| r.set(if on { sys::now_ms() + 600_000 } else { 0 }));
+                app.recording_changed();
+            }
             "cursorshot" => {
                 // The four-triangle pointer, 4 times as large, over a light and a dark band.
                 if let Some(dir) = shots {

@@ -3,13 +3,16 @@
 //! darker where it crosses itself), the thin edge that keeps every colour
 //! visible (dark at value 30 on light objects, light at 70 on dark ones, same
 //! hue and saturation), the plan's point marks, insert dots, the popup bar,
-//! batch circle, menus, colour panel, text fields and short notes.
+//! batch circle, menus, colour panel, text fields and short notes; the two
+//! artistic looks: glitch pixels (F5) and scribbles (F6, pencil strokes with a
+//! paper grain tied to the screen).
 
 use drawdoo_core::editor::{ColorPanel, Editor, Geo, HSVA_MAX, Hint, Menu, PointState, PopupView, TextField};
 use drawdoo_core::geom::{self, Sample, V};
 use drawdoo_core::glitch::{self, Pix};
 use drawdoo_core::model::{Id, Object};
-use skia_safe::{Canvas, Color4f, Font, FontMgr, FontStyle, Paint, PaintStyle, Path, PathBuilder, Point, RRect, Rect, TileMode, Typeface, font::Edging, gradient};
+use drawdoo_core::scribble;
+use skia_safe::{BlendMode, Canvas, Color, Color4f, Data, Font, FontMgr, FontStyle, Image, ImageInfo, Paint, PaintJoin, PaintStyle, Path, PathBuilder, Point, RRect, Rect, SamplingOptions, TileMode, Typeface, font::Edging, gradient, images, shaders};
 use std::collections::HashMap;
 
 pub fn hsv(h: f64, s: f64, v: f64, a: f64) -> Color4f {
@@ -65,16 +68,12 @@ pub fn stroke_path(samples: &[Sample], closed: bool, grow: f64) -> Path {
     b.detach()
 }
 
-fn head_path(h: &geom::Head, grow: f64) -> Path {
+/// The arrow head's outline (its base curved in, its corners round); its edge is the same path
+/// drawn wider (`edge_paint`).
+fn head_path(h: &geom::Head) -> Path {
     let mut b = PathBuilder::new();
-    if grow <= 0.0 {
-        b.add_polygon(&[pt(h.tip), pt(h.left), pt(h.right)], true);
-        return b.detach();
-    }
-    // Each corner pushed out from the middle by `grow`.
-    let c = (h.tip + h.left + h.right) * (1.0 / 3.0);
-    let out = |p: V| p + (p - c).norm() * (grow * 1.6);
-    b.add_polygon(&[pt(out(h.tip)), pt(out(h.left)), pt(out(h.right))], true);
+    let pts: Vec<Point> = h.outline().iter().map(|&p| pt(p)).collect();
+    b.add_polygon(&pts, true);
     b.detach()
 }
 
@@ -82,7 +81,7 @@ struct Cached {
     rev: u64,
     fill: Path,
     edge: Path,
-    head: Option<(Path, Path)>,
+    head: Option<Path>,
 }
 
 thread_local! {
@@ -140,8 +139,113 @@ fn panel(c: &Canvas, r: Rect, s: f32) {
 #[derive(Default)]
 pub struct Renderer {
     cache: HashMap<Id, Cached>,
-    /// The artistic mode's pixels per object, by (rev, scale).
+    /// The glitch look's pixels per object, by (rev, scale).
     art: HashMap<Id, (u64, u64, Vec<Pix>)>,
+    /// The scribbles look's strokes per object (outline, alpha), by (rev, scale).
+    scrib: HashMap<Id, (u64, u64, Vec<(Path, f32)>)>,
+}
+
+/// A paper grain: 256 px square, its alpha 0.45 to 1 (fine noise over a soft 4 px one), tiling.
+fn paper() -> Option<Image> {
+    let n = 256usize;
+    let hash = |x: usize, y: usize, salt: u64| -> f64 {
+        let mut z = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ salt;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let lat = 4usize;
+    let m = n / lat;
+    let lv = |i: usize, j: usize| hash(i % m, j % m, 7);
+    let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f64 / lat as f64, y as f64 / lat as f64);
+            let (i, j) = (fx.floor() as usize, fy.floor() as usize);
+            let (sx, sy) = (smooth(fx - i as f64), smooth(fy - j as f64));
+            let a = lv(i, j) + (lv(i + 1, j) - lv(i, j)) * sx;
+            let b = lv(i, j + 1) + (lv(i + 1, j + 1) - lv(i, j + 1)) * sx;
+            let grain = 0.55 * (a + (b - a) * sy) + 0.45 * hash(x, y, 3);
+            let v = ((0.45 + 0.55 * grain).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let o = (y * n + x) * 4;
+            px[o..o + 4].copy_from_slice(&[v, v, v, v]);
+        }
+    }
+    images::raster_from_data(&ImageInfo::new_n32_premul((n as i32, n as i32), None), Data::new_copy(&px), n * 4)
+}
+
+thread_local! {
+    static PAPER: Option<Image> = paper();
+}
+
+/// A pencil of this colour: its alpha times the paper grain, the grain tied to the screen (the
+/// canvas's own coordinates are the desktop's), not to the object.
+fn pencil(col: Color4f) -> Paint {
+    let mut p = Paint::default();
+    p.set_anti_alias(true);
+    let grain = PAPER.with(|img| img.as_ref().and_then(|i| i.to_shader((TileMode::Repeat, TileMode::Repeat), SamplingOptions::default(), None)));
+    match grain {
+        Some(g) => {
+            p.set_shader(shaders::blend(BlendMode::DstIn, shaders::color(col.to_color()), g));
+        }
+        None => {
+            p.set_color4f(col, None);
+        }
+    }
+    p
+}
+
+fn scribble_paths(o: &Object, g: &Geo, scale: f64) -> Vec<(Path, f32)> {
+    scribble::strokes(o, g, scale)
+        .into_iter()
+        .filter_map(|st| {
+            let ol = st.outline();
+            if ol.len() < 3 {
+                return None;
+            }
+            let pts: Vec<Point> = ol.iter().map(|&p| pt(p)).collect();
+            let mut b = PathBuilder::new();
+            b.add_polygon(&pts, true);
+            Some((b.detach(), st.alpha as f32))
+        })
+        .collect()
+}
+
+/// The strokes of one object: a faint shadow under the firm ones (visible on any background), then
+/// every stroke in the object's colour.
+fn draw_scribbles(c: &Canvas, paths: &[(Path, f32)], col: [f64; 4], s: f64) {
+    let a = (col[3] / 100.0).clamp(0.0, 1.0) as f32;
+    let ink = pencil(hsv(col[0], col[1], col[2], 100.0));
+    let e = edge_of(col);
+    let shade = pencil(hsv(e[0], e[1], e[2], 100.0));
+    c.save();
+    c.translate(((0.8 * s) as f32, (0.8 * s) as f32));
+    for (p, al) in paths {
+        if *al > 0.55 {
+            let mut sp = shade.clone();
+            sp.set_alpha_f(al * a * 0.45);
+            c.draw_path(p, &sp);
+        }
+    }
+    c.restore();
+    for (p, al) in paths {
+        let mut ip = ink.clone();
+        ip.set_alpha_f(al * a);
+        c.draw_path(p, &ip);
+    }
+}
+
+/// Room round the points over glitch pixels (the user's view only): each point's own size and 3 px
+/// more, cleared back to the veil (`veil`: alpha 1, so clicks still come to Drawdoo) or nothing.
+pub fn holes(c: &Canvas, pts: &[(V, f64)], s: f64, veil: bool) {
+    let mut p = Paint::default();
+    p.set_anti_alias(true);
+    p.set_blend_mode(BlendMode::Src);
+    p.set_color(if veil { Color::from_argb(1, 0, 0, 0) } else { Color::TRANSPARENT });
+    for &(q, d) in pts {
+        c.draw_circle(pt(q), (d / 2.0 + 3.0 * s) as f32, &p);
+    }
 }
 
 /// Flat boxes: those lined up with the screen crisp (no smoothing), turned ones smoothed.
@@ -172,9 +276,30 @@ impl Renderer {
     pub fn retain(&mut self, live: &[Id]) {
         self.cache.retain(|id, _| live.contains(id));
         self.art.retain(|id, _| live.contains(id));
+        self.scrib.retain(|id, _| live.contains(id));
     }
 
-    /// The object in the artistic mode (F4): glitchy flat-colour pixels.
+    /// The object in the scribbles look (F6): pencil strokes.
+    pub fn object_scribbles(&mut self, c: &Canvas, o: &Object, g: &Geo, rev: u64, scale: f64) {
+        let e = self.scrib.entry(o.id).or_insert_with(|| (u64::MAX, 0, Vec::new()));
+        if e.0 != rev || e.1 != scale.to_bits() {
+            *e = (rev, scale.to_bits(), scribble_paths(o, g, scale));
+        }
+        draw_scribbles(c, &e.2, o.color, scale);
+    }
+
+    /// A free-hand stroke while it is drawn, in pencil.
+    pub fn preview_scribbles(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
+        let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0 }).collect();
+        o.color = color;
+        let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
+        let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
+        let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
+        draw_scribbles(c, &scribble_paths(&o, &g, scale), color, scale);
+    }
+
+    /// The object in the glitch look (F5): glitchy flat-colour pixels.
     pub fn object_art(&mut self, c: &Canvas, o: &Object, g: &Geo, rev: u64, scale: f64) {
         let e = self.art.entry(o.id).or_insert_with(|| (u64::MAX, 0, Vec::new()));
         if e.0 != rev || e.1 != scale.to_bits() {
@@ -184,8 +309,9 @@ impl Renderer {
     }
 
     /// A free-hand stroke while it is drawn, as pixels.
-    pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, scale: f64) {
+    pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
+        o.color = color;
         o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0 }).collect();
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
@@ -199,7 +325,7 @@ impl Renderer {
             let closed = o.is_closed_shape();
             e.fill = stroke_path(&g.shaft, closed, 0.0);
             e.edge = stroke_path(&g.shaft, closed, 1.0 * scale);
-            e.head = g.head.as_ref().map(|h| (head_path(h, 0.0), head_path(h, 1.0 * scale)));
+            e.head = g.head.as_ref().map(head_path);
             e.rev = rev;
         }
         let a = (o.color[3] / 100.0).clamp(0.0, 1.0);
@@ -214,23 +340,29 @@ impl Renderer {
             c.save_layer_alpha_f(bounds, a as f32);
         }
         c.draw_path(&e.edge, &edge);
-        if let Some((_, he)) = &e.head {
-            c.draw_path(he, &edge);
+        if let Some(h) = &e.head {
+            // The head's edge: its outline drawn 1 px wider all round, round at the corners.
+            let mut he = edge.clone();
+            he.set_style(PaintStyle::StrokeAndFill);
+            he.set_stroke_width((2.0 * scale) as f32);
+            he.set_stroke_join(PaintJoin::Round);
+            c.draw_path(h, &he);
         }
         c.draw_path(&e.fill, &fill);
-        if let Some((hf, _)) = &e.head {
-            c.draw_path(hf, &fill);
+        if let Some(h) = &e.head {
+            c.draw_path(h, &fill);
         }
         if layer {
             c.restore();
         }
     }
 
-    /// A free-hand stroke while it is drawn.
-    pub fn preview(&self, c: &Canvas, raw: &[V], w: f64, scale: f64) {
+    /// A free-hand stroke while it is drawn, in the colour it will get.
+    pub fn preview(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let s: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
-        c.draw_path(&stroke_path(&s, false, scale), &paint(hsv(0.0, 0.0, 30.0, 100.0)));
-        c.draw_path(&stroke_path(&s, false, 0.0), &paint(hsv(0.0, 0.0, 100.0, 100.0)));
+        let e = edge_of(color);
+        c.draw_path(&stroke_path(&s, false, scale), &paint(hsv(e[0], e[1], e[2], 100.0)));
+        c.draw_path(&stroke_path(&s, false, 0.0), &paint(hsv(color[0], color[1], color[2], 100.0)));
     }
 }
 
@@ -245,6 +377,25 @@ pub fn mark(c: &Canvas, p: V, d: f64, state: PointState, insert: bool, s: f64) {
         PointState::Active => (rgba(0.98, 0.92, 0.55, 0.85), rgba(1.0, 0.97, 0.75, 1.0), rgba(0.30, 0.28, 0.17, 0.80)),
     };
     let r = (d / 2.0) as f32;
+    if state == PointState::Unselected {
+        // Readable on any background, like a cursor's black-and-white edge, yet see-through: a dark outer
+        // ring, a light inner one, a faint fill.
+        let s32 = s as f32;
+        let mut dark = paint(rgba(0.02, 0.02, 0.03, 0.62));
+        dark.set_style(PaintStyle::Stroke);
+        dark.set_stroke_width(1.6 * s32);
+        c.draw_circle(pt(p), r + 0.3 * s32, &dark);
+        c.draw_circle(pt(p), (r - 1.2 * s32).max(0.5), &paint(rgba(0.80, 0.80, 0.82, 0.30)));
+        let mut light = paint(rgba(0.98, 0.98, 1.0, 0.82));
+        light.set_style(PaintStyle::Stroke);
+        light.set_stroke_width(1.3 * s32);
+        c.draw_circle(pt(p), (r - 1.0 * s32).max(0.6), &light);
+        let _ = (fill, border, edge);
+        if insert {
+            dot(c, p, rgba(0.62, 0.80, 1.0, 1.0), 2.8 * s);
+        }
+        return;
+    }
     let mut ring = paint(edge);
     ring.set_style(PaintStyle::Stroke);
     ring.set_stroke_width(1.2 * s as f32);

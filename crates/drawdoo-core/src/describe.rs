@@ -31,8 +31,10 @@ pub fn looks_like(o: &Object) -> String {
     if n == 1 {
         return format!("a point at {}", xy(o.points[0].p()));
     }
-    let curv_max = o.points.iter().map(|p| p.curvature).fold(0.0, f64::max);
+    let curv_max = o.points.iter().map(|p| p.curvature).fold(-1.0, f64::max);
     let curv_min = o.points.iter().map(|p| p.curvature).fold(1.0, f64::min);
+    // Negative curvature pinches a point (the curve comes to a spike there, its sides bowed in).
+    let pinched = curv_min < -0.02;
     if o.is_closed_shape() {
         if n == 4 && (0..4).all(|i| (corner_angle(o, i) - 90.0).abs() < 3.0) {
             let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
@@ -46,8 +48,14 @@ pub fn looks_like(o: &Object) -> String {
             let size = if square { format!("{:.0} wide", w) } else { format!("{:.0} x {:.0}", w, h) };
             let what = if curv_min >= 0.98 {
                 if square { format!("a circle {:.0} across", w) } else { format!("an ellipse {size}") }
+            } else if curv_max <= 0.02 && pinched {
+                let sq = if square { "square" } else { "rectangle" };
+                format!("a pinched {sq} {size} (a star: its corners spikes, its sides bowed in)")
             } else if curv_max <= 0.02 {
                 if square { format!("a square {size}") } else { format!("a rectangle {size}") }
+            } else if pinched {
+                let sq = if square { "square" } else { "rectangle" };
+                format!("a {sq} {size} with rounded and pinched corners")
             } else if square {
                 format!("a rounded square {size}")
             } else {
@@ -56,11 +64,20 @@ pub fn looks_like(o: &Object) -> String {
             return format!("{what}{turned}, centred at {}", xy(centre));
         }
         let c = o.points.iter().fold(v(0.0, 0.0), |a, p| a + p.p()) * (1.0 / n as f64);
-        let round = if curv_max > 0.02 { "rounded " } else { "" };
+        let round = match (curv_max > 0.02, pinched) {
+            (true, true) => "rounded and pinched ",
+            (true, false) => "rounded ",
+            (false, true) => "pinched (star-like) ",
+            _ => "",
+        };
         return format!("a {round}closed shape with {n} corners, centred at {}", xy(c));
     }
     let (a, b) = (o.points[0].p(), o.points[n - 1].p());
-    let meet = if n > 2 && (a - b).len() < 20.0 { " (its ends meet)" } else { "" };
+    let pinches = o.points[1..n - 1].iter().filter(|p| p.curvature < -0.02).count();
+    let meet = match (n > 2 && (a - b).len() < 20.0, pinches) {
+        (m, 0) => if m { " (its ends meet)".to_string() } else { String::new() },
+        (m, k) => format!("{} (pinched to a spike at {k} point{})", if m { " (its ends meet)" } else { "" }, if k == 1 { "" } else { "s" }),
+    };
     if o.arrow {
         let bent = if n > 2 && o.points[1..n - 1].iter().any(|p| geom::dist_to_seg(p.p(), a, b).0 > 6.0) { "a curved arrow" } else { "an arrow" };
         return format!("{bent} from {} to {} (the head at {}){meet}", xy(a), xy(b), xy(b));
@@ -139,6 +156,7 @@ mod tests {
         assert_eq!(looks_like(&shape(Kind::Square, true, &sq, 0.2)), "a rounded square 100 wide, centred at (50, 50)");
         let r = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (0.0, 100.0)];
         assert_eq!(looks_like(&shape(Kind::Rectangle, true, &r, 0.0)), "a rectangle 300 x 100, centred at (150, 50)");
+        assert_eq!(looks_like(&shape(Kind::Square, true, &sq, -1.0)), "a pinched square 100 wide (a star: its corners spikes, its sides bowed in), centred at (50, 50)");
         let mut a = shape(Kind::Arrow, false, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)], 1.0);
         a.arrow = true;
         assert_eq!(looks_like(&a), "an arrow from (0, 0) to (100, 0) (the head at (100, 0))");

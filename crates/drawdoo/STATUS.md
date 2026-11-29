@@ -121,6 +121,85 @@ Decisions taken without asking:
   second round, the drawing layer redrawn on every selection change, the cheat sheet laid out on every frame) are
   all gone.
 
+## Fourth round (2026-11-29 late, finished in a continuation chat): the user's 13 points
+
+Request (the prompt ended "persit-m", a typo, so the persist hook did not fire; the chat hit the usage limit mid-build
+and a continuation chat finished it, with two corrections: 1 = "Arrow extensions and new points always should have
+maximum curvature", a directive; 2 = "If this is viable", not "variable"): 1 new points at maximum curvature; 2
+curvature -1 to 1, negative a funnel; 3 arrow heads with a curved base and slightly rounded corners; 4 the glitch
+arrow head easier to tell apart; 5 under glitch pixels, room round the points (the user's view, not recordings); 6
+unselected points readable on any background, still see-through; 7 glitch moves to F5, scribbles (pencil sketch) on
+F6; 8 recodoo videos never show the artistic looks; 9 F4 cycles the colour of new objects; 10 1/2/3/E/R while drawing
+give the wheel that key's job; 11 the same held while LButton is down, for the selected points; 12 popups near the
+screen's top keep their title on screen; 13 bug: far corners of a shape could not be clicked.
+
+Done and tested:
+- Core (64 tests: 23 unit, 41 gestures): pinches (`geom::pinch_axis`, `PINCH` 0.5, open handles along the axis, closed
+  spike corners with cubic edges, `closed_run_to_open` keeps a spike's curvature, refit tries -1..1 on objects that
+  have pinches), the head (`Head::base`, `HEAD_NOTCH` 0.22, `outline()` with rounded corners, the shaft cut at 0.55 of
+  the head), `geom::in_polygon`, `glitch` heads (fine cells, a dark pixel ring, cyan/magenta split, calm shaft near
+  it), `scribble.rs` (new), `editor`: `Art` (F5/F6), `NewColor` (F4, `varied`, `hue_shifted`), `color_locked` kept,
+  `WheelMode` (tap = switch, held + wheel = only while held; `transform_gesture`, `put_pointer`), the curvature bar
+  -1..1 (`bar_norm`), the rectangle's wheel to -1, `Gesture::Rect` k/angle, notes "(wheel: thickness, turn)", the
+  popup's 52 px of room, `hit()` boxes with the points' box (13), describe ("a pinched square ... (a star ...)").
+- Host: the head drawn from its outline (edge: the outline stroked 2 px, round joins); scribbles with a paper grain
+  (`paper()`, 256 px A-noise, `shaders::blend(DstIn, colour, grain)` in desktop coordinates, firm strokes shadowed);
+  holes (`render::holes`, back to the veil's alpha 1 so clicks still come; the selected points' in the base, the near
+  ones' and the gesture's on top); commands 12-16 and 20/21 (+22 inside), bits 16/64/128, state.json art/recording/
+  new_color, prefs.json art/new_color/color_locked (old "artistic": true reads as glitch), events `recording`,
+  `new-colour`, `artistic` with `look`.
+- Replay shots (scratchpad r1, r2): arrows on four backgrounds, the pinched square and V and wave, the popup at the
+  top, unselected points on white and on the old grey, glitch with holes, glitch heads zoomed (before/after), the
+  scribbles (arrows, circle, star), plain strokes while "recording" with scribbles on, the look back after.
+- Live, against the installed Drawdoo: Mindoo's `drawdoo.wait_plain()` got bit 128 in 31 ms, `recording_ended()`
+  cleared it, a lone heartbeat lapsed after 2.5 s; events.jsonl got the four `recording` lines.
+- Mindoo (backup `speech2text-claude\.old\2026-11-29 before drawdoo round 4\`): `drawdoo.py` (`state(recording)`,
+  `recording_ended`, `wait_plain`, bit names), `capture.py` (asks with recording=True; waits for plain before the
+  recorder starts; ends after it stopped), `process.py` (the looks' timeline lines), README.
+
+Not tested:
+- Any of it with the user's own keyboard and mouse; a real recodoo session with an artistic look on.
+
+Decisions taken without asking (the user should know):
+- 1: every new point gets curvature 1: a new point or line's points, inserted points, an extended line's new end and
+  the end it grew from (always now, even one set by hand), the arrow's three points. The settings file's
+  extend_curvature is 1 (its line in the installed config.yaml, a comment, now says 1 too).
+- 2: negative = a PINCH: the curve comes to a cusp at the point with its sides bowed in (a funnel), both handles along
+  the axis toward the neighbours, half each neighbour's depth along it at -1; on a straight run nothing happens. A
+  closed shape's corner becomes a spike too (a square at -1 is a four-pointed star with concave sides), not a scoop
+  carved into the corner. Popup bar 1 runs -1 (bottom) to 1 (top), 0 in the middle; the rectangle's wheel goes to -1
+  (the object stays a rectangle/square by name). Dissolve and Shift+X try negative values only on objects that
+  already have one.
+- 3: the base curves in by 22 % of the head's length (a "stealth" head), the tip rounded over 7 % of it, the barbs 6 %.
+- 4: head pixels about a twelfth of the head's length (2.5 to half the shaft's), solid, a ring of the edge colour
+  (value 30 under light colours, 70 under dark) round them as pixel-art sprites have, cyan and magenta copies split
+  off to the sides (the glitch), an offset colour now and then; no streaks, blocks, sprinkles or see-through pixels in
+  the shaft near the head. The row-slip glitch was tried and dropped: it broke the outline.
+- 5: only under glitch pixels (scribbles are thin enough), only while Drawdoo is on and no recodoo records; the
+  points' own size and 3 px more. In a recording the art is never there to be cut (8).
+- 6: a see-through disc (30 %) ringed dark (62 %) outside and light (82 %) inside: a layered window can't read the
+  screen under it to invert colours as the cursor does, so both rings are always there.
+- 7: F5 glitch on/off, F6 scribbles on/off (one look at a time; the other key switches straight over). Scribbles:
+  faint tries (2.5 + 0.9 x thickness per 100 px, up to 16; 22-92 px long; alpha 0.14-0.34, more with thickness),
+  1-4 confident passes (one per 7-8 px of thickness), 340 px stretches with the pencil lifted between (closed shapes
+  520), every stroke tapered at both ends; a paper grain of alpha 0.45-1 tied to the screen; firm strokes get a faint
+  shadow of the edge colour so white shows on white. Points become a few small pencil loops.
+- 8: plain strokes for everyone while a recodoo records (the user sees what the video shows); the toggles stay on and
+  the look comes back after. Xplaindoo (later) must not send command 20.
+- 9: "the previous object" is the last one made (the highest `created`, then id), of any kind; "varied by 20 %" is a
+  step, not random: the hue +72 degrees each time (five steps round the wheel); with the padlock open, saturation and
+  value +20 (or -20 where +20 passes 100); with it locked, saturation and value 80 and alpha 100, as the colour panel's
+  locked hue does, so even white varies. The padlock is now remembered (it used to lock again at each panel).
+- 10/11: one rule for both: tapping 1/2/3/E/R switches the wheel's job (the same key again: back; another key: its
+  job); holding it while the wheel turns makes it last only while held. While drawing a new line, arrow, rectangle or
+  square it changes the whole new object; with points pressed or dragged (Press/Move gestures, LButton or A), the
+  selected points (3: their objects' hue). Steps per notch: curvature 0.1, thickness x1.1, hue 10 degrees, size
+  x1.06, turn 5 degrees (up counterclockwise, like the R bar). Not during free-hand drawing (Q: the object only exists
+  when let go), extending or inserting. "1 changes the hue" in point 11 was read as 3 (1 is curvature).
+- 12: the bar keeps 52 px (times the scale) above it for its title and value; the pointer moves down with it.
+- 13: the user's "unselectable-points" ellipse (drawdoo-00004) had corners up to 224 px outside its curve; `hit()`
+  skipped objects by the curve's box only. Fixed (the box now includes the points); a test clicks both far corners.
+
 ## Next
 
 - One window pair per screen; focus fallback for administrator windows.

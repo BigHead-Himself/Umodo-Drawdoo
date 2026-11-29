@@ -31,7 +31,8 @@ implementing Drawdoo.").
 Sizes are full-HD pixels, scaled with the screen (150 %: half as large again).
 
 **Points and the pointer.** Selected points are 16 px wide (the active one pale yellow). Unselected points show only
-within 70 px of the pointer: 6 px there, growing to 12 px at the edge of their selection zone. In a curve's insert
+within 70 px of the pointer: 6 px there, growing to 12 px at the edge of their selection zone, each a see-through
+disc ringed dark outside and light inside, so it shows on any background (even the grey it used to be). In a curve's insert
 zone (the green dot) all of that object's points show (6 px at least) and no other object's. In a point's selection
 zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
 point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
@@ -40,12 +41,13 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 
 | Key | Does |
 | --- | --- |
-| A or LButton | By where the pointer is: on a point (16 px, 18 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 32 px): extend it from there (the end it grows from becomes a middle point with curvature 0.3, a little rounded). Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole |
+| A or LButton | By where the pointer is: on a point (16 px, 18 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 32 px): extend it from there. Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New points, and the end a line grows from (a middle point now), get the most curvature (1) |
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
 | wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
 | Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
 | Space (pressed while drawing a new line, arrow, rectangle, square or free-hand line) | The new object follows the pointer instead of growing (the wheel still rounds a rectangle); let Space go and it grows again from there |
-| Z | An arrow: press at the tail, let go at the head; the wheel bends it. Thickness: tail 5 %, middle 80 %, head 100 % of 4 px |
+| 1 / 2 / 3 / E / R (tapped while drawing a new line, arrow, rectangle or square) | The wheel does that key's job on the whole new object instead: curvature of all its points / thickness, in proportion (×1.1 a notch) / hue (10° a notch; the padlock locked: saturation and value 80) / size about its centre (×1.06) / turn about its centre (5°, wheel up counterclockwise). On a line or arrow the pointer goes to the tip's new place and drawing goes on from there. The same key again: the wheel's usual job; another key: that key's job. Held while the wheel turns (rather than tapped): only for as long as it is held |
+| Z | An arrow: press at the tail, let go at the head; the wheel bends it. Thickness: tail 5 %, middle 80 %, head 100 % of 4 px. The head's base curves in toward the tip (22 % of its length) and its three corners are a little rounded |
 | D | A rectangle growing from its centre (rounded corners); wheel: rounder, all the way to an ellipse |
 | S | A square growing from its centre, as round as the last square; wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
@@ -57,12 +59,13 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 
 | Key | Does |
 | --- | --- |
-| 1 (hold) | Curvature (0 sharp to 1 smooth) |
+| 1 (hold) | Curvature, -1 to 1: 1 smooth, 0 sharp, below 0 pinched: the point becomes a spike with its sides bowed in (a funnel). A closed shape's corner becomes a spike too (a square at -1 is a four-pointed star); on a straight run there is nothing to pinch. The bar's middle is 0 |
+| 1 / 2 / 3 / E / R held with LButton (or A) down on points | The wheel changes the selected points instead: curvature / thickness / the hue of their objects / size / turn about their centre, for as long as the key is held (tapped: until tapped again). Pressed on a point and not dragged yet: it becomes a drag, so the change is one operation |
 | 2 (hold) | Thickness (1 to 30) |
 | r (hold) / Tab+r | Rotate around their centre / around the active point (±180°, up = counterclockwise) |
 | e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3) |
 | vkC0+1 / vkC0+2 | The active point's curvature / thickness to all selected points |
-| 3 | The colour panel: H, S, V, A sliders and fields; S, V and A locked at 80, 80, 100 until the padlock is clicked; DEFAULT (white). Changes at once, for the objects with a selected point |
+| 3 | The colour panel: H, S, V, A sliders and fields; S, V and A locked at 80, 80, 100 until the padlock is clicked (the padlock stays as you leave it, between panels and runs); DEFAULT (white). Changes at once, for the objects with a selected point |
 | vkC0+3 | The active object's colour to the objects with a selected point |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
@@ -71,7 +74,9 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
 | n / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
 | Space+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
-| F4 | Artistic mode on / off: the drawing (what recordings show) becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. Decided by a hash of each grid cell, so they stay put while an object stands still. Points and menus look the same. Remembered between runs |
+| F4 | The colour of new objects: the default (white) -> the previous object's (the last one made, of any kind) -> the previous object's varied by 20 % (the hue a fifth of the way round; with the padlock open, saturation and value 20 up too, or down where up is past 100; locked: saturation and value 80) -> the default. Remembered between runs |
+| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. An arrow's head: finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
+| F6 | Scribbles on / off: the drawing becomes a pencil sketch: short, faint, wobbly tries round the curve and one confident line along it, every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
 **Selecting**: LButton a point (only it), Ctrl+LButton (in or out of the selection), Shift+LButton (the points from
 the active one to it, the short way round), Ctrl+A (all), Alt+A or Alt+LButton (none), Alt+Q (only the active
@@ -108,7 +113,8 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
 - `drawdoo-#####.ops.jsonl`: every operation, appended: what was done (drew, moved, deleted-points, colour, undo...),
   when (Unix ms), each object it touched before and after, the layer order when it changed, the pointer's path for
   drags and free-hand lines. Undo and redo are operations too. "targets" lines say what an object points at.
-- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed), and `selection`
+- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed), recording (a
+  recodoo began or stopped recording), and `selection`
   whenever it changes while Drawdoo is on (at most every 150 ms): which object has the active point (id, name, the
   point and its index) and how many points of each object are selected. Mindoo uses it for "this shape".
 - Numbers: one more than the highest ever given (`.last-drawdoo-number`). A new file gets its number and file when
@@ -116,14 +122,20 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
   history.
 
 `%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, defaults; read at start), `state.json`
-(on, shown, the file, the folder, artistic, names), `prefs.json` (names and artistic mode as last left),
-`drawdoo.log`. `events.jsonl` also gets `names` and `artistic` lines when they are switched.
+(on, shown, the file, the folder, art, names, recording, new_color), `prefs.json` (names, the artistic look, the
+colour of new objects and the padlock as last left), `drawdoo.log`. `events.jsonl` also gets `names`, `artistic`
+(with `look`: glitch, scribbles or none) and `new-colour` lines when they are switched.
 
 ## Mindoo
 
 During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\drawdoo.py`):
 - The drawing window is in the screen recording; the points, menus and popups are not (they are in a window left out
   of screen capture).
+- The video never shows the artistic looks (F5, F6): `capture.py` asks Drawdoo's state with command 20 (a recodoo
+  records) five times a second, and first waits until Drawdoo has drawn plain strokes (state bit 128) before the screen
+  recorder starts. For 2.5 s after each ask Drawdoo shows plain strokes, to you too (a window cannot show you art and
+  the recorder plain strokes without the plain ones showing under the art); command 21 after the recorder stopped
+  brings the look back at once. Xplaindoo (later) will not send it, so its videos keep the look.
 - `capture.py` asks Drawdoo for its state five times a second (`drawdoo.jsonl` in the session). Clicks while it is on
   are drawing ("dd": 1), with no UI Automation lookup. Drawdoo's keys never reach the capture (its hooks swallow them).
 - `process.py` copies the session's operations (`drawdoo-ops.jsonl`), each file as it was when the session ended
@@ -159,20 +171,23 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   objects of value 50 or more, 70 around darker ones, same hue and saturation. Everything that doesn't change during
   a gesture is kept as a picture; only the changed part is drawn again.
 - **Commands**: message 0x8541 to the window of class `Drawdoo` (0 hello, 1 on/off, 2/3 CapsLock & f down/up, 4 new
-  file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply, 11 the cheat sheet, 12 / 13 / 14 the
-  artistic mode on / off / switched); the state goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has
-  objects, 16 artistic, 32 names). `drawdoo.exe --cmd N` hands N to the running one.
+  file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply, 11 the cheat sheet, 12 glitch on, 13 the
+  looks off, 14 glitch switched, 15 scribbles on, 16 scribbles switched, 20 a recodoo records (the state as the
+  reply; plain strokes for 2.5 s), 21 the recording ended); the state goes to AutoHotkey as 0x8542 (bits: 1 on, 2
+  shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128 plain strokes shown for a recording).
+  `drawdoo.exe --cmd N` hands N to the running one.
 
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry, glitch pixels and every gesture (53 tests)
+cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (64 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
 
 `--replay` feeds a script to the editor without the hooks (`drag L 200 200 500 200`, `down d` / `up d`, `wheel 3`,
-`circle q 600 750 120`, `key 3`, `press L`, `type text`, `delta 0 -40`, `cheat`, `artistic`, `shot name`, `cursorshot name 1.5`,
+`circle q 600 750 120`, `key 3`, `key f5`, `press L`, `type text`, `delta 0 -40`, `cheat`, `artistic` (glitch switched),
+`scribbles` (switched), `recording on` / `recording off`, `shot name`, `cursorshot name 1.5`,
 `lookups`, `wait 300`) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
 `DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log.

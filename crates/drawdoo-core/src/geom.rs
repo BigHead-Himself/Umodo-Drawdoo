@@ -7,6 +7,11 @@
 //! - open objects: every point is ON the curve; its curvature is how smoothly
 //!   the curve passes through it, 0 = a sharp corner, 1 = smooth (handles along
 //!   the bisector, a third of each neighbouring chord long);
+//! - negative curvature (down to -1) pinches a point instead of rounding it, a
+//!   funnel: the curve comes to a cusp AT the point, its two sides bowed in
+//!   (both handles along the axis toward the neighbours). On a closed object
+//!   the corner becomes such a spike and its two edges curves; on a straight
+//!   run there is nothing to pinch, so it stays straight;
 //! - width: each point has a thickness, interpolated along the curve;
 //! - free-hand lines: samples -> fitted points (corners found, points added
 //!   where the curve strays).
@@ -169,9 +174,34 @@ pub fn corner_reach(c: f64, half_a: f64, half_b: f64) -> (f64, f64) {
     (c * (m * (1.0 - c) + half_a * c), c * (m * (1.0 - c) + half_b * c))
 }
 
+/// How long a pinched point's handles are at curvature -1: this share of how
+/// far each neighbour lies along the pinch's axis.
+pub const PINCH: f64 = 0.5;
+
+/// The axis of a pinch at `p` between neighbours `a` and `b`: across the
+/// curve's direction there, toward the side the neighbours are on (where a
+/// funnel opens). Zero when the three points are in a straight line.
+pub fn pinch_axis(a: V, p: V, b: V) -> V {
+    let (u, w) = ((p - a).norm(), (b - p).norm());
+    let d = u + w;
+    if d.len() < 1e-9 {
+        // A hairpin: the axis points back along it, at the neighbours.
+        return ((a + b) * 0.5 - p).norm();
+    }
+    let ax = d.norm().perp();
+    let mouth = (a + b) * 0.5 - p;
+    let k = ax.dot(mouth);
+    if k.abs() < 1e-9 * (1.0 + mouth.len()) {
+        return v(0.0, 0.0);
+    }
+    if k < 0.0 { -ax } else { ax }
+}
+
 /// One corner of a closed object: its arc from `s` to `e` around the corner
 /// `q` with weight `w`, the widths at s, q and e, and how far the curve turns
-/// there (radians).
+/// there (radians). A pinched corner (negative curvature) is a spike: `s`, `q`
+/// and `e` are the point itself, and `pinch` holds the handles of the edge
+/// coming in and of the edge going out.
 #[derive(Clone, Copy, Debug)]
 pub struct Corner {
     pub s: V,
@@ -182,6 +212,8 @@ pub struct Corner {
     pub wq: f64,
     pub we: f64,
     pub turn: f64,
+    pub curv: f64,
+    pub pinch: Option<(V, V)>,
 }
 
 impl Corner {
@@ -203,15 +235,26 @@ pub fn corners(pts: &[GPt]) -> Vec<Corner> {
         let (a, p, b) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
         let (la, lb) = ((a.p - p.p).len(), (b.p - p.p).len());
         let (ua, ub) = ((a.p - p.p).norm(), (b.p - p.p).norm());
-        let (da, db) = corner_reach(p.curv, la / 2.0, lb / 2.0);
+        let angle = ua.dot(ub).clamp(-1.0, 1.0).acos();
+        let curv = p.curv.clamp(-1.0, 1.0);
+        if curv < 0.0 {
+            // A spike: the edges leave the point along the corner's bisector, into the corner.
+            let ax = (ua + ub).norm();
+            let k = -curv * PINCH;
+            let h_in = p.p + ax * (k * (a.p - p.p).dot(ax).max(0.0));
+            let h_out = p.p + ax * (k * (b.p - p.p).dot(ax).max(0.0));
+            let pinch = (ax.len() > 0.0).then_some((h_in, h_out));
+            out.push(Corner { s: p.p, q: p.p, e: p.p, w: 1.0, ws: p.thick, wq: p.thick, we: p.thick, turn: std::f64::consts::PI - angle, curv, pinch });
+            continue;
+        }
+        let (da, db) = corner_reach(curv, la / 2.0, lb / 2.0);
         let s = p.p + ua * da;
         let e = p.p + ub * db;
         let ws = p.thick + (a.thick - p.thick) * if la > 0.0 { da / la } else { 0.0 };
         let we = p.thick + (b.thick - p.thick) * if lb > 0.0 { db / lb } else { 0.0 };
         // The weight that makes the arc circular when both reaches are equal: sin(half the corner's angle).
-        let angle = ua.dot(ub).clamp(-1.0, 1.0).acos();
         let w = (angle / 2.0).sin();
-        out.push(Corner { s, q: p.p, e, w, ws, wq: p.thick, we, turn: std::f64::consts::PI - angle });
+        out.push(Corner { s, q: p.p, e, w, ws, wq: p.thick, we, turn: std::f64::consts::PI - angle, curv, pinch: None });
     }
     out
 }
@@ -226,8 +269,15 @@ fn closed_pieces(pts: &[GPt]) -> Vec<Seg> {
             out.push(Seg { piece: Piece::Conic(c.s, c.q, c.e, c.w), w: [c.ws, c.wq, c.we], edge: [(i + n - 1) % n, i] });
         }
         let next = cs[(i + 1) % n];
-        if (next.s - c.e).len() > 1e-9 {
-            out.push(Seg { piece: Piece::Line(c.e, next.s), w: [c.we, (c.we + next.ws) / 2.0, next.ws], edge: [i, i] });
+        let w = [c.we, (c.we + next.ws) / 2.0, next.ws];
+        if c.pinch.is_some() || next.pinch.is_some() {
+            // An edge to or from a spike: a curve leaving the spike along its bisector.
+            let (a, b) = (c.e, next.s);
+            let h1 = c.pinch.map(|h| h.1).unwrap_or(a + (b - a) * (1.0 / 3.0));
+            let h2 = next.pinch.map(|h| h.0).unwrap_or(b + (a - b) * (1.0 / 3.0));
+            out.push(Seg { piece: Piece::Cubic(a, h1, h2, b), w, edge: [i, i] });
+        } else if (next.s - c.e).len() > 1e-9 {
+            out.push(Seg { piece: Piece::Line(c.e, next.s), w, edge: [i, i] });
         }
     }
     out
@@ -241,18 +291,32 @@ fn through(pts: &[GPt], i: usize) -> V {
     if d.len() < 1e-9 { a.perp() } else { d.norm() }
 }
 
+/// The handles into and out of middle point i of an open curve: along the
+/// curve's direction for curvature 0 to 1; for a pinch (below 0) both along
+/// the axis toward the neighbours, so the curve comes to a cusp there.
+fn handles(pts: &[GPt], i: usize) -> (V, V) {
+    let (a, p, b) = (pts[i - 1].p, pts[i].p, pts[i + 1].p);
+    let c = pts[i].curv.clamp(-1.0, 1.0);
+    if c >= 0.0 {
+        let d = through(pts, i);
+        return (p - d * (c * (p - a).len() / 3.0), p + d * (c * (b - p).len() / 3.0));
+    }
+    let ax = pinch_axis(a, p, b);
+    let k = -c * PINCH;
+    (p + ax * (k * (a - p).dot(ax).max(0.0)), p + ax * (k * (b - p).dot(ax).max(0.0)))
+}
+
 fn open_pieces(pts: &[GPt]) -> Vec<Seg> {
     let n = pts.len();
     if n < 2 {
         return Vec::new();
     }
-    let dirs: Vec<V> = (0..n).map(|i| if i == 0 || i == n - 1 { v(0.0, 0.0) } else { through(pts, i) }).collect();
+    let hs: Vec<(V, V)> = (0..n).map(|i| if i == 0 || i == n - 1 { (pts[i].p, pts[i].p) } else { handles(pts, i) }).collect();
     let mut out = Vec::new();
     for i in 0..n - 1 {
         let (p, q) = (pts[i], pts[i + 1]);
-        let l = (q.p - p.p).len();
-        let mut h1 = p.p + dirs[i] * (p.curv.clamp(0.0, 1.0) * l / 3.0);
-        let mut h2 = q.p - dirs[i + 1] * (q.curv.clamp(0.0, 1.0) * l / 3.0);
+        let mut h1 = hs[i].1;
+        let mut h2 = hs[i + 1].0;
         // An end point aims at its neighbour's handle, so the curve leaves it smoothly.
         if i == 0 {
             h1 = p.p + (h2 - p.p) * (p.curv.clamp(0.0, 1.0) * 0.5);
@@ -329,12 +393,83 @@ pub fn samples(pts: &[GPt], closed: bool, tol: f64) -> Vec<Sample> {
     flatten_adaptive(&segs, tol)
 }
 
-/// The arrow head of an open shape: the tip, the two back corners.
+/// The arrow head of an open shape: the tip, the two back corners (barbs), and
+/// the control point of its base, which curves in toward the tip.
 #[derive(Clone, Copy, Debug)]
 pub struct Head {
     pub tip: V,
     pub left: V,
     pub right: V,
+    pub base: V,
+}
+
+/// How far the middle of an arrow head's base is pulled toward its tip, as a
+/// share of the head's length.
+pub const HEAD_NOTCH: f64 = 0.22;
+
+impl Head {
+    pub fn len(&self) -> f64 {
+        let back = (self.left + self.right) * 0.5;
+        (self.tip - back).len()
+    }
+
+    /// Its outline: the two sides and the base curved in toward the tip, each
+    /// of the three corners a little rounded, as a polygon.
+    pub fn outline(&self) -> Vec<V> {
+        let len = self.len().max(1e-6);
+        // The base: a quadratic from the right barb through `base` to the left one.
+        let k = 10;
+        let mut raw: Vec<V> = vec![self.tip];
+        for j in 0..=k {
+            let t = j as f64 / k as f64;
+            let u = 1.0 - t;
+            raw.push(self.right * (u * u) + self.base * (2.0 * u * t) + self.left * (t * t));
+        }
+        // Corners rounded: the tip, and the barbs (raw[1] and the last).
+        let n = raw.len();
+        let corners = [(0usize, 0.07 * len), (1, 0.06 * len), (n - 1, 0.06 * len)];
+        let mut out: Vec<V> = Vec::with_capacity(n + 20);
+        for (i, &p) in raw.iter().enumerate() {
+            let Some(&(_, r)) = corners.iter().find(|c| c.0 == i) else {
+                out.push(p);
+                continue;
+            };
+            let prev = raw[(i + n - 1) % n];
+            let next = raw[(i + 1) % n];
+            let r = r.min(0.45 * (prev - p).len()).min(0.45 * (next - p).len());
+            let a = p + (prev - p).norm() * r;
+            let b = p + (next - p).norm() * r;
+            for j in 0..=6 {
+                let t = j as f64 / 6.0;
+                let u = 1.0 - t;
+                out.push(a * (u * u) + p * (2.0 * u * t) + b * (t * t));
+            }
+        }
+        out
+    }
+
+    /// Whether `q` lies inside the outline.
+    pub fn contains(&self, q: V) -> bool {
+        in_polygon(&self.outline(), q)
+    }
+}
+
+/// Whether `q` lies inside the polygon (even-odd rule).
+pub fn in_polygon(poly: &[V], q: V) -> bool {
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut c = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x {
+            c = !c;
+        }
+        j = i;
+    }
+    c
 }
 
 /// Head size from the thickness of the point it sits on (the plan: the head
@@ -344,7 +479,7 @@ pub fn head_len(thick: f64) -> f64 {
 }
 
 /// The arrow head at the end of the samples; the samples are cut where the
-/// shaft should stop (inside the head, a third of the way from its base).
+/// shaft should stop (inside the head, past the middle of its curved-in base).
 pub fn arrow_head(samples: &mut Vec<Sample>, thick_end: f64, scale: f64) -> Option<Head> {
     let n = samples.len();
     if n < 2 {
@@ -372,13 +507,13 @@ pub fn arrow_head(samples: &mut Vec<Sample>, thick_end: f64, scale: f64) -> Opti
     }
     let back = tip - dir * len;
     let half = len * 0.42;
-    // The shaft stops inside the head, a third of the way from its base to the tip, exactly there.
-    let (cut, j, t) = back_at(samples, len * 2.0 / 3.0);
+    // The shaft stops inside the head, beyond the middle of its curved-in base (and its round end too).
+    let (cut, j, t) = back_at(samples, len * 0.55);
     let w = samples[j].w + (samples[(j + 1).min(n - 1)].w - samples[j].w) * t;
     let edge = samples[(j + 1).min(n - 1)].edge;
     samples.truncate(j + 1);
     samples.push(Sample { p: cut, w, edge });
-    Some(Head { tip, left: back + dir.perp() * half, right: back - dir.perp() * half })
+    Some(Head { tip, left: back + dir.perp() * half, right: back - dir.perp() * half, base: back + dir * (2.0 * HEAD_NOTCH * len) })
 }
 
 /// The union of the hulls of consecutive sample circles: a stroke of varying
@@ -545,10 +680,12 @@ pub fn gap_to(from: &[V], pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> boo
 
 /// Chooses the curvature of the points `free` (indices of `pts`) again so the
 /// curve on `keep`'s edges comes as close as it can to the points `target`
-/// (two rounds over the points, curvature `min_c` to 1 in tenths). The gap left.
+/// (two rounds over the points, curvature `min_c` to 1 in tenths; `min_c` may
+/// be negative, down to -1). The gap left.
 #[allow(clippy::too_many_arguments)]
 pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usize], keep: &dyn Fn(usize) -> bool, tol: f64, min_c: f64) -> f64 {
     let mut best = gap_to(target, pts, closed, keep, tol);
+    let lo = (min_c.clamp(-1.0, 1.0) * 10.0).floor() as i32;
     for _ in 0..2 {
         for &i in free {
             if i >= pts.len() {
@@ -556,7 +693,7 @@ pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usiz
             }
             let keep_c = pts[i].curv;
             let mut best_c = keep_c;
-            for k in 0..=10 {
+            for k in lo..=10 {
                 let c = k as f64 / 10.0;
                 if c < min_c - 1e-9 || (c - keep_c).abs() < 1e-9 {
                     continue;
@@ -769,7 +906,9 @@ pub fn closed_run_to_open(pts: &[GPt], a: usize, b: usize) -> Vec<(GPt, Option<u
     let portion = |i: usize, t0: f64, t1: f64, out: &mut Vec<(GPt, Option<usize>)>| {
         let c = cs[i];
         if c.sharp() {
-            push(GPt { p: c.q, thick: c.wq, curv: 0.0 }, Some(i), out);
+            // A spike stays a pinch (an open curve's negative curvature is the same cusp).
+            let curv = if c.pinch.is_some() { c.curv } else { 0.0 };
+            push(GPt { p: c.q, thick: c.wq, curv }, Some(i), out);
             return;
         }
         let k = ((c.turn * (t1 - t0)).abs() / 15f64.to_radians()).ceil().max(1.0) as usize;
@@ -895,6 +1034,57 @@ mod tests {
         assert!(worst < 2.5, "{worst}");
         // No corners found in a wobble.
         assert!(after[1..after.len() - 1].iter().all(|p| p.curv == 1.0));
+    }
+
+    #[test]
+    fn a_pinched_point_is_a_funnel_and_a_straight_run_stays_straight() {
+        // A V: (0, 0) -> (100, 100) -> (200, 0), its middle at curvature -1.
+        let pts = vec![gpt(0.0, 0.0, 2.0, 1.0), gpt(100.0, 100.0, 2.0, -1.0), gpt(200.0, 0.0, 2.0, 1.0)];
+        let s = samples(&pts, false, 0.1);
+        // The curve still goes through the point...
+        assert!(s.iter().any(|x| x.p.dist(v(100.0, 100.0)) < 0.5));
+        // ...arrives there along the axis (straight up into it: x stays near 100 just before the tip)...
+        let near: Vec<&Sample> = s.iter().filter(|x| x.p.y > 90.0 && x.p.y < 99.5).collect();
+        assert!(!near.is_empty() && near.iter().all(|x| (x.p.x - 100.0).abs() < 4.0), "{:?}", near.iter().map(|x| x.p).collect::<Vec<_>>());
+        // ...and its sides bow in, toward the inside of the V: at x = 50 the curve is above the chord's y = 50.
+        let at50 = s.iter().min_by(|a, b| (a.p.x - 50.0).abs().total_cmp(&(b.p.x - 50.0).abs())).unwrap();
+        assert!(at50.p.y < 45.0, "{:?}", at50.p);
+        // Straight: nothing to pinch.
+        let line = vec![gpt(0.0, 0.0, 2.0, 1.0), gpt(100.0, 0.0, 2.0, -1.0), gpt(200.0, 0.0, 2.0, 1.0)];
+        assert!(samples(&line, false, 0.1).iter().all(|x| x.p.y.abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_square_pinched_at_every_corner_is_a_four_pointed_star() {
+        let s = samples(&rect(0.0, 0.0, 100.0, 100.0, -1.0), true, 0.1);
+        // Through every corner...
+        for c in [v(0.0, 0.0), v(100.0, 0.0), v(100.0, 100.0), v(0.0, 100.0)] {
+            assert!(s.iter().any(|x| x.p.dist(c) < 0.5), "{c:?}");
+        }
+        // ...its sides bowed in: the top edge's middle well below y = 0, inside the square.
+        let top = s.iter().filter(|x| (x.p.x - 50.0).abs() < 2.0 && x.p.y < 50.0).map(|x| x.p.y).fold(f64::MAX, f64::min);
+        assert!(top > 10.0 && top < 35.0, "{top}");
+        // Half pinched: in between.
+        let half = samples(&rect(0.0, 0.0, 100.0, 100.0, -0.5), true, 0.1);
+        let top_half = half.iter().filter(|x| (x.p.x - 50.0).abs() < 2.0 && x.p.y < 50.0).map(|x| x.p.y).fold(f64::MAX, f64::min);
+        assert!(top_half > 2.0 && top_half < top, "{top_half}");
+    }
+
+    #[test]
+    fn an_arrow_heads_base_curves_in_and_its_corners_are_round() {
+        let mut s: Vec<Sample> = (0..=100).map(|k| Sample { p: v(k as f64 * 3.0, 100.0), w: 4.0, edge: 0 }).collect();
+        let h = arrow_head(&mut s, 4.0, 1.0).unwrap();
+        let len = head_len(4.0);
+        assert!((h.len() - len).abs() < 1e-6);
+        // The base's middle is pulled toward the tip: the back corner's middle is outside, a point past the notch inside.
+        let back = (h.left + h.right) * 0.5;
+        assert!(!h.contains(back + v(0.5, 0.0)));
+        assert!(h.contains(back + v((HEAD_NOTCH + 0.05) * len, 0.0)));
+        // The shaft ends inside the head.
+        assert!(h.contains(s.last().unwrap().p));
+        // The tip is rounded: the outline does not quite reach it.
+        let reach = h.outline().iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        assert!(reach < 300.0 - 0.2 && reach > 300.0 - 0.07 * len, "{reach}");
     }
 
     #[test]

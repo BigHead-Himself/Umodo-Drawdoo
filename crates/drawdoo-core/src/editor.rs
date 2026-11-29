@@ -65,6 +65,8 @@ pub mod vk {
     pub const F2: u16 = 0x71;
     pub const F3: u16 = 0x72;
     pub const F4: u16 = 0x73;
+    pub const F5: u16 = 0x74;
+    pub const F6: u16 = 0x75;
     pub const LSHIFT: u16 = 0xA0;
     pub const RSHIFT: u16 = 0xA1;
     pub const LCTRL: u16 = 0xA2;
@@ -157,6 +159,12 @@ pub struct Config {
     pub max_thickness: f64,
     /// Shift+X held: dissolves again every this many ms.
     pub repeat_ms: i64,
+    /// The wheel's modes (1, 2, 3, E, R during a gesture), per notch: thickness times this, hue
+    /// plus this many degrees, size times this, a turn of this many degrees.
+    pub thickness_factor: f64,
+    pub hue_step: f64,
+    pub scale_factor: f64,
+    pub rotate_degrees: f64,
 }
 
 impl Default for Config {
@@ -173,7 +181,7 @@ impl Default for Config {
             free_end_thickness: 1.0,
             arrow_thickness: 4.0,
             rect_curvature: 0.15,
-            extend_curvature: 0.3,
+            extend_curvature: 1.0,
             handle_step: 0.04,
             curvature_step: 0.1,
             bar_height: 300.0,
@@ -184,8 +192,119 @@ impl Default for Config {
             min_thickness: 1.0,
             max_thickness: 30.0,
             repeat_ms: 500,
+            thickness_factor: 1.1,
+            hue_step: 10.0,
+            scale_factor: 1.06,
+            rotate_degrees: 5.0,
         }
     }
+}
+
+/// The artistic looks (F5, F6): what the drawing layer shows instead of smooth strokes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Art {
+    None,
+    /// Glitchy flat-colour pixels (`glitch`).
+    Glitch,
+    /// Pencil strokes (`scribble`).
+    Scribbles,
+}
+
+impl Art {
+    pub fn word(self) -> &'static str {
+        match self {
+            Art::None => "none",
+            Art::Glitch => "glitch",
+            Art::Scribbles => "scribbles",
+        }
+    }
+    pub fn from_word(w: &str) -> Art {
+        match w {
+            "glitch" | "true" => Art::Glitch,
+            "scribbles" => Art::Scribbles,
+            _ => Art::None,
+        }
+    }
+}
+
+/// F4: the colour new objects get: the default (white), the previous object's,
+/// or the previous object's varied by 20 % (its hue only while the colour
+/// panel's padlock is locked).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewColor {
+    Default,
+    Previous,
+    Varied,
+}
+
+impl NewColor {
+    pub fn word(self) -> &'static str {
+        match self {
+            NewColor::Default => "default",
+            NewColor::Previous => "previous",
+            NewColor::Varied => "varied",
+        }
+    }
+    pub fn from_word(w: &str) -> NewColor {
+        match w {
+            "previous" => NewColor::Previous,
+            "varied" => NewColor::Varied,
+            _ => NewColor::Default,
+        }
+    }
+}
+
+/// What the wheel does while 1, 2, 3, E or R is switched on during a gesture
+/// (a new object being drawn: all of it; points pressed or dragged: those
+/// selected): curvature, thickness (in proportion), hue, size, turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelMode {
+    Curvature,
+    Thickness,
+    Hue,
+    Scale,
+    Rotate,
+}
+
+impl WheelMode {
+    fn of_key(k: u16) -> Option<WheelMode> {
+        Some(match k {
+            vk::K1 => WheelMode::Curvature,
+            vk::K2 => WheelMode::Thickness,
+            vk::K3 => WheelMode::Hue,
+            vk::E => WheelMode::Scale,
+            vk::R => WheelMode::Rotate,
+            _ => return None,
+        })
+    }
+    fn word(self) -> &'static str {
+        match self {
+            WheelMode::Curvature => "curvature",
+            WheelMode::Thickness => "thickness",
+            WheelMode::Hue => "hue",
+            WheelMode::Scale => "size",
+            WheelMode::Rotate => "turn",
+        }
+    }
+}
+
+/// The hue moved by `deg`; with the padlock locked, saturation and value at 80
+/// and alpha at 100 (as the colour panel does), so even white shows it.
+pub fn hue_shifted(c: [f64; 4], deg: f64, locked: bool) -> [f64; 4] {
+    let h = (c[0] + deg).rem_euclid(360.0);
+    if locked { [h, 80.0, 80.0, 100.0] } else { [h, c[1], c[2], c[3]] }
+}
+
+/// A colour varied by 20 %: the hue a fifth of the way round; with the padlock
+/// open, saturation and value 20 up too (or down, where up is past 100).
+pub fn varied(c: [f64; 4], locked: bool) -> [f64; 4] {
+    let mut out = hue_shifted(c, 72.0, locked);
+    if !locked {
+        let step = |x: f64| if x + 20.0 <= 100.0 { x + 20.0 } else { (x - 20.0).max(0.0) };
+        out[1] = step(c[1]);
+        out[2] = step(c[2]);
+    }
+    out
 }
 
 /// The pointer's look: a cross; four small triangles round a point (in its
@@ -205,6 +324,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Blue dot: extend the line from its end (32 px). Green dot: insert on the curve (28 px); its points show."),
     ("", "A press starts, letting go ends, Esc cancels. Leading keys can be let go once the main key is down."),
     ("", "Selected points are bright, the active one yellow. Unselected points show near the pointer."),
+    ("", "Curvature runs from -1 to 1: 1 smooth, 0 sharp, below 0 pinched into a spike (a funnel)."),
     ("#", "Drawing"),
     ("A (drag)", "Select, move, extend, insert, or a new point / line"),
     ("Lmouse (drag)", "Same as above."),
@@ -213,16 +333,18 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Wheel (while drawing)", "Bends the new segment (a middle point)"),
     ("Ctrl (after the press)", "Keeps the movement on the X or Y axis"),
     ("Space (while drawing)", "The new object follows the pointer; let go to resize again"),
+    ("1 / 2 / 3 / E / R (while drawing)", "The wheel changes the new object's curvature / thickness / hue / size / turn; the same key again: back"),
     ("Z (drag)", "Arrow: tail where pressed, head where let go"),
     ("D / S (drag)", "Rectangle / square; Wheel: rounder, to ellipse / circle"),
     ("Space+D / Space+S (drag)", "The same, from a corner instead of the centre"),
     ("Q (drag)", "Free-hand line"),
     ("Rmouse (drag)", "Same as above."),
     ("#", "Changing"),
-    ("1 (drag up/down)", "Curvature of the selected points"),
+    ("1 (drag up/down)", "Curvature of the selected points (-1 pinched to 1 smooth)"),
     ("2 (drag up/down)", "Thickness of the selected points"),
     ("R (hold) / Tab+R", "Rotate round their centre / the active point"),
     ("E (hold) / Tab+E", "Spread from their centre / the active point"),
+    ("Hold 1 / 2 / 3 / E / R (Lmouse down)", "The wheel changes the selected points' curvature / thickness / their objects' hue / size / turn"),
     ("vkc0+1 / vkc0+2", "The active point's curvature / thickness to the selected"),
     ("3", "Colour panel (S, V, A locked until the padlock)"),
     ("vkc0+3", "The active object's colour to the selected objects"),
@@ -234,7 +356,9 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("N", "Rename the active object"),
     ("Space+N", "Names on / off: selected objects show their names"),
     ("Insert", "Rename the file"),
-    ("F4", "Artistic mode: glitchy pixels instead of smooth strokes"),
+    ("F4", "New objects' colour: default, the previous object's, the previous varied 20 %"),
+    ("F5", "Glitch pixels instead of smooth strokes (again: smooth)"),
+    ("F6", "Scribbles: a pencil sketch instead of smooth strokes (again: smooth)"),
     ("#", "Selecting"),
     ("Ctrl+Lmouse", "A point in or out of the selection"),
     ("Shift+Lmouse", "From the active point to this one"),
@@ -404,6 +528,8 @@ enum L {
     F2,
     F3,
     F4,
+    F5,
+    F6,
     Other,
 }
 
@@ -464,7 +590,8 @@ enum Gesture {
     Insert { main: Main, obj: Id, pt: Id, origin: V, start: V },
     New { main: Main, obj: Id, start: V, end: Option<Id>, mid: Option<Id>, notches: f64 },
     Arrow { main: Main, start: V, obj: Option<Id>, notches: f64 },
-    Rect { main: Main, square: bool, from_centre: bool, start: V, curv: f64, obj: Option<Id> },
+    /// `k`, `angle`: the wheel's size and turn modes (E, R), on top of what the pointer gives.
+    Rect { main: Main, square: bool, from_centre: bool, start: V, curv: f64, obj: Option<Id>, k: f64, angle: f64 },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
@@ -547,6 +674,8 @@ fn logical(m: Main) -> (L, bool) {
                 vk::F2 => L::F2,
                 vk::F3 => L::F3,
                 vk::F4 => L::F4,
+                vk::F5 => L::F5,
+                vk::F6 => L::F6,
                 _ => L::Other,
             },
             false,
@@ -625,8 +754,19 @@ pub struct Editor {
     pub cheat_right: bool,
     /// Space+N: the names of the objects with a selected point are shown above them (in the drawing).
     pub names: bool,
-    /// F4: the drawing is shown as glitchy flat-colour pixels instead of smooth strokes (`glitch`).
-    pub artistic: bool,
+    /// F5 / F6: the drawing shown as glitchy pixels (`glitch`) or pencil strokes (`scribble`).
+    pub art: Art,
+    /// F4: the colour new objects get.
+    pub new_color: NewColor,
+    /// The colour panel's padlock (S, V and A locked), kept between panels.
+    pub color_locked: bool,
+    /// 1, 2, 3, E or R switched on during a gesture: what the wheel does instead.
+    wheel_mode: Option<WheelMode>,
+    /// The key that switched it, and whether the wheel turned while it was held (then letting it go
+    /// switches back: held, not tapped).
+    mode_key: Option<(u16, bool)>,
+    /// The wheel's modes used during the gesture (for its note).
+    wheel_used: Vec<WheelMode>,
     /// Goes up whenever the drawing layer must be drawn again (objects, the gesture's own objects,
     /// names shown, artistic mode); `base_version` covers the editing layer (points, selection).
     pub draw_version: u64,
@@ -681,7 +821,12 @@ impl Editor {
             cheat_rect: None,
             cheat_right: true,
             names: false,
-            artistic: false,
+            art: Art::None,
+            new_color: NewColor::Default,
+            color_locked: true,
+            wheel_mode: None,
+            mode_key: None,
+            wheel_used: Vec::new(),
             draw_version: 1,
             hover_curve: None,
             space_move: None,
@@ -844,13 +989,45 @@ impl Editor {
         self.names && o.points.iter().any(|p| self.sel_set.contains(&p.id))
     }
 
-    /// F4 (and Mindoo's commands): the glitchy pixel look on or off.
-    pub fn set_artistic(&mut self, on: bool) {
-        if self.artistic != on {
-            self.artistic = on;
+    /// F5 / F6 (and Mindoo's commands): the glitchy pixels, the pencil strokes, or smooth strokes.
+    pub fn set_art(&mut self, art: Art) {
+        if self.art != art {
+            self.art = art;
             self.draw_version += 1;
             self.dirty = true;
-            self.toast(if on { "Artistic mode: glitchy pixels (F4 back to smooth strokes)" } else { "Smooth strokes (F4: artistic mode)" }, 1500);
+            self.toast(
+                match art {
+                    Art::Glitch => "Glitch pixels (F5 again: smooth strokes)",
+                    Art::Scribbles => "Scribbles: a pencil sketch (F6 again: smooth strokes)",
+                    Art::None => "Smooth strokes (F5: glitch pixels, F6: scribbles)",
+                },
+                1600,
+            );
+        }
+    }
+
+    /// F4: default colour -> the previous object's -> the previous varied -> default.
+    pub fn cycle_new_color(&mut self) {
+        self.new_color = match self.new_color {
+            NewColor::Default => NewColor::Previous,
+            NewColor::Previous => NewColor::Varied,
+            NewColor::Varied => NewColor::Default,
+        };
+        let msg = match self.new_color {
+            NewColor::Default => "New objects: the default colour".to_string(),
+            NewColor::Previous => "New objects: the previous object's colour (F4: varied)".to_string(),
+            NewColor::Varied => format!("New objects: the previous object's colour varied 20 % ({}; F4: default)", if self.color_locked { "hue only: the padlock is locked" } else { "hue, saturation and value" }),
+        };
+        self.toast(msg, 2200);
+    }
+
+    /// The colour a new object gets now (F4).
+    fn new_object_color(&self) -> [f64; 4] {
+        let prev = self.doc.objects.iter().max_by_key(|o| (o.created, o.id)).map(|o| o.color);
+        match (self.new_color, prev) {
+            (NewColor::Previous, Some(c)) => c,
+            (NewColor::Varied, Some(c)) => varied(c, self.color_locked),
+            _ => DEFAULT_COLOR,
         }
     }
 
@@ -932,6 +1109,11 @@ impl Editor {
         self.geo.insert(id, g);
     }
 
+    /// The colour the free-hand stroke being drawn will get (F4).
+    pub fn preview_color(&self) -> [f64; 4] {
+        self.new_object_color()
+    }
+
     /// The free-hand stroke being drawn (Q), as the pointer went.
     pub fn preview(&self) -> Option<(&[V], f64)> {
         match &self.gesture {
@@ -940,10 +1122,11 @@ impl Editor {
         }
     }
 
-    /// A value on the bar (0 bottom, 1 top).
+    /// A value on the bar (0 bottom, 1 top): curvature -1 to 1, thickness 1 to 30.
     fn bar_norm(&self, kind: BarKind, v0: f64) -> f64 {
         match kind {
             BarKind::Thickness => ((v0 / self.scale - self.cfg.min_thickness) / (self.cfg.max_thickness - self.cfg.min_thickness)).clamp(0.0, 1.0),
+            BarKind::Curvature => ((v0 + 1.0) / 2.0).clamp(0.0, 1.0),
             _ => v0.clamp(0.0, 1.0),
         }
     }
@@ -954,7 +1137,7 @@ impl Editor {
         let marks = if bar.various { bar.pts.iter().map(|(_, _, v0)| (self.bar_norm(bar.kind, *v0) + df).clamp(0.0, 1.0)).collect() } else { Vec::new() };
         let f = bar.f.clamp(0.0, 1.0);
         let (title, label) = match bar.kind {
-            BarKind::Curvature => ("Curvature", if bar.various { "Various".into() } else { format!("{f:.2}") }),
+            BarKind::Curvature => ("Curvature", if bar.various { "Various".into() } else { format!("{:.2}", 2.0 * f - 1.0) }),
             BarKind::Thickness => (
                 "Thickness",
                 if bar.various {
@@ -1064,10 +1247,11 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// The selection changed: the editing layer, and the drawing when names are shown.
+    /// The selection changed: the editing layer, and the drawing when names are shown (or glitch
+    /// pixels, which leave room round the selected points).
     fn sel_changed(&mut self) {
         self.edit_changed();
-        if self.names {
+        if self.names || self.art == Art::Glitch {
             self.draw_version += 1;
         }
     }
@@ -1234,6 +1418,9 @@ impl Editor {
     fn end_gesture(&mut self) {
         self.gesture = Gesture::None;
         self.combo = Combo::default();
+        self.wheel_mode = None;
+        self.mode_key = None;
+        self.wheel_used.clear();
         self.set_dynamic(Vec::new());
         self.base_changed();
     }
@@ -1308,7 +1495,10 @@ impl Editor {
         for o in self.doc.objects.iter().rev() {
             let Some(g) = self.geo.get(&o.id) else { continue };
             let pad = ext.max(cz) + self.sz(self.cfg.select_radius_end);
-            if p.x < g.bbox[0] - pad || p.x > g.bbox[2] + pad || p.y < g.bbox[1] - pad || p.y > g.bbox[3] + pad {
+            // The curve's box and the points' box: a closed shape's corners lie outside its curve, sometimes far.
+            let pb = o.point_bounds();
+            let b = [g.bbox[0].min(pb[0]), g.bbox[1].min(pb[1]), g.bbox[2].max(pb[2]), g.bbox[3].max(pb[3])];
+            if p.x < b[0] - pad || p.x > b[2] + pad || p.y < b[1] - pad || p.y > b[3] + pad {
                 continue;
             }
             for (i, pt) in o.points.iter().enumerate() {
@@ -1439,6 +1629,12 @@ impl Editor {
             self.text_key(k);
             return;
         }
+        if let Some(m) = WheelMode::of_key(k) {
+            if self.wheel_modes_apply() {
+                self.switch_wheel_mode(k, m);
+                return;
+            }
+        }
         if k == vk::OEM3 {
             self.vkc0_alone = !self.busy() && matches!(self.ui, Ui::None | Ui::Align(_));
             return;
@@ -1462,6 +1658,15 @@ impl Editor {
 
     fn key_up(&mut self, k: u16) {
         let was = self.held.remove(&k);
+        if let Some((mk, used)) = self.mode_key {
+            if mk == k {
+                // Held while the wheel turned: only for as long as it was held. Tapped: it stays.
+                self.mode_key = None;
+                if used && self.wheel_mode.take().is_some() {
+                    self.toast("Wheel: back to the usual", 900);
+                }
+            }
+        }
         if k == vk::SPACE {
             self.space_at = None;
             self.space_move = None;
@@ -1603,6 +1808,17 @@ impl Editor {
                 return;
             }
         }
+        if let Some(m) = self.wheel_mode {
+            if self.wheel_modes_apply() {
+                if let Some((k, used)) = self.mode_key.as_mut() {
+                    if self.held.contains(k) {
+                        *used = true;
+                    }
+                }
+                self.wheel_apply(m, notches);
+                return;
+            }
+        }
         let curv_step = self.cfg.curvature_step;
         let thick_step = 1.0 / (self.cfg.max_thickness - self.cfg.min_thickness);
         let mut again = false;
@@ -1613,7 +1829,7 @@ impl Editor {
                 again = true;
             }
             Gesture::Rect { curv, .. } => {
-                *curv = (*curv + notches * curv_step).clamp(0.0, 1.0);
+                *curv = (*curv + notches * curv_step).clamp(-1.0, 1.0);
                 again = true;
             }
             Gesture::Popup { bar, .. } => {
@@ -1646,6 +1862,182 @@ impl Editor {
             self.apply_bar();
             self.dirty = true;
         }
+    }
+
+    /// The gestures whose wheel 1, 2, 3, E and R can switch: a new line, arrow or rectangle being
+    /// drawn (all of it), points pressed or dragged (the selected ones).
+    fn wheel_modes_apply(&self) -> bool {
+        matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Press { .. } | Gesture::Move { .. })
+    }
+
+    /// 1, 2, 3, E or R pressed during such a gesture: the wheel does that key's job now; the same key
+    /// again: back to the usual. Held while the wheel turns: only for as long as it is held.
+    fn switch_wheel_mode(&mut self, k: u16, m: WheelMode) {
+        self.mode_key = Some((k, false));
+        if self.wheel_mode == Some(m) {
+            self.wheel_mode = None;
+            self.toast("Wheel: back to the usual", 900);
+            return;
+        }
+        self.wheel_mode = Some(m);
+        let creating = matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. });
+        let key = match k {
+            vk::K1 => "1",
+            vk::K2 => "2",
+            vk::K3 => "3",
+            vk::E => "E",
+            _ => "R",
+        };
+        let what = match (m, creating) {
+            (WheelMode::Hue, false) => "the hue of the selected points' objects".to_string(),
+            (_, true) => format!("the new object's {}", m.word()),
+            (_, false) => format!("the selected points' {}", m.word()),
+        };
+        self.toast(format!("Wheel: {what} ({key} again: back)"), 1600);
+    }
+
+    /// The wheel in one of 1, 2, 3, E and R's jobs.
+    fn wheel_apply(&mut self, m: WheelMode, notches: f64) {
+        if !self.wheel_used.contains(&m) {
+            self.wheel_used.push(m);
+        }
+        // Points pressed but not dragged yet: a drag from now on, so the change is one operation.
+        if let Gesture::Press { main, start, pt, .. } = self.gesture.clone() {
+            self.begin_move(main, start, Some(pt));
+        }
+        let now = self.now;
+        let (tmin, tmax) = (self.sz(self.cfg.min_thickness), self.sz(self.cfg.max_thickness));
+        let kt = self.cfg.thickness_factor.powf(notches);
+        let dh = self.cfg.hue_step * notches;
+        let step = self.cfg.curvature_step;
+        let locked = self.color_locked;
+        let all = |o: Option<&Object>| -> Vec<Id> { o.map(|o| o.points.iter().map(|p| p.id).collect()).unwrap_or_default() };
+        let (pts, objs): (Vec<Id>, Vec<Id>) = match &self.gesture {
+            Gesture::New { obj, .. } => (all(self.doc.get(*obj)), vec![*obj]),
+            Gesture::Arrow { obj: Some(id), .. } | Gesture::Rect { obj: Some(id), .. } => (all(self.doc.get(*id)), vec![*id]),
+            Gesture::Move { pts, .. } => {
+                let ids: Vec<Id> = pts.iter().map(|p| p.0).collect();
+                let mut objs: Vec<Id> = Vec::new();
+                for id in &ids {
+                    if let Some(o) = self.owner(*id) {
+                        if !objs.contains(&o) {
+                            objs.push(o);
+                        }
+                    }
+                }
+                (ids, objs)
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
+        match m {
+            WheelMode::Curvature => {
+                if let Gesture::Rect { curv, .. } = &mut self.gesture {
+                    // A rectangle's corners all follow the gesture's curvature (its own wheel's job).
+                    *curv = (*curv + notches * step).clamp(-1.0, 1.0);
+                } else {
+                    for id in &pts {
+                        if let Some(p) = self.point_mut(*id) {
+                            p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
+                            p.modified = now;
+                        }
+                    }
+                }
+            }
+            WheelMode::Thickness => {
+                for id in &pts {
+                    if let Some(p) = self.point_mut(*id) {
+                        p.thickness = (p.thickness * kt).clamp(tmin, tmax);
+                        p.modified = now;
+                    }
+                }
+            }
+            WheelMode::Hue => {
+                for id in &objs {
+                    if let Some(o) = self.doc.get_mut(*id) {
+                        o.color = hue_shifted(o.color, dh, locked);
+                        o.modified = now;
+                    }
+                }
+            }
+            WheelMode::Scale => {
+                let k = self.cfg.scale_factor.powf(notches);
+                self.transform_gesture(k, 0.0);
+            }
+            WheelMode::Rotate => {
+                // Wheel up turns counterclockwise, as the R bar does (y grows downwards on a screen).
+                let a = -(self.cfg.rotate_degrees * notches).to_radians();
+                self.transform_gesture(1.0, a);
+            }
+        }
+        for id in objs {
+            self.touched(id);
+        }
+        let c = self.cursor;
+        self.gesture_move(c);
+        self.dirty = true;
+    }
+
+    /// Size (`k`) and turn (`angle`, radians) for the wheel's E and R jobs: a new line or arrow about
+    /// its middle, with the pointer put on its tip (it goes on from there); a new rectangle about its
+    /// centre; dragged points about their own centre.
+    fn transform_gesture(&mut self, k: f64, angle: f64) {
+        let tf = |c: V, p: V| c + (p - c).rotate(angle) * k;
+        match self.gesture.clone() {
+            Gesture::Rect { main, square, from_centre, start, curv, obj, k: k0, angle: a0 } => {
+                self.gesture = Gesture::Rect { main, square, from_centre, start, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle };
+            }
+            Gesture::New { main, obj, start, end: Some(e), mid, notches } => {
+                let Some(tip) = self.point(e).map(|p| p.p()) else { return };
+                let c = (start + tip) * 0.5;
+                let (s2, t2) = (tf(c, start), tf(c, tip));
+                if let Some(first) = self.doc.get(obj).and_then(|o| o.points.first()).map(|p| p.id) {
+                    self.set_point(first, s2);
+                }
+                self.gesture = Gesture::New { main, obj, start: s2, end: Some(e), mid, notches };
+                self.put_pointer(t2);
+            }
+            Gesture::Arrow { main, start, obj: Some(id), notches } => {
+                let ids: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|x| x.id).collect()).unwrap_or_default();
+                if ids.len() != 3 {
+                    return;
+                }
+                let Some(tip) = self.point(ids[2]).map(|p| p.p()) else { return };
+                let c = (start + tip) * 0.5;
+                let (s2, t2) = (tf(c, start), tf(c, tip));
+                self.set_point(ids[0], s2);
+                self.gesture = Gesture::Arrow { main, start: s2, obj: Some(id), notches };
+                self.put_pointer(t2);
+            }
+            Gesture::Move { main, start, pts, t0, path, from_pt, whole } => {
+                if pts.is_empty() {
+                    return;
+                }
+                let c = pts.iter().fold(v(0.0, 0.0), |a, p| a + p.1) * (1.0 / pts.len() as f64);
+                let pts = pts.into_iter().map(|(id, p)| (id, tf(c, p))).collect();
+                self.gesture = Gesture::Move { main, start, pts, t0, path, from_pt, whole };
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the pointer at `p` (a new line's tip moved by the wheel): it goes on from there.
+    fn put_pointer(&mut self, p: V) {
+        let w = (p.x.round() as i32, p.y.round() as i32);
+        self.cursor = v(w.0 as f64, w.1 as f64);
+        self.input_pos = self.cursor;
+        if self.space_move.is_some() {
+            self.space_move = Some(self.cursor);
+        }
+        self.effects.push(Effect::Warp(w.0, w.1));
+    }
+
+    /// What the wheel's jobs did during the gesture, for its note: " (wheel: thickness, turn)".
+    fn wheel_note(&self) -> String {
+        if self.wheel_used.is_empty() {
+            return String::new();
+        }
+        let w: Vec<&str> = self.wheel_used.iter().map(|m| m.word()).collect();
+        format!(" (wheel: {})", w.join(", "))
     }
 
     fn on_char(&mut self, c: char) {
@@ -1874,9 +2266,14 @@ impl Editor {
             L::F1 => self.effects.push(Effect::OpenFile(FileNav::Previous)),
             L::F2 => self.effects.push(Effect::OpenFile(FileNav::Next)),
             L::F3 => self.effects.push(Effect::OpenFile(FileNav::Latest)),
-            L::F4 => {
-                let on = !self.artistic;
-                self.set_artistic(on);
+            L::F4 => self.cycle_new_color(),
+            L::F5 => {
+                let a = if self.art == Art::Glitch { Art::None } else { Art::Glitch };
+                self.set_art(a);
+            }
+            L::F6 => {
+                let a = if self.art == Art::Scribbles { Art::None } else { Art::Scribbles };
+                self.set_art(a);
             }
             _ => {}
         }
@@ -1977,18 +2374,16 @@ impl Editor {
         self.begin_edit();
         let Some(o) = self.doc.get(obj) else { return };
         let thick = if at_start { o.points[0].thickness } else { o.points[o.points.len() - 1].thickness };
-        let np = self.new_point(self.cursor, thick, 0.0);
+        let np = self.new_point(self.cursor, thick, 1.0);
         let id = np.id;
         let bend = self.cfg.extend_curvature;
         let now = self.now;
         if let Some(o) = self.doc.get_mut(obj) {
-            // The end extended from becomes a middle point: a little rounded, not a sharp corner.
+            // The end extended from becomes a middle point: smooth (new points get the most curvature).
             if o.points.len() >= 2 {
                 let src = if at_start { &mut o.points[0] } else { o.points.last_mut().unwrap() };
-                if src.curvature == 0.0 {
-                    src.curvature = bend;
-                    src.modified = now;
-                }
+                src.curvature = bend;
+                src.modified = now;
             }
             if at_start { o.points.insert(0, np) } else { o.points.push(np) }
         }
@@ -2005,8 +2400,8 @@ impl Editor {
         let Some(o) = self.doc.get(obj) else { return };
         let n = o.points.len();
         let (a, b) = (&o.points[edge % n], &o.points[(edge + 1) % n]);
-        let (thick, curv) = ((a.thickness + b.thickness) / 2.0, (a.curvature + b.curvature) / 2.0);
-        let np = self.new_point(at, thick, curv);
+        let thick = (a.thickness + b.thickness) / 2.0;
+        let np = self.new_point(at, thick, 1.0);
         let id = np.id;
         if let Some(o) = self.doc.get_mut(obj) {
             o.points.insert(edge + 1, np);
@@ -2021,8 +2416,9 @@ impl Editor {
         self.begin_edit();
         let id = self.doc.ids.object();
         let mut o = Object::new(id, Kind::Point, self.now);
+        o.color = self.new_object_color();
         let t = self.sz(self.cfg.thickness);
-        let pt = self.new_point(p, t, 0.0);
+        let pt = self.new_point(p, t, 1.0);
         let pid = pt.id;
         o.points.push(pt);
         self.doc.objects.push(o);
@@ -2042,7 +2438,7 @@ impl Editor {
     fn begin_rect(&mut self, m: Main, square: bool, from_centre: bool) {
         self.begin_edit();
         let curv = if square { self.last_square_curv } else { self.cfg.rect_curvature };
-        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None };
+        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None, k: 1.0, angle: 0.0 };
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -2272,7 +2668,7 @@ impl Editor {
                 let mut mid = mid;
                 if end.is_none() && p.dist(start) > drag {
                     let t = self.sz(self.cfg.thickness);
-                    let np = self.new_point(p, t, 0.0);
+                    let np = self.new_point(p, t, 1.0);
                     let id = np.id;
                     if let Some(o) = self.doc.get_mut(obj) {
                         o.points.push(np);
@@ -2286,7 +2682,7 @@ impl Editor {
                     let q = self.locked(start, p);
                     self.set_point(e, q);
                     if notches.abs() > 1e-9 && mid.is_none() {
-                        let t = self.sz(self.cfg.thickness);
+                        let t = self.point(e).map(|x| x.thickness).unwrap_or(self.sz(self.cfg.thickness));
                         let np = self.new_point(handle_mid(start, q, notches, step), t, 1.0);
                         let id = np.id;
                         if let Some(o) = self.doc.get_mut(obj) {
@@ -2312,11 +2708,12 @@ impl Editor {
                 if obj.is_none() && p.dist(start) > drag {
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, Kind::Arrow, now);
+                    o.color = self.new_object_color();
                     let base = self.sz(self.cfg.arrow_thickness);
                     let tail = (0.05 * base).max(self.sz(self.cfg.min_thickness));
-                    let t = self.new_point(start, tail, 0.0);
+                    let t = self.new_point(start, tail, 1.0);
                     let m = self.new_point(start, 0.8 * base, 1.0);
-                    let h = self.new_point(p, base, 0.0);
+                    let h = self.new_point(p, base, 1.0);
                     let hid = h.id;
                     o.points = vec![t, m, h];
                     self.doc.objects.push(o);
@@ -2334,11 +2731,12 @@ impl Editor {
                 }
                 self.gesture = Gesture::Arrow { main, start, obj, notches };
             }
-            Gesture::Rect { main, square, from_centre, start, curv, obj } => {
+            Gesture::Rect { main, square, from_centre, start, curv, obj, k, angle } => {
                 let mut obj = obj;
                 if obj.is_none() && p.dist(start) > drag {
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, if square { Kind::Square } else { Kind::Rectangle }, now);
+                    o.color = self.new_object_color();
                     o.closed = true;
                     let t = self.sz(self.cfg.thickness);
                     for _ in 0..4 {
@@ -2362,7 +2760,9 @@ impl Editor {
                     } else {
                         (start.x.min(start.x + d.x), start.y.min(start.y + d.y), start.x.max(start.x + d.x), start.y.max(start.y + d.y))
                     };
-                    let corners = [v(l, t), v(r, t), v(r, b), v(l, b)];
+                    // The wheel's size and turn (E, R) about its centre.
+                    let ctr = v((l + r) / 2.0, (t + b) / 2.0);
+                    let corners = [v(l, t), v(r, t), v(r, b), v(l, b)].map(|c| ctr + (c - ctr).rotate(angle) * k);
                     if let Some(o) = self.doc.get_mut(id) {
                         for (pt, c) in o.points.iter_mut().zip(corners) {
                             pt.set(c);
@@ -2379,7 +2779,7 @@ impl Editor {
                     }
                     self.touched(id);
                 }
-                self.gesture = Gesture::Rect { main, square, from_centre, start, curv, obj };
+                self.gesture = Gesture::Rect { main, square, from_centre, start, curv, obj, k, angle };
             }
             _ => {}
         }
@@ -2431,8 +2831,8 @@ impl Editor {
             Gesture::Move { pts, path, whole, .. } => {
                 let objs = self.dynamic.clone();
                 let note = match whole {
-                    Some(id) => format!("moved {} (Space)", self.names(&[id])),
-                    None => format!("moved {} point{} of {}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs)),
+                    Some(id) => format!("moved {} (Space){}", self.names(&[id]), self.wheel_note()),
+                    None => format!("moved {} point{} of {}{}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs), self.wheel_note()),
                 };
                 self.commit("moved", note, path);
             }
@@ -2447,12 +2847,12 @@ impl Editor {
                 self.select_only(&[pt], Some(pt));
             }
             Gesture::New { obj, .. } => {
-                let note = format!("drew {}", self.names(&[obj]));
+                let note = format!("drew {}{}", self.names(&[obj]), self.wheel_note());
                 self.commit("drew", note, Vec::new());
             }
             Gesture::Arrow { obj, .. } => match obj {
                 Some(id) => {
-                    let note = format!("drew {}", self.names(&[id]));
+                    let note = format!("drew {}{}", self.names(&[id]), self.wheel_note());
                     self.commit("drew", note, Vec::new());
                 }
                 None => {
@@ -2474,7 +2874,7 @@ impl Editor {
                     if square {
                         self.last_square_curv = curv;
                     }
-                    let note = format!("drew {}", self.names(&[id]));
+                    let note = format!("drew {}{}", self.names(&[id]), self.wheel_note());
                     self.commit("drew", note, Vec::new());
                 }
                 None => {
@@ -2500,6 +2900,7 @@ impl Editor {
                     }
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, Kind::Free, self.now);
+                    o.color = self.new_object_color();
                     for g in pts {
                         let pt = self.new_point(g.p, g.thick, g.curv);
                         o.points.push(pt);
@@ -2785,7 +3186,7 @@ impl Editor {
         let tn = |t: f64| ((t / self.scale - self.cfg.min_thickness) / (self.cfg.max_thickness - self.cfg.min_thickness)).clamp(0.0, 1.0);
         let (f0, various) = match kind {
             BarKind::Curvature => {
-                let mean = pts.iter().map(|p| p.2).sum::<f64>() / pts.len() as f64;
+                let mean = pts.iter().map(|p| self.bar_norm(BarKind::Curvature, p.2)).sum::<f64>() / pts.len() as f64;
                 (mean, pts.iter().any(|p| (p.2 - pts[0].2).abs() > 1e-6))
             }
             BarKind::Thickness => {
@@ -2802,7 +3203,8 @@ impl Editor {
         let h = self.sz(self.cfg.bar_height);
         let c = self.cursor;
         let mut top = c.y - (1.0 - f0) * h;
-        let (st, sb) = (self.screen[1], self.screen[3]);
+        // Room above the bar for its title and value.
+        let (st, sb) = (self.screen[1] + self.sz(52.0), self.screen[3]);
         if top < st {
             top = st;
         }
@@ -2839,7 +3241,7 @@ impl Editor {
         for (id, p0, v0) in &bar.pts {
             let Some(pt) = self.point_mut(*id) else { continue };
             match bar.kind {
-                BarKind::Curvature => pt.curvature = (v0 + df).clamp(0.0, 1.0),
+                BarKind::Curvature => pt.curvature = (v0 + 2.0 * df).clamp(-1.0, 1.0),
                 BarKind::Thickness => {
                     pt.thickness = if bar.various { (v0 + df * span).clamp(tmin, tmax) } else { tmin + bar.f.clamp(0.0, 1.0) * (tmax - tmin) };
                 }
@@ -3394,7 +3796,7 @@ impl Editor {
         }
         let lock = [x + w - pad - 24.0 * s, y + pad + 2.0 * s, 24.0 * s, 24.0 * s];
         let default = [track_x, y + pad + 5.0 * row + 8.0 * s, track_w, 30.0 * s];
-        self.ui = Ui::Color(ColorPanel { rect: [x, y, w, h], tracks, fields, lock, default, hsva, locked: true, editing: None, scale: s });
+        self.ui = Ui::Color(ColorPanel { rect: [x, y, w, h], tracks, fields, lock, default, hsva, locked: self.color_locked, editing: None, scale: s });
         self.dirty = true;
     }
 
@@ -3414,9 +3816,13 @@ impl Editor {
                     return;
                 }
                 if in_rect(p.lock, c) {
+                    let mut locked = self.color_locked;
                     if let Ui::Color(p) = &mut self.ui {
                         p.locked = !p.locked;
+                        locked = p.locked;
                     }
+                    // Kept for the next panel, and for F4's varied colours.
+                    self.color_locked = locked;
                     self.dirty = true;
                     return;
                 }

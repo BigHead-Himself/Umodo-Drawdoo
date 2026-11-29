@@ -1,6 +1,6 @@
 //! The plan's gestures, fed to the editor as input events.
 
-use drawdoo_core::editor::{Btn, Config, CursorShape, Effect, Editor, Input, PointState, Ui, vk};
+use drawdoo_core::editor::{Art, Btn, Config, CursorShape, Effect, Editor, Input, NewColor, PointState, Ui, varied, vk};
 use drawdoo_core::model::{Doc, Kind, Space};
 
 fn ed() -> Editor {
@@ -91,8 +91,8 @@ fn an_extremity_extends_and_the_wheel_bends_the_new_segment() {
     // The middle point sits half way, moved up (left of a line drawn rightwards) by 2 x 4 % of 200 px.
     assert_eq!(pts[2], (800.0, 384.0));
     assert_eq!(e.doc.objects[0].points[2].curvature, 1.0);
-    // The end it grew from is a middle point now, a little rounded.
-    assert_eq!(e.doc.objects[0].points[1].curvature, 0.3);
+    // New points, and the end it grew from (a middle point now), get the most curvature.
+    assert!(e.doc.objects[0].points.iter().all(|p| p.curvature == 1.0));
 }
 
 #[test]
@@ -761,12 +761,168 @@ fn shift_x_keeps_a_free_line_smooth() {
 }
 
 #[test]
-fn f4_switches_the_artistic_mode() {
+fn f5_and_f6_switch_the_art_and_f4_the_colour_of_new_objects() {
     let mut e = ed();
     let v0 = e.draw_version;
-    tap(&mut e, vk::F4);
-    assert!(e.artistic);
+    tap(&mut e, vk::F5);
+    assert_eq!(e.art, Art::Glitch);
     assert!(e.draw_version > v0);
+    tap(&mut e, vk::F6);
+    assert_eq!(e.art, Art::Scribbles);
+    tap(&mut e, vk::F6);
+    assert_eq!(e.art, Art::None);
+    // F4: the previous object's colour, then varied, then the default again.
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    e.doc.objects[0].color = [200.0, 80.0, 80.0, 100.0];
     tap(&mut e, vk::F4);
-    assert!(!e.artistic);
+    assert_eq!(e.new_color, NewColor::Previous);
+    drag_key(&mut e, vk::Z, (100.0, 300.0), (300.0, 300.0));
+    assert_eq!(e.doc.objects[1].color, [200.0, 80.0, 80.0, 100.0]);
+    tap(&mut e, vk::F4);
+    assert_eq!(e.new_color, NewColor::Varied);
+    drag_key(&mut e, vk::D, (500.0, 500.0), (600.0, 560.0));
+    // The padlock is locked: the hue only, a fifth of the way round.
+    assert_eq!(e.doc.objects[2].color, [272.0, 80.0, 80.0, 100.0]);
+    e.color_locked = false;
+    drag_btn(&mut e, Btn::L, (100.0, 700.0), (300.0, 700.0));
+    assert_eq!(e.doc.objects[3].color, varied([272.0, 80.0, 80.0, 100.0], false));
+    assert_eq!(e.doc.objects[3].color, [344.0, 100.0, 100.0, 100.0]);
+    tap(&mut e, vk::F4);
+    assert_eq!(e.new_color, NewColor::Default);
+    drag_btn(&mut e, Btn::L, (100.0, 900.0), (300.0, 900.0));
+    assert_eq!(e.doc.objects[4].color, drawdoo_core::model::DEFAULT_COLOR);
+}
+
+#[test]
+fn the_curvature_bar_runs_from_minus_one_to_one() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_btn(&mut e, Btn::L, (100.0, 500.0), (300.0, 500.0));
+    mv(&mut e, 325.0, 500.0);
+    key(&mut e, vk::A, true);
+    mv(&mut e, 500.0, 400.0);
+    key(&mut e, vk::A, false);
+    // The middle point (300, 500), curvature 1: the pointer at the bar's top.
+    mv(&mut e, 300.0, 500.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    mv(&mut e, 700.0, 600.0);
+    key(&mut e, vk::K1, true);
+    let bar = e.popup().unwrap();
+    assert_eq!((bar.pointer, bar.label.as_str()), (1.0, "1.00"));
+    // Half way down: curvature 0; all the way: -1, a pinch.
+    e.input(Input::Delta { dx: 0.0, dy: 150.0 });
+    assert_eq!(e.popup().unwrap().label, "0.00");
+    e.input(Input::Delta { dx: 0.0, dy: 150.0 });
+    assert_eq!(e.popup().unwrap().label, "-1.00");
+    key(&mut e, vk::K1, false);
+    assert_eq!(e.doc.objects[0].points[1].curvature, -1.0);
+    // The rectangle's wheel goes below 0 too.
+    mv(&mut e, 900.0, 300.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 1000.0, 360.0);
+    e.input(Input::Wheel { notches: -5.0 });
+    key(&mut e, vk::D, false);
+    let r = e.doc.objects.last().unwrap();
+    assert!(r.points.iter().all(|p| (p.curvature - (Config::default().rect_curvature - 0.5)).abs() < 1e-9));
+    assert_eq!(r.kind, Kind::Rectangle);
+}
+
+#[test]
+fn keys_while_drawing_give_the_wheel_another_job_and_again_take_it_back() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 400.0, 400.0);
+    key(&mut e, vk::A, true);
+    mv(&mut e, 500.0, 400.0);
+    mv(&mut e, 600.0, 400.0);
+    // 2: thickness, in proportion, of all its points.
+    tap(&mut e, vk::K2);
+    e.input(Input::Wheel { notches: 2.0 });
+    let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
+    assert_eq!(t, vec![2.42, 2.42]);
+    assert_eq!(e.doc.objects[0].points.len(), 2, "no bend while the wheel does thickness");
+    // R: a quarter turn about its middle (wheel up: counterclockwise); the pointer goes to the tip.
+    tap(&mut e, vk::R);
+    e.effects.clear();
+    e.input(Input::Wheel { notches: 18.0 });
+    assert_eq!(xy(&e, 0), vec![(500.0, 500.0), (500.0, 300.0)]);
+    assert!(e.effects.contains(&Effect::Warp(500, 300)), "{:?}", e.effects);
+    assert_eq!((e.cursor.x, e.cursor.y), (500.0, 300.0));
+    // It goes on from there: the tip follows the pointer.
+    mv(&mut e, 520.0, 280.0);
+    assert_eq!(xy(&e, 0)[1], (520.0, 280.0));
+    // R again: the wheel bends the new segment again (the usual).
+    tap(&mut e, vk::R);
+    e.input(Input::Wheel { notches: 1.0 });
+    assert_eq!(e.doc.objects[0].points.len(), 3);
+    key(&mut e, vk::A, false);
+    let op = e.history.ops.last().unwrap();
+    assert_eq!(op.note, "drew line-1 (wheel: thickness, turn)");
+    // 3 while drawing a rectangle: its hue (the padlock is locked: S and V 80).
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 1000.0, 650.0);
+    tap(&mut e, vk::K3);
+    e.input(Input::Wheel { notches: 3.0 });
+    // E: bigger, about its centre.
+    tap(&mut e, vk::E);
+    e.input(Input::Wheel { notches: 2.0 });
+    key(&mut e, vk::D, false);
+    let r = e.doc.objects.last().unwrap();
+    assert_eq!(r.color, [30.0, 80.0, 80.0, 100.0]);
+    let k = 1.06f64.powi(2);
+    assert_eq!(xy(&e, e.doc.objects.len() - 1)[2], ((900.0 + 100.0 * k).round(), (600.0 + 50.0 * k).round()));
+}
+
+#[test]
+fn holding_a_key_while_dragging_points_changes_them_with_the_wheel_while_held() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    // Press on the end, hold 2, wheel up once, let 2 go: back to the usual; the press became a drag.
+    mv(&mut e, 300.0, 100.0);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::K2, true);
+    e.input(Input::Wheel { notches: 1.0 });
+    key(&mut e, vk::K2, false);
+    e.input(Input::Wheel { notches: 1.0 });
+    btn(&mut e, Btn::L, false);
+    let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
+    assert_eq!(t, vec![2.0, 2.2], "only the selected point, only while 2 was held");
+    let op = e.history.ops.last().unwrap();
+    assert_eq!((op.action.as_str(), op.note.as_str()), ("moved", "moved 1 point of line-1 (wheel: thickness)"));
+    // Both points selected, LButton held on one: R held turns them about their centre.
+    key(&mut e, vk::LCTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::LCTRL, false);
+    mv(&mut e, 300.0, 100.0);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::R, true);
+    e.input(Input::Wheel { notches: 18.0 });
+    key(&mut e, vk::R, false);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(xy(&e, 0), vec![(200.0, 200.0), (200.0, 0.0)]);
+}
+
+#[test]
+fn a_corner_far_from_its_curve_can_be_clicked() {
+    // The user's "unselectable-points" (drawdoo-00004): an ellipse whose corners were dragged far out.
+    let mut e = ed();
+    let mut o = drawdoo_core::model::Object::new(1, Kind::Ellipse, 0);
+    o.closed = true;
+    o.points = [(364.0, 624.0), (866.0, 447.0), (313.0, 885.0), (250.0, 504.0)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| drawdoo_core::model::Point { id: 394 + i as u64, x, y, thickness: 2.0, curvature: 1.0, created: 0, modified: 0 })
+        .collect();
+    e.doc.objects.push(o);
+    e.doc.ids = drawdoo_core::model::Ids { next_object: 2, next_point: 400 };
+    for (x, y, id) in [(866.0, 447.0, 395), (313.0, 885.0, 396)] {
+        mv(&mut e, x + 3.0, y - 2.0);
+        btn(&mut e, Btn::L, true);
+        btn(&mut e, Btn::L, false);
+        assert_eq!(e.selected(), &[id]);
+    }
 }
