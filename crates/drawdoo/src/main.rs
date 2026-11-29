@@ -149,8 +149,8 @@ const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes
 # extend_curvature: 0.3  # an end a line is extended from (it becomes a middle point)
 # bar_height: 300        # the popup bar
 # batch_radius: 40       # C's circle
-# fit_tolerance: 2       # free-hand lines: how far the fitted curve may stray from the stroke
-# free_smoothing: 4      # free-hand lines: the hand's wobble smoothed over this many pixels
+# fit_tolerance: 4       # free-hand lines: how far the fitted curve may stray from the stroke
+# free_smoothing: 6      # free-hand lines: the hand's wobble smoothed over this many pixels
 # rehook_seconds: 5      # the hooks set again while active (AutoHotkey reloads)
 # targets: true          # look up what shapes point at (window, UI element)
 ";
