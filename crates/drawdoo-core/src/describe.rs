@@ -1,0 +1,148 @@
+//! What an object looks like, in words and numbers, for the AI that reads a
+//! drawdoo file (Mindoo's AI1, later Curator's): recomputed into each
+//! snapshot as the object's "derived" fields.
+
+use crate::geom::{self, V, v};
+use crate::model::{Doc, Id, Kind, Object};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+fn xy(p: V) -> String {
+    format!("({}, {})", p.x.round(), p.y.round())
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+/// The corner angle at point i of a closed object, in degrees.
+fn corner_angle(o: &Object, i: usize) -> f64 {
+    let n = o.points.len();
+    let (a, p, b) = (o.points[(i + n - 1) % n].p(), o.points[i].p(), o.points[(i + 1) % n].p());
+    (a - p).norm().dot((b - p).norm()).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// "a circle", "a rounded rectangle 300 x 120", "an arrow from (10, 20) to (300, 40)"...
+pub fn looks_like(o: &Object) -> String {
+    let n = o.points.len();
+    if n == 0 {
+        return "nothing".into();
+    }
+    if n == 1 {
+        return format!("a point at {}", xy(o.points[0].p()));
+    }
+    let curv_max = o.points.iter().map(|p| p.curvature).fold(0.0, f64::max);
+    let curv_min = o.points.iter().map(|p| p.curvature).fold(1.0, f64::min);
+    if o.is_closed_shape() {
+        if n == 4 && (0..4).all(|i| (corner_angle(o, i) - 90.0).abs() < 3.0) {
+            let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+            let w = (p[1] - p[0]).len();
+            let h = (p[2] - p[1]).len();
+            let square = (w - h).abs() <= 0.02 * w.max(h);
+            let centre = (p[0] + p[2]) * 0.5;
+            let tilt = (p[1] - p[0]).y.atan2((p[1] - p[0]).x).to_degrees();
+            let tilt = ((tilt + 45.0).rem_euclid(90.0)) - 45.0;
+            let turned = if tilt.abs() > 1.0 { format!(", turned {:.0}°", tilt) } else { String::new() };
+            let size = if square { format!("{:.0} wide", w) } else { format!("{:.0} x {:.0}", w, h) };
+            let what = if curv_min >= 0.98 {
+                if square { format!("a circle {:.0} across", w) } else { format!("an ellipse {size}") }
+            } else if curv_max <= 0.02 {
+                if square { format!("a square {size}") } else { format!("a rectangle {size}") }
+            } else if square {
+                format!("a rounded square {size}")
+            } else {
+                format!("a rounded rectangle {size}")
+            };
+            return format!("{what}{turned}, centred at {}", xy(centre));
+        }
+        let c = o.points.iter().fold(v(0.0, 0.0), |a, p| a + p.p()) * (1.0 / n as f64);
+        let round = if curv_max > 0.02 { "rounded " } else { "" };
+        return format!("a {round}closed shape with {n} corners, centred at {}", xy(c));
+    }
+    let (a, b) = (o.points[0].p(), o.points[n - 1].p());
+    let meet = if n > 2 && (a - b).len() < 20.0 { " (its ends meet)" } else { "" };
+    if o.arrow {
+        let bent = if n > 2 && o.points[1..n - 1].iter().any(|p| geom::dist_to_seg(p.p(), a, b).0 > 6.0) { "a curved arrow" } else { "an arrow" };
+        return format!("{bent} from {} to {} (the head at {}){meet}", xy(a), xy(b), xy(b));
+    }
+    if n == 2 {
+        return format!("a straight line from {} to {}", xy(a), xy(b));
+    }
+    if o.kind == Kind::Free {
+        return format!("a free-hand line from {} to {}{meet}", xy(a), xy(b));
+    }
+    let shape = if curv_max > 0.02 { "a curve" } else { "a line" };
+    format!("{shape} through {n} points from {} to {}{meet}", xy(a), xy(b))
+}
+
+/// The derived fields of an object: what it looks like, its box, centre,
+/// size, length, and what it points at (`targets`, found by the host).
+pub fn derived(o: &Object, targets: Option<&Value>) -> Value {
+    let s = geom::samples(&o.gpts(), o.closed, 0.25);
+    let b = if s.is_empty() { [0.0; 4] } else { geom::bounds(&s) };
+    let mut d = json!({
+        "looks_like": looks_like(o),
+        "bbox": [b[0].round(), b[1].round(), b[2].round(), b[3].round()],
+        "center": [((b[0] + b[2]) / 2.0).round(), ((b[1] + b[3]) / 2.0).round()],
+        "size": [(b[2] - b[0]).round(), (b[3] - b[1]).round()],
+        "length": geom::length(&s, o.is_closed_shape()).round(),
+    });
+    if o.arrow && o.points.len() >= 2 {
+        let p = o.points.last().unwrap();
+        d["head"] = json!([p.x.round(), p.y.round()]);
+        d["tail"] = json!([o.points[0].x.round(), o.points[0].y.round()]);
+    }
+    if let Some(t) = targets {
+        d["targets"] = t.clone();
+    }
+    d
+}
+
+/// The file as written to disk: the document, each object with its place in
+/// the layer stack and its derived fields.
+pub fn snapshot(doc: &Doc, targets: &HashMap<Id, Value>) -> Value {
+    let mut v = serde_json::to_value(doc).unwrap_or(Value::Null);
+    if let Some(objs) = v.get_mut("objects").and_then(|o| o.as_array_mut()) {
+        for (i, (jo, o)) in objs.iter_mut().zip(doc.objects.iter()).enumerate() {
+            if let Some(pts) = jo.get_mut("points").and_then(|p| p.as_array_mut()) {
+                for p in pts {
+                    for k in ["x", "y", "thickness", "curvature"] {
+                        if let Some(x) = p.get(k).and_then(|x| x.as_f64()) {
+                            p[k] = json!(round2(x));
+                        }
+                    }
+                }
+            }
+            jo["layer"] = json!(i);
+            jo["derived"] = derived(o, targets.get(&o.id));
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Point;
+
+    fn shape(kind: Kind, closed: bool, pts: &[(f64, f64)], c: f64) -> Object {
+        let mut o = Object::new(1, kind, 0);
+        o.closed = closed;
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64, x, y, thickness: 2.0, curvature: c, created: 0, modified: 0 }).collect();
+        o
+    }
+
+    #[test]
+    fn shapes_in_words() {
+        let sq = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        assert_eq!(looks_like(&shape(Kind::Circle, true, &sq, 1.0)), "a circle 100 across, centred at (50, 50)");
+        assert_eq!(looks_like(&shape(Kind::Square, true, &sq, 0.2)), "a rounded square 100 wide, centred at (50, 50)");
+        let r = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (0.0, 100.0)];
+        assert_eq!(looks_like(&shape(Kind::Rectangle, true, &r, 0.0)), "a rectangle 300 x 100, centred at (150, 50)");
+        let mut a = shape(Kind::Arrow, false, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)], 1.0);
+        a.arrow = true;
+        assert_eq!(looks_like(&a), "an arrow from (0, 0) to (100, 0) (the head at (100, 0))");
+        let d = derived(&a, None);
+        assert_eq!(d["head"], json!([100.0, 0.0]));
+    }
+}

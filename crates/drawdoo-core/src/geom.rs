@@ -1,0 +1,774 @@
+//! The shape model as plain math (no drawing, no system code), as tested in
+//! `tools/drawdoo-feasibility`:
+//! - closed objects: every point is a corner OUTSIDE the curve; its curvature
+//!   rounds the corner, 0 = sharp, 1 = the corner's arc reaches the middle of
+//!   both edges. Each corner is one rational quadratic Bezier (a conic arc), so
+//!   4 corners at curvature 1 are an EXACT ellipse (a circle for a square);
+//! - open objects: every point is ON the curve; its curvature is how smoothly
+//!   the curve passes through it, 0 = a sharp corner, 1 = smooth (handles along
+//!   the bisector, a third of each neighbouring chord long);
+//! - width: each point has a thickness, interpolated along the curve;
+//! - free-hand lines: samples -> fitted points (corners found, points added
+//!   where the curve strays).
+//!
+//! The curve between point i and the next is "edge i". On a closed object the
+//! first half of corner i's arc belongs to edge i-1 and the second half to
+//! edge i, so every piece of the curve belongs to exactly one edge.
+
+use std::ops::{Add, Mul, Neg, Sub};
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct V {
+    pub x: f64,
+    pub y: f64,
+}
+
+pub const fn v(x: f64, y: f64) -> V {
+    V { x, y }
+}
+
+impl Add for V {
+    type Output = V;
+    fn add(self, o: V) -> V {
+        v(self.x + o.x, self.y + o.y)
+    }
+}
+impl Sub for V {
+    type Output = V;
+    fn sub(self, o: V) -> V {
+        v(self.x - o.x, self.y - o.y)
+    }
+}
+impl Mul<f64> for V {
+    type Output = V;
+    fn mul(self, k: f64) -> V {
+        v(self.x * k, self.y * k)
+    }
+}
+impl Neg for V {
+    type Output = V;
+    fn neg(self) -> V {
+        v(-self.x, -self.y)
+    }
+}
+
+impl V {
+    pub fn dot(self, o: V) -> f64 {
+        self.x * o.x + self.y * o.y
+    }
+    pub fn cross(self, o: V) -> f64 {
+        self.x * o.y - self.y * o.x
+    }
+    pub fn len(self) -> f64 {
+        self.dot(self).sqrt()
+    }
+    pub fn dist(self, o: V) -> f64 {
+        (self - o).len()
+    }
+    pub fn norm(self) -> V {
+        let l = self.len();
+        if l < 1e-12 { v(0.0, 0.0) } else { self * (1.0 / l) }
+    }
+    /// A quarter turn (clockwise on a screen, where y grows downwards).
+    pub fn perp(self) -> V {
+        v(-self.y, self.x)
+    }
+    /// To the left of this direction as seen on a screen (y downwards): up for
+    /// a direction to the right.
+    pub fn left(self) -> V {
+        v(self.y, -self.x)
+    }
+    pub fn lerp(self, o: V, t: f64) -> V {
+        self + (o - self) * t
+    }
+    pub fn rotate(self, a: f64) -> V {
+        let (s, c) = a.sin_cos();
+        v(self.x * c - self.y * s, self.x * s + self.y * c)
+    }
+}
+
+/// A point of the model as the geometry sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GPt {
+    pub p: V,
+    pub thick: f64,
+    pub curv: f64,
+}
+
+pub fn gpt(x: f64, y: f64, thick: f64, curv: f64) -> GPt {
+    GPt { p: v(x, y), thick, curv }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Piece {
+    Line(V, V),
+    /// Start, handle, handle, end.
+    Cubic(V, V, V, V),
+    /// Start, corner (control point), end, weight: a conic arc.
+    Conic(V, V, V, f64),
+}
+
+impl Piece {
+    pub fn at(&self, t: f64) -> V {
+        match *self {
+            Piece::Line(a, b) => a.lerp(b, t),
+            Piece::Cubic(a, b, c, d) => {
+                let u = 1.0 - t;
+                a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t)
+            }
+            Piece::Conic(a, c, b, w) => conic_at(a, c, b, w, t),
+        }
+    }
+    fn control_len(&self) -> f64 {
+        match *self {
+            Piece::Line(a, b) => (b - a).len(),
+            Piece::Cubic(a, b, c, d) => (b - a).len() + (c - b).len() + (d - c).len(),
+            Piece::Conic(a, c, b, _) => (c - a).len() + (b - c).len(),
+        }
+    }
+}
+
+pub fn conic_at(a: V, c: V, b: V, w: f64, t: f64) -> V {
+    let u = 1.0 - t;
+    let (k0, k1, k2) = (u * u, 2.0 * w * u * t, t * t);
+    (a * k0 + c * k1 + b * k2) * (1.0 / (k0 + k1 + k2))
+}
+
+/// A piece of the curve, the width at its start, middle and end, and the edge
+/// each half belongs to.
+#[derive(Clone, Copy, Debug)]
+pub struct Seg {
+    pub piece: Piece,
+    pub w: [f64; 3],
+    pub edge: [usize; 2],
+}
+
+impl Seg {
+    pub fn width(&self, t: f64) -> f64 {
+        if t < 0.5 { self.w[0] + (self.w[1] - self.w[0]) * 2.0 * t } else { self.w[1] + (self.w[2] - self.w[1]) * (2.0 * t - 1.0) }
+    }
+    pub fn edge_at(&self, t: f64) -> usize {
+        if t < 0.5 { self.edge[0] } else { self.edge[1] }
+    }
+}
+
+/// The curve of an object as pieces (empty for a lone point). A closed object
+/// needs 3 points or more; with fewer it is drawn as an open one.
+pub fn pieces(pts: &[GPt], closed: bool) -> Vec<Seg> {
+    if closed && pts.len() >= 3 { closed_pieces(pts) } else { open_pieces(pts) }
+}
+
+/// How far along each edge a corner's arc starts, for curvature c: about c
+/// times half the shorter edge while c is small (round corners of equal
+/// radius, as a rounded rectangle has), and exactly half of each edge at c = 1
+/// (where the arcs of neighbouring corners meet, so a rectangle becomes its
+/// ellipse).
+pub fn corner_reach(c: f64, half_a: f64, half_b: f64) -> (f64, f64) {
+    let c = c.clamp(0.0, 1.0);
+    let m = half_a.min(half_b);
+    (c * (m * (1.0 - c) + half_a * c), c * (m * (1.0 - c) + half_b * c))
+}
+
+/// One corner of a closed object: its arc from `s` to `e` around the corner
+/// `q` with weight `w`, the widths at s, q and e, and how far the curve turns
+/// there (radians).
+#[derive(Clone, Copy, Debug)]
+pub struct Corner {
+    pub s: V,
+    pub q: V,
+    pub e: V,
+    pub w: f64,
+    pub ws: f64,
+    pub wq: f64,
+    pub we: f64,
+    pub turn: f64,
+}
+
+impl Corner {
+    pub fn sharp(&self) -> bool {
+        (self.e - self.s).len() <= 1e-9
+    }
+    pub fn at(&self, t: f64) -> V {
+        if self.sharp() { self.q } else { conic_at(self.s, self.q, self.e, self.w, t) }
+    }
+    pub fn width(&self, t: f64) -> f64 {
+        if t < 0.5 { self.ws + (self.wq - self.ws) * 2.0 * t } else { self.wq + (self.we - self.wq) * (2.0 * t - 1.0) }
+    }
+}
+
+pub fn corners(pts: &[GPt]) -> Vec<Corner> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, p, b) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (la, lb) = ((a.p - p.p).len(), (b.p - p.p).len());
+        let (ua, ub) = ((a.p - p.p).norm(), (b.p - p.p).norm());
+        let (da, db) = corner_reach(p.curv, la / 2.0, lb / 2.0);
+        let s = p.p + ua * da;
+        let e = p.p + ub * db;
+        let ws = p.thick + (a.thick - p.thick) * if la > 0.0 { da / la } else { 0.0 };
+        let we = p.thick + (b.thick - p.thick) * if lb > 0.0 { db / lb } else { 0.0 };
+        // The weight that makes the arc circular when both reaches are equal: sin(half the corner's angle).
+        let angle = ua.dot(ub).clamp(-1.0, 1.0).acos();
+        let w = (angle / 2.0).sin();
+        out.push(Corner { s, q: p.p, e, w, ws, wq: p.thick, we, turn: std::f64::consts::PI - angle });
+    }
+    out
+}
+
+fn closed_pieces(pts: &[GPt]) -> Vec<Seg> {
+    let n = pts.len();
+    let cs = corners(pts);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let c = cs[i];
+        if !c.sharp() {
+            out.push(Seg { piece: Piece::Conic(c.s, c.q, c.e, c.w), w: [c.ws, c.wq, c.we], edge: [(i + n - 1) % n, i] });
+        }
+        let next = cs[(i + 1) % n];
+        if (next.s - c.e).len() > 1e-9 {
+            out.push(Seg { piece: Piece::Line(c.e, next.s), w: [c.we, (c.we + next.ws) / 2.0, next.ws], edge: [i, i] });
+        }
+    }
+    out
+}
+
+/// The direction a smooth curve takes through point i (the bisector of its two chords).
+fn through(pts: &[GPt], i: usize) -> V {
+    let a = (pts[i].p - pts[i - 1].p).norm();
+    let b = (pts[i + 1].p - pts[i].p).norm();
+    let d = a + b;
+    if d.len() < 1e-9 { a.perp() } else { d.norm() }
+}
+
+fn open_pieces(pts: &[GPt]) -> Vec<Seg> {
+    let n = pts.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let dirs: Vec<V> = (0..n).map(|i| if i == 0 || i == n - 1 { v(0.0, 0.0) } else { through(pts, i) }).collect();
+    let mut out = Vec::new();
+    for i in 0..n - 1 {
+        let (p, q) = (pts[i], pts[i + 1]);
+        let l = (q.p - p.p).len();
+        let mut h1 = p.p + dirs[i] * (p.curv.clamp(0.0, 1.0) * l / 3.0);
+        let mut h2 = q.p - dirs[i + 1] * (q.curv.clamp(0.0, 1.0) * l / 3.0);
+        // An end point aims at its neighbour's handle, so the curve leaves it smoothly.
+        if i == 0 {
+            h1 = p.p + (h2 - p.p) * (p.curv.clamp(0.0, 1.0) * 0.5);
+        }
+        if i + 1 == n - 1 {
+            h2 = q.p + (h1 - q.p) * (q.curv.clamp(0.0, 1.0) * 0.5);
+        }
+        out.push(Seg { piece: Piece::Cubic(p.p, h1, h2, q.p), w: [p.thick, (p.thick + q.thick) / 2.0, q.thick], edge: [i, i] });
+    }
+    out
+}
+
+/// A point of the flattened curve, the width there, and the edge of the
+/// polyline segment that ends at it (the first sample: of the one it starts).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub p: V,
+    pub w: f64,
+    pub edge: usize,
+}
+
+/// The curve as samples about `step` pixels apart.
+pub fn flatten(segs: &[Seg], step: f64) -> Vec<Sample> {
+    let mut out: Vec<Sample> = Vec::new();
+    for s in segs {
+        let k = ((s.piece.control_len() / step).ceil() as usize).clamp(2, 4000);
+        let first = if out.is_empty() { 0 } else { 1 };
+        for j in first..=k {
+            let t = j as f64 / k as f64;
+            let tm = (j as f64 - 0.5).max(0.0) / k as f64;
+            out.push(Sample { p: s.piece.at(t), w: s.width(t), edge: s.edge_at(tm) });
+        }
+    }
+    out
+}
+
+/// The curve as few samples as keep it within `tol` pixels: each piece is
+/// halved until the middle (and quarters) of each part lie within `tol` of its
+/// chord, and at least at its middle, where the middle width sits.
+pub fn flatten_adaptive(segs: &[Seg], tol: f64) -> Vec<Sample> {
+    #[allow(clippy::too_many_arguments)]
+    fn split(s: &Seg, t0: f64, t1: f64, p0: V, p1: V, tol: f64, depth: u32, out: &mut Vec<Sample>) {
+        let tm = (t0 + t1) / 2.0;
+        let pm = s.piece.at(tm);
+        let (d, _) = dist_to_seg(pm, p0, p1);
+        let q1 = s.piece.at((t0 + tm) / 2.0);
+        let q3 = s.piece.at((tm + t1) / 2.0);
+        let dq = dist_to_seg(q1, p0, p1).0.max(dist_to_seg(q3, p0, p1).0);
+        if depth < 14 && (d > tol || dq > tol || t1 - t0 > 0.5) {
+            split(s, t0, tm, p0, pm, tol, depth + 1, out);
+            split(s, tm, t1, pm, p1, tol, depth + 1, out);
+        } else {
+            out.push(Sample { p: p1, w: s.width(t1), edge: s.edge_at(tm) });
+        }
+    }
+    let mut out: Vec<Sample> = Vec::new();
+    for s in segs {
+        let p0 = s.piece.at(0.0);
+        if out.is_empty() {
+            out.push(Sample { p: p0, w: s.w[0], edge: s.edge[0] });
+        }
+        split(s, 0.0, 1.0, p0, s.piece.at(1.0), tol, 0, &mut out);
+    }
+    out
+}
+
+/// The samples of an object's curve, ready for drawing and hit testing: a
+/// lone point is one sample.
+pub fn samples(pts: &[GPt], closed: bool, tol: f64) -> Vec<Sample> {
+    let segs = pieces(pts, closed);
+    if segs.is_empty() {
+        return pts.iter().map(|p| Sample { p: p.p, w: p.thick, edge: 0 }).collect();
+    }
+    flatten_adaptive(&segs, tol)
+}
+
+/// The arrow head of an open shape: the tip, the two back corners.
+#[derive(Clone, Copy, Debug)]
+pub struct Head {
+    pub tip: V,
+    pub left: V,
+    pub right: V,
+}
+
+/// Head size from the thickness of the point it sits on (the plan: the head
+/// follows the end point).
+pub fn head_len(thick: f64) -> f64 {
+    8.0 + 3.2 * thick
+}
+
+/// The arrow head at the end of the samples; the samples are cut where the
+/// shaft should stop (inside the head, a third of the way from its base).
+pub fn arrow_head(samples: &mut Vec<Sample>, thick_end: f64, scale: f64) -> Option<Head> {
+    let tip = samples.last()?.p;
+    let len = head_len(thick_end / scale.max(0.1)) * scale.max(0.1);
+    let mut acc = 0.0;
+    let mut base = None;
+    for i in (0..samples.len().saturating_sub(1)).rev() {
+        acc += (samples[i + 1].p - samples[i].p).len();
+        if acc >= len {
+            base = Some(i);
+            break;
+        }
+    }
+    let i = base.unwrap_or(0);
+    let dir = (tip - samples[i].p).norm();
+    if dir.len() == 0.0 {
+        return None;
+    }
+    let back = tip - dir * len;
+    let half = len * 0.42;
+    let stop = back + dir * (len / 3.0);
+    let mut cut = samples.len() - 1;
+    while cut > 0 && (samples[cut].p - tip).len() < (stop - tip).len() {
+        cut -= 1;
+    }
+    samples.truncate(cut + 1);
+    Some(Head { tip, left: back + dir.perp() * half, right: back - dir.perp() * half })
+}
+
+/// The union of the hulls of consecutive sample circles: a stroke of varying
+/// width with round ends and joins, as convex quads (the circles themselves
+/// are drawn apart).
+pub fn hull_quads(samples: &[Sample], closed: bool) -> Vec<[V; 4]> {
+    let mut quads = Vec::new();
+    let n = samples.len();
+    let count = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..count {
+        let (a, b) = (samples[i], samples[(i + 1) % n]);
+        let (r1, r2) = (a.w / 2.0, b.w / 2.0);
+        let d = (b.p - a.p).len();
+        if d <= (r1 - r2).abs() + 1e-9 {
+            continue; // one circle holds the other
+        }
+        let u = (b.p - a.p) * (1.0 / d);
+        let phi = ((r1 - r2) / d).clamp(-1.0, 1.0).acos();
+        let (n1, n2) = (u.rotate(phi), u.rotate(-phi));
+        quads.push([a.p + n1 * r1, b.p + n1 * r2, b.p + n2 * r2, a.p + n2 * r1]);
+    }
+    quads
+}
+
+pub fn signed_area(poly: &[V]) -> f64 {
+    let n = poly.len();
+    (0..n).map(|i| poly[i].cross(poly[(i + 1) % n])).sum::<f64>() / 2.0
+}
+
+/// Left, top, right, bottom of the samples, grown by half their width.
+pub fn bounds(samples: &[Sample]) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for s in samples {
+        let r = s.w / 2.0;
+        b[0] = b[0].min(s.p.x - r);
+        b[1] = b[1].min(s.p.y - r);
+        b[2] = b[2].max(s.p.x + r);
+        b[3] = b[3].max(s.p.y + r);
+    }
+    b
+}
+
+pub fn length(samples: &[Sample], closed: bool) -> f64 {
+    let mut l: f64 = samples.windows(2).map(|w| (w[1].p - w[0].p).len()).sum();
+    if closed && samples.len() > 2 {
+        l += (samples[0].p - samples[samples.len() - 1].p).len();
+    }
+    l
+}
+
+// ---------------------------------------------------------------- distances (hit testing)
+
+/// The distance from p to the segment ab, and where on it (0..1).
+pub fn dist_to_seg(p: V, a: V, b: V) -> (f64, f64) {
+    let ab = b - a;
+    let l2 = ab.dot(ab);
+    let t = if l2 < 1e-12 { 0.0 } else { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) };
+    ((p - (a + ab * t)).len(), t)
+}
+
+/// The distance between the segments ab and cd.
+pub fn seg_seg_dist(a: V, b: V, c: V, d: V) -> f64 {
+    let (r, s) = (b - a, d - c);
+    let den = r.cross(s);
+    if den.abs() > 1e-12 {
+        let t = (c - a).cross(s) / den;
+        let u = (c - a).cross(r) / den;
+        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+            return 0.0;
+        }
+    }
+    dist_to_seg(a, c, d).0.min(dist_to_seg(b, c, d).0).min(dist_to_seg(c, a, b).0).min(dist_to_seg(d, a, b).0)
+}
+
+/// The nearest place on a polyline: distance, the segment (samples j to j+1),
+/// and the position on it. A lone sample: its distance, 0, 0.
+pub fn nearest_on(samples: &[Sample], p: V, closed: bool) -> (f64, usize, f64) {
+    let mut best = (f64::MAX, 0, 0.0);
+    let n = samples.len();
+    if n == 0 {
+        return best;
+    }
+    if n == 1 {
+        return ((samples[0].p - p).len(), 0, 0.0);
+    }
+    let count = if closed { n } else { n - 1 };
+    for i in 0..count {
+        let (d, t) = dist_to_seg(p, samples[i].p, samples[(i + 1) % n].p);
+        if d < best.0 {
+            best = (d, i, t);
+        }
+    }
+    best
+}
+
+/// Whether p lies inside the closed polyline (even-odd rule).
+pub fn inside(samples: &[Sample], p: V) -> bool {
+    let n = samples.len();
+    if n < 3 {
+        return false;
+    }
+    let mut c = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (samples[i].p, samples[j].p);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            c = !c;
+        }
+        j = i;
+    }
+    c
+}
+
+// ---------------------------------------------------------------- free-hand fitting
+
+/// Points every `step` pixels along the path (the first and last kept).
+pub fn resample(raw: &[V], step: f64) -> Vec<V> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![raw[0]];
+    let mut carry = 0.0;
+    for w in raw.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let d = (b - a).len();
+        if d < 1e-9 {
+            continue;
+        }
+        let mut t = step - carry;
+        while t <= d {
+            out.push(a.lerp(b, t / d));
+            t += step;
+        }
+        carry = d - (t - step);
+    }
+    if (out[out.len() - 1] - raw[raw.len() - 1]).len() > 1e-6 {
+        out.push(raw[raw.len() - 1]);
+    }
+    out
+}
+
+fn smooth(q: &[V], passes: usize) -> Vec<V> {
+    let mut a = q.to_vec();
+    let n = a.len();
+    if n < 5 {
+        return a;
+    }
+    for _ in 0..passes {
+        let b = a.clone();
+        for i in 2..n - 2 {
+            a[i] = (b[i - 2] + b[i - 1] * 4.0 + b[i] * 6.0 + b[i + 1] * 4.0 + b[i + 2]) * (1.0 / 16.0);
+        }
+    }
+    a
+}
+
+/// The turning angle at each sample, measured over `m` samples on each side.
+fn turning(q: &[V], m: usize) -> Vec<f64> {
+    let n = q.len();
+    (0..n)
+        .map(|i| {
+            if i < m || i + m >= n {
+                return 0.0;
+            }
+            let a = (q[i] - q[i - m]).norm();
+            let b = (q[i + m] - q[i]).norm();
+            a.dot(b).clamp(-1.0, 1.0).acos()
+        })
+        .collect()
+}
+
+fn dev_to_curve(samples: &[V], fitted: &[Sample]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(samples.len());
+    let mut j0 = 0usize;
+    let n = fitted.len();
+    for &p in samples {
+        let mut best = (f64::MAX, j0);
+        let lo = j0.saturating_sub(40);
+        let hi = (j0 + 400).min(n.saturating_sub(1));
+        for j in lo..hi {
+            let (d, _) = dist_to_seg(p, fitted[j].p, fitted[j + 1].p);
+            if d < best.0 {
+                best = (d, j);
+            }
+        }
+        if best.0 > 20.0 {
+            for j in 0..n.saturating_sub(1) {
+                let (d, _) = dist_to_seg(p, fitted[j].p, fitted[j + 1].p);
+                if d < best.0 {
+                    best = (d, j);
+                }
+            }
+        }
+        j0 = best.1;
+        out.push(if best.0 == f64::MAX { 0.0 } else { best.0 });
+    }
+    out
+}
+
+/// Fits a free-hand stroke: resample every 1.5 px, smooth (tremor and pixel
+/// steps), find corners (turning more than `corner_deg` within about 6 px),
+/// then put points on the smoothed stroke where the fitted curve strays more
+/// than `eps` pixels from it. Corners get curvature 0, other points 1; all get
+/// thickness `thick` (the caller sets the ends).
+pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64) -> Vec<GPt> {
+    let q = smooth(&resample(raw, 1.5), 3);
+    let n = q.len();
+    if n < 2 {
+        return q.iter().map(|&p| GPt { p, thick, curv: 0.0 }).collect();
+    }
+    let m = 4;
+    let turn = turning(&q, m);
+    let limit = corner_deg.to_radians();
+    let mut corners = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if turn[i] > limit {
+            let mut j = i;
+            let mut best = i;
+            while j < n && turn[j] > limit * 0.6 {
+                if turn[j] > turn[best] {
+                    best = j;
+                }
+                j += 1;
+            }
+            corners.push(best);
+            i = j + m;
+        } else {
+            i += 1;
+        }
+    }
+    let mut chosen: Vec<usize> = vec![0, n - 1];
+    chosen.extend(&corners);
+    chosen.sort_unstable();
+    chosen.dedup();
+    let is_corner = |k: usize| corners.contains(&k);
+    let build = |idx: &[usize]| -> Vec<GPt> { idx.iter().map(|&k| GPt { p: q[k], thick, curv: if is_corner(k) { 0.0 } else { 1.0 } }).collect() };
+    loop {
+        let pts = build(&chosen);
+        let fitted = flatten(&open_pieces(&pts), 1.0);
+        let devs = dev_to_curve(&q, &fitted);
+        let mut worst: Option<(f64, usize)> = None;
+        for w in chosen.windows(2) {
+            for k in w[0] + 1..w[1] {
+                if devs[k] > eps && worst.is_none_or(|(d, _)| devs[k] > d) {
+                    worst = Some((devs[k], k));
+                }
+            }
+        }
+        match worst {
+            Some((_, k)) if chosen.len() < 400 => {
+                chosen.push(k);
+                chosen.sort_unstable();
+            }
+            _ => break,
+        }
+    }
+    build(&chosen)
+}
+
+/// The largest distance from the raw stroke to the fitted curve.
+pub fn fit_error(raw: &[V], pts: &[GPt]) -> f64 {
+    let fitted = flatten(&open_pieces(pts), 1.0);
+    dev_to_curve(raw, &fitted).into_iter().fold(0.0, f64::max)
+}
+
+// ---------------------------------------------------------------- opening a closed curve
+
+/// The on-curve points (open-object semantics) that follow a closed object's
+/// curve from the middle of corner `a`'s arc forward to the middle of corner
+/// `b`'s arc: what is left when the edges from b round to a are taken away.
+/// `b == a` keeps every edge but cuts the loop open at corner a. A sharp
+/// corner stays one point (curvature 0) and says which corner it was; an arc
+/// becomes points about 15 degrees apart (curvature 1), and an arc's end
+/// next to a straight edge is curvature 0, so straight edges stay straight.
+pub fn closed_run_to_open(pts: &[GPt], a: usize, b: usize) -> Vec<(GPt, Option<usize>)> {
+    let n = pts.len();
+    let cs = corners(pts);
+    let mut out: Vec<(GPt, Option<usize>)> = Vec::new();
+    let line_before = |i: usize| (cs[i].s - cs[(i + n - 1) % n].e).len() > 1e-6;
+    let line_after = |i: usize| (cs[(i + 1) % n].s - cs[i].e).len() > 1e-6;
+    let push = |p: GPt, src: Option<usize>, out: &mut Vec<(GPt, Option<usize>)>| {
+        if let Some(last) = out.last_mut() {
+            if (last.0.p - p.p).len() < 1e-6 {
+                // Two arcs meeting (no straight edge between): one smooth point.
+                last.0.curv = last.0.curv.max(p.curv);
+                return;
+            }
+        }
+        out.push((p, src));
+    };
+    let portion = |i: usize, t0: f64, t1: f64, out: &mut Vec<(GPt, Option<usize>)>| {
+        let c = cs[i];
+        if c.sharp() {
+            push(GPt { p: c.q, thick: c.wq, curv: 0.0 }, Some(i), out);
+            return;
+        }
+        let k = ((c.turn * (t1 - t0)).abs() / 15f64.to_radians()).ceil().max(1.0) as usize;
+        for j in 0..=k {
+            let t = t0 + (t1 - t0) * j as f64 / k as f64;
+            let mut curv = 1.0;
+            if (t <= 1e-9 && line_before(i)) || (t >= 1.0 - 1e-9 && line_after(i)) {
+                curv = 0.0;
+            }
+            push(GPt { p: c.at(t), thick: c.width(t), curv }, None, out);
+        }
+    };
+    portion(a, 0.5, 1.0, &mut out);
+    let mut i = (a + 1) % n;
+    let mut guard = 0;
+    while i != b && guard < n {
+        portion(i, 0.0, 1.0, &mut out);
+        i = (i + 1) % n;
+        guard += 1;
+    }
+    portion(b, 0.0, 0.5, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64, c: f64) -> Vec<GPt> {
+        vec![gpt(x0, y0, 2.0, c), gpt(x1, y0, 2.0, c), gpt(x1, y1, 2.0, c), gpt(x0, y1, 2.0, c)]
+    }
+
+    #[test]
+    fn four_corners_at_full_curvature_are_the_exact_ellipse() {
+        let segs = pieces(&rect(0.0, 0.0, 400.0, 200.0, 1.0), true);
+        let s = flatten(&segs, 1.0);
+        let worst = s.iter().map(|s| (((s.p.x - 200.0) / 200.0).powi(2) + ((s.p.y - 100.0) / 100.0).powi(2) - 1.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-9, "{worst}");
+    }
+
+    #[test]
+    fn every_sample_knows_its_edge() {
+        let pts = rect(0.0, 0.0, 100.0, 100.0, 0.5);
+        let s = samples(&pts, true, 0.2);
+        for x in &s {
+            // Edge 0 runs along the top (from the middle of corner 0's arc to the middle of corner 1's).
+            if x.p.y < 1.0 && x.p.x > 30.0 && x.p.x < 70.0 {
+                assert_eq!(x.edge, 0);
+            }
+            if x.p.x > 99.0 && x.p.y > 30.0 && x.p.y < 70.0 {
+                assert_eq!(x.edge, 1);
+            }
+        }
+        let open = samples(&[gpt(0.0, 0.0, 2.0, 0.0), gpt(100.0, 0.0, 2.0, 0.0), gpt(100.0, 100.0, 2.0, 0.0)], false, 0.2);
+        assert_eq!(open.iter().filter(|s| s.edge == 1).count() >= 1, true);
+        assert!(open.iter().all(|s| s.edge <= 1));
+    }
+
+    #[test]
+    fn an_opened_closed_curve_keeps_its_shape() {
+        // A rounded rectangle cut open at the middle of corner 0's arc: the on-curve points draw the
+        // same curve within a pixel.
+        let pts = rect(100.0, 100.0, 500.0, 340.0, 0.3);
+        let closed = samples(&pts, true, 0.2);
+        let open: Vec<GPt> = closed_run_to_open(&pts, 0, 0).into_iter().map(|(p, _)| p).collect();
+        let s = samples(&open, false, 0.2);
+        let worst = s.iter().map(|x| nearest_on(&closed, x.p, true).0).fold(0.0, f64::max);
+        assert!(worst < 1.0, "{worst}");
+        // A circle too.
+        let circle = rect(0.0, 0.0, 300.0, 300.0, 1.0);
+        let cs = samples(&circle, true, 0.2);
+        let open: Vec<GPt> = closed_run_to_open(&circle, 1, 3).into_iter().map(|(p, _)| p).collect();
+        let s = samples(&open, false, 0.2);
+        let worst = s.iter().map(|x| ((x.p - v(150.0, 150.0)).len() - 150.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 0.5, "{worst}");
+        assert!(nearest_on(&cs, open[0].p, true).0 < 1e-6);
+        // Sharp corners stay the corners.
+        let sharp = rect(0.0, 0.0, 10.0, 10.0, 0.0);
+        let o = closed_run_to_open(&sharp, 1, 0);
+        assert_eq!(o.iter().map(|(p, s)| (p.p, *s)).collect::<Vec<_>>(), vec![(v(10.0, 0.0), Some(1)), (v(10.0, 10.0), Some(2)), (v(0.0, 10.0), Some(3)), (v(0.0, 0.0), Some(0))]);
+    }
+
+    #[test]
+    fn segments_cross_or_not() {
+        assert_eq!(seg_seg_dist(v(0.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(10.0, 0.0)), 0.0);
+        assert!((seg_seg_dist(v(0.0, 0.0), v(10.0, 0.0), v(0.0, 5.0), v(10.0, 5.0)) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn inside_a_closed_curve() {
+        let s = samples(&rect(0.0, 0.0, 100.0, 100.0, 1.0), true, 0.2);
+        assert!(inside(&s, v(50.0, 50.0)));
+        assert!(!inside(&s, v(3.0, 3.0)), "outside the circle, inside its square");
+    }
+
+    #[test]
+    fn a_freehand_circle_fits_in_few_points() {
+        let raw: Vec<V> = (0..=400).map(|k| {
+            let a = k as f64 / 400.0 * std::f64::consts::TAU;
+            v(200.0 + 120.0 * a.cos(), 200.0 + 120.0 * a.sin())
+        }).collect();
+        let pts = fit_freehand(&raw, 1.25, 55.0, 4.0);
+        assert!(pts.len() < 30, "{}", pts.len());
+        assert!(fit_error(&raw, &pts) < 2.0);
+    }
+}
