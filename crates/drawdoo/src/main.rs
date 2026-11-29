@@ -143,10 +143,13 @@ struct Args {
     app_dir: Option<PathBuf>,
     replay: Option<PathBuf>,
     shots: Option<PathBuf>,
+    describe: Option<PathBuf>,
+    until: Option<i64>,
+    out: Option<PathBuf>,
 }
 
 fn args() -> Args {
-    let mut a = Args { cmd: None, ahk: 0, test: false, dir: None, app_dir: None, replay: None, shots: None };
+    let mut a = Args { cmd: None, ahk: 0, test: false, dir: None, app_dir: None, replay: None, shots: None, describe: None, until: None, out: None };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -157,7 +160,11 @@ fn args() -> Args {
                 i += 1;
             }
             "--ahk" => {
-                a.ahk = next.parse().unwrap_or(0);
+                // AutoHotkey writes window handles in hex (0x...).
+                a.ahk = match next.strip_prefix("0x").or_else(|| next.strip_prefix("0X")) {
+                    Some(h) => isize::from_str_radix(h, 16).unwrap_or(0),
+                    None => next.parse().unwrap_or(0),
+                };
                 i += 1;
             }
             "--test" => a.test = true,
@@ -175,6 +182,18 @@ fn args() -> Args {
             }
             "--shots" => {
                 a.shots = Some(next.into());
+                i += 1;
+            }
+            "--describe" => {
+                a.describe = Some(next.into());
+                i += 1;
+            }
+            "--until" => {
+                a.until = next.parse().ok();
+                i += 1;
+            }
+            "--out" => {
+                a.out = Some(next.into());
                 i += 1;
             }
             _ => {}
@@ -358,6 +377,7 @@ impl App {
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
             "objects": d.objects.len(), "t": sys::now_ms(),
+            "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
     }
@@ -1161,8 +1181,32 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
     Ok(())
 }
 
+/// `--describe <drawdoo.json> --until <unix ms> --out <file.json>`: the file as it was at that
+/// time (later operations taken back), with what each object looks like and pointed at then. For
+/// Mindoo's recodoo processing: the drawings as they were when the session ended.
+fn describe(path: &Path, until: Option<i64>, out: &Path) -> Result<usize, String> {
+    let dir = path.parent().ok_or("no folder")?.to_path_buf();
+    let store = store::Store { dir };
+    let (mut doc, ops) = store.load(path)?;
+    let until = until.unwrap_or(i64::MAX);
+    let n = drawdoo_core::ops::rewind(&mut doc, &ops, until);
+    let targets = drawdoo_core::ops::targets_until(&ops, until);
+    let mut snap = drawdoo_core::describe::snapshot(&doc, &targets);
+    snap["as_of"] = json!(until);
+    snap["operations_taken_back"] = json!(n);
+    std::fs::write(out, serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 fn main() {
     let a = args();
+    if let (Some(path), Some(out)) = (&a.describe, &a.out) {
+        if let Err(e) = describe(path, a.until, out) {
+            let _ = std::fs::write(out.with_extension("error.txt"), e);
+            std::process::exit(2);
+        }
+        return;
+    }
     if let Some(cmd) = a.cmd {
         if a.replay.is_none() && forward(cmd, a.ahk) {
             return;

@@ -69,6 +69,36 @@ pub fn diff(before: &[Object], after: &[Object]) -> (Vec<Change>, Option<[Vec<Id
     (changes, order)
 }
 
+/// The file as it was at time `until` (Unix ms): the operations after it
+/// taken back, newest first. Returns how many were taken back.
+pub fn rewind(doc: &mut Doc, ops: &[Op], until: i64) -> usize {
+    let mut n = 0;
+    for op in ops.iter().rev() {
+        if op.t <= until {
+            break;
+        }
+        if !op.changes.is_empty() || op.order.is_some() {
+            let back: Vec<(Id, Option<Object>)> = op.changes.iter().map(|c| (c.id, c.before.clone())).collect();
+            doc.apply(&back, op.order.as_ref().map(|o| o[0].as_slice()));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// What each object pointed at by time `until`: the latest "targets" operation for it.
+pub fn targets_until(ops: &[Op], until: i64) -> std::collections::HashMap<Id, serde_json::Value> {
+    let mut out = std::collections::HashMap::new();
+    for op in ops.iter().filter(|o| o.action == "targets" && o.t <= until) {
+        if let Some(d) = &op.data {
+            if let (Some(id), Some(t)) = (d.get("object").and_then(|x| x.as_u64()), d.get("targets")) {
+                out.insert(id, t.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The log of the open file and its undo and redo stacks.
 #[derive(Clone, Debug, Default)]
 pub struct History {

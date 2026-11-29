@@ -1,0 +1,448 @@
+{
+  "bench": {
+    "4k": {
+      "build_and_draw_all": {
+        "max_ms": 26.669,
+        "mean_ms": 22.654,
+        "median_ms": 23.452,
+        "p95_ms": 26.669
+      },
+      "build_one_object": {
+        "max_ms": 0.075,
+        "mean_ms": 0.027,
+        "median_ms": 0.023,
+        "p95_ms": 0.075
+      },
+      "clear_only": {
+        "max_ms": 3.192,
+        "mean_ms": 2.381,
+        "median_ms": 2.281,
+        "p95_ms": 3.192
+      },
+      "draw_all_cached": {
+        "max_ms": 19.46,
+        "mean_ms": 16.647,
+        "median_ms": 16.087,
+        "p95_ms": 19.46
+      },
+      "objects": 60
+    },
+    "4k_drag_kept_picture_plus_one": {
+      "max_ms": 8.782,
+      "mean_ms": 8.311,
+      "median_ms": 8.293,
+      "p95_ms": 8.782
+    },
+    "4k_samples": 4080,
+    "4k_skia_stroker_one_width": {
+      "max_ms": 13.282,
+      "mean_ms": 10.957,
+      "median_ms": 10.788,
+      "p95_ms": 13.282
+    },
+    "full_hd": {
+      "build_and_draw_all": {
+        "max_ms": 10.525,
+        "mean_ms": 9.864,
+        "median_ms": 9.957,
+        "p95_ms": 10.525
+      },
+      "build_one_object": {
+        "max_ms": 0.067,
+        "mean_ms": 0.022,
+        "median_ms": 0.017,
+        "p95_ms": 0.061
+      },
+      "clear_only": {
+        "max_ms": 0.666,
+        "mean_ms": 0.331,
+        "median_ms": 0.259,
+        "p95_ms": 0.666
+      },
+      "draw_all_cached": {
+        "max_ms": 11.181,
+        "mean_ms": 9.381,
+        "median_ms": 9.291,
+        "p95_ms": 11.181
+      },
+      "objects": 60
+    },
+    "full_hd_drag_kept_picture_plus_one": {
+      "max_ms": 1.853,
+      "mean_ms": 1.258,
+      "median_ms": 1.172,
+      "p95_ms": 1.853
+    },
+    "full_hd_every_pixel": {
+      "build_and_draw_all": {
+        "max_ms": 71.303,
+        "mean_ms": 65.543,
+        "median_ms": 65.876,
+        "p95_ms": 71.303
+      },
+      "build_one_object": {
+        "max_ms": 0.323,
+        "mean_ms": 0.133,
+        "median_ms": 0.122,
+        "p95_ms": 0.293
+      },
+      "clear_only": {
+        "max_ms": 0.585,
+        "mean_ms": 0.244,
+        "median_ms": 0.179,
+        "p95_ms": 0.585
+      },
+      "draw_all_cached": {
+        "max_ms": 61.56,
+        "mean_ms": 51.487,
+        "median_ms": 50.402,
+        "p95_ms": 61.56
+      },
+      "objects": 60
+    },
+    "full_hd_every_pixel_drag_kept_picture_plus_one": {
+      "max_ms": 3.574,
+      "mean_ms": 3.017,
+      "median_ms": 3.009,
+      "p95_ms": 3.574
+    },
+    "full_hd_every_pixel_samples": 33284,
+    "full_hd_every_pixel_skia_stroker_one_width": {
+      "max_ms": 4.171,
+      "mean_ms": 3.139,
+      "median_ms": 3.135,
+      "p95_ms": 4.171
+    },
+    "full_hd_samples": 3004,
+    "full_hd_skia_stroker_one_width": {
+      "max_ms": 6.485,
+      "mean_ms": 4.152,
+      "median_ms": 3.904,
+      "p95_ms": 6.485
+    }
+  },
+  "geom": {
+    "closed_curves": {
+      "circle_200_curv1_max_radius_error_px": 4.263256414560601e-14,
+      "ellipse_400x200_curv1_max_error_px": 3.3306690738754696e-14,
+      "pieces_per_rounded_rectangle": 8,
+      "rect_400x200_curv0.3_reach_on_long_and_short_edge_px": [
+        39.0,
+        30.0
+      ],
+      "square_200_curv0.3_corner_is_circle_r30_max_error_px": 2.4868995751603507e-14
+    },
+    "freehand_fitting": {
+      "circle": {
+        "every_20px": {
+          "max_dev_px": 0.78,
+          "mean_dev_px": 0.22,
+          "points": 38
+        },
+        "fitted": {
+          "corners": 0,
+          "fit_ms": 17.46,
+          "max_dev_from_raw_px": 1.69,
+          "max_dev_px": 1.18,
+          "mean_dev_px": 0.35,
+          "points": 19
+        },
+        "mouse_events": 813
+      },
+      "signature_wave": {
+        "every_20px": {
+          "max_dev_px": 1.94,
+          "mean_dev_px": 0.52,
+          "points": 19
+        },
+        "fitted": {
+          "corners": 0,
+          "fit_ms": 7.18,
+          "max_dev_from_raw_px": 1.82,
+          "max_dev_px": 1.17,
+          "mean_dev_px": 0.35,
+          "points": 18
+        },
+        "mouse_events": 521
+      },
+      "spiral_3_turns": {
+        "every_20px": {
+          "max_dev_px": 1.83,
+          "mean_dev_px": 0.17,
+          "points": 59
+        },
+        "fitted": {
+          "corners": 0,
+          "fit_ms": 48.54,
+          "max_dev_from_raw_px": 1.92,
+          "max_dev_px": 1.2,
+          "mean_dev_px": 0.33,
+          "points": 32
+        },
+        "mouse_events": 1034
+      },
+      "zigzag_5_corners": {
+        "every_20px": {
+          "max_dev_px": 5.17,
+          "mean_dev_px": 0.68,
+          "points": 23
+        },
+        "fitted": {
+          "corners": 4,
+          "fit_ms": 6.33,
+          "max_dev_from_raw_px": 1.87,
+          "max_dev_px": 1.23,
+          "mean_dev_px": 0.4,
+          "points": 10
+        },
+        "mouse_events": 573
+      }
+    },
+    "hit_testing": {
+      "curve_samples": 9012,
+      "objects": 180,
+      "per_query_us_brute": 58.6,
+      "per_query_us_with_boxes": 5.0,
+      "points": 1656,
+      "queries_within_70px_of_something_pct": 81.6
+    },
+    "insert_zone_coverage_full_hd": {
+      "10_objects": {
+        "within_24px_pct": 11.5,
+        "within_70px_pct": 28.8
+      },
+      "20_objects": {
+        "within_24px_pct": 19.9,
+        "within_70px_pct": 44.4
+      },
+      "5_objects": {
+        "within_24px_pct": 5.8,
+        "within_70px_pct": 14.7
+      },
+      "60_objects": {
+        "within_24px_pct": 48.2,
+        "within_70px_pct": 78.8
+      }
+    },
+    "open_curves": {
+      "curv0_max_distance_from_straight_segments_px": 7.105427357601002e-14,
+      "curv1_max_tangent_kink_deg": 0.0,
+      "curv1_y_range_vs_points_y_range": [
+        -94.8,
+        21.2,
+        -90.0,
+        20.0
+      ]
+    },
+    "see_through_stroke_alpha": {
+      "expected": 128,
+      "piece_by_piece_at_crossing": 255,
+      "piece_by_piece_elsewhere": 255,
+      "union_path_at_crossing": 128,
+      "union_path_elsewhere": 128
+    }
+  },
+  "input": {
+    "hooks_set": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "phases": [
+      {
+        "autohotkey_hotkey_fired": 0,
+        "drawdoo_hook_saw": 2,
+        "drawdoo_swallows": true,
+        "events_sent": 2,
+        "phase": "1: Drawdoo's hook set after AutoHotkey's, swallowing",
+        "raw_input_saw": 0,
+        "reached_bottom_hook": 0
+      },
+      {
+        "autohotkey_hotkey_fired": 1,
+        "drawdoo_hook_saw": 2,
+        "drawdoo_swallows": false,
+        "events_sent": 2,
+        "phase": "2: Drawdoo's hook passing the key on",
+        "raw_input_saw": 0,
+        "reached_bottom_hook": 0
+      },
+      {
+        "autohotkey_hotkey_fired": 1,
+        "drawdoo_hook_saw": 0,
+        "drawdoo_swallows": false,
+        "events_sent": 2,
+        "phase": "3a: after AutoHotkey reloaded, Drawdoo passing (is AutoHotkey's hook set yet?)",
+        "raw_input_saw": 0,
+        "reached_bottom_hook": 0
+      },
+      {
+        "autohotkey_hotkey_fired": 1,
+        "drawdoo_hook_saw": 0,
+        "drawdoo_swallows": true,
+        "events_sent": 2,
+        "phase": "3b: after AutoHotkey reloaded, Drawdoo swallowing",
+        "raw_input_saw": 0,
+        "reached_bottom_hook": 0
+      },
+      {
+        "autohotkey_hotkey_fired": 0,
+        "drawdoo_hook_saw": 2,
+        "drawdoo_swallows": true,
+        "events_sent": 2,
+        "phase": "4: Drawdoo's hook set again",
+        "raw_input_saw": 0,
+        "reached_bottom_hook": 0
+      },
+      {
+        "drawdoo_hook_saw": 3,
+        "drawdoo_swallows": true,
+        "events_sent": 3,
+        "phase": "5: mouse (wheel, right click), Drawdoo swallowing",
+        "raw_input_saw": 3,
+        "reached_bottom_hook": 0
+      },
+      {
+        "drawdoo_hook_saw": 3,
+        "drawdoo_swallows": false,
+        "events_sent": 3,
+        "phase": "6: mouse, Drawdoo passing (bottom hook stops it)",
+        "raw_input_saw": 3,
+        "reached_bottom_hook": 3
+      },
+      {
+        "drawdoo_hook_saw": 2,
+        "events_sent": 2,
+        "phase": "7: control, vk97 swallowed by no hook",
+        "raw_input_saw": 2,
+        "reached_bottom_hook": 2
+      }
+    ]
+  },
+  "ran": {
+    "args": [
+      "geom",
+      "bench"
+    ],
+    "seconds": 6.7
+  },
+  "text": {
+    "0x04090409 (language 0x0409)": {
+      "círculo": "c[irculo",
+      "shift+~ (^) then e": "\"e",
+      "the key right of L": ";",
+      "~ then a": "'a",
+      "´ then e": "[e",
+      "´ then space": "[ "
+    },
+    "0xf0010416 (language 0x0416)": {
+      "círculo": "c[irculo",
+      "shift+~ (^) then e": "◌ë",
+      "the key right of L": ";",
+      "~ then a": "◌á",
+      "´ then e": "[e",
+      "´ then space": "[ "
+    },
+    "0xf0100416 (language 0x0416)": {
+      "círculo": "c◌írculo",
+      "shift+~ (^) then e": "◌ê",
+      "the key right of L": "ç",
+      "~ then a": "◌ã",
+      "´ then e": "◌é",
+      "´ then space": "◌´"
+    }
+  },
+  "window": {
+    "overlay_frame": {
+      "dirty_part_draw": {
+        "max_ms": 0.405,
+        "mean_ms": 0.234,
+        "median_ms": 0.196,
+        "p95_ms": 0.396
+      },
+      "dirty_part_update_layered_window": {
+        "max_ms": 0.148,
+        "mean_ms": 0.044,
+        "median_ms": 0.041,
+        "p95_ms": 0.055
+      },
+      "objects": 60,
+      "update_only_300px_dirty": {
+        "max_ms": 0.169,
+        "mean_ms": 0.039,
+        "median_ms": 0.028,
+        "p95_ms": 0.09
+      },
+      "update_only_400px_window": {
+        "max_ms": 0.783,
+        "mean_ms": 0.092,
+        "median_ms": 0.051,
+        "p95_ms": 0.402
+      },
+      "update_only_whole_screen": {
+        "max_ms": 1.398,
+        "mean_ms": 0.822,
+        "median_ms": 0.777,
+        "p95_ms": 1.287
+      },
+      "whole_frame_draw": {
+        "max_ms": 10.184,
+        "mean_ms": 8.396,
+        "median_ms": 8.443,
+        "p95_ms": 9.729
+      },
+      "whole_frame_update_layered_window": {
+        "max_ms": 1.633,
+        "mean_ms": 0.997,
+        "median_ms": 0.948,
+        "p95_ms": 1.383
+      }
+    },
+    "screen": [
+      1920,
+      1080
+    ],
+    "screen_capture": {
+      "ddagrab": {
+        "A_in_recording": true,
+        "B_in_recording": false,
+        "status": "exit code: 0",
+        "window_A_rgba": [
+          255,
+          0,
+          255,
+          255
+        ],
+        "window_B_hidden_from_capture_rgba": [
+          12,
+          12,
+          12,
+          255
+        ]
+      },
+      "gdigrab": {
+        "A_in_recording": true,
+        "B_in_recording": false,
+        "status": "exit code: 0",
+        "window_A_rgba": [
+          255,
+          0,
+          255,
+          255
+        ],
+        "window_B_hidden_from_capture_rgba": [
+          12,
+          12,
+          12,
+          255
+        ]
+      }
+    },
+    "veil_hit_test": {
+      "alpha_0_window_under_point_class": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "alpha_0_window_under_point_is_overlay": false,
+      "alpha_1_window_under_point_is_overlay": true
+    }
+  }
+}

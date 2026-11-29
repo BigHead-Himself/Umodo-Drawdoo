@@ -1,0 +1,146 @@
+# Drawdoo
+
+Draw points, lines, arrows, rectangles, ellipses and free-hand lines over the screen, with the keyboard and mouse,
+saved as files an AI can read. Mindoo's recodoos use it now (a drawing is pointing made lasting); Curator and Ideator
+will host `drawdoo-core` later. Built 2026-11-29 from the plan `C:\WORKSPACE\N-ALL\UMOD\Drawdoo.md` and the decisions
+in `Drawdoo - evaluation.md` beside it.
+
+- `crates/drawdoo-core`: the model, history, geometry, every gesture, the derived fields. No Windows code, no Skia.
+- `crates/drawdoo`: the Windows program (hooks, see-through windows, Skia drawing, files, UI Automation lookups).
+- `tools/drawdoo-install.ps1`: builds it (release) and installs it as `%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe`,
+  where AutoHotkey starts it. `tools/drawdoo-feasibility`: the tests that came before it.
+
+## Turning it on and off (AutoHotkey, Master AHK V1.ahk)
+
+| Key | Does |
+| --- | --- |
+| CapsLock & d | On / off, with the latest file open |
+| CapsLock & f | Off: hide / show the drawings. On: the drawings are hidden while f is held (peek) |
+| CapsLock & g | On, with a new empty file |
+| Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu) |
+
+While it is on, Drawdoo takes the keyboard and mouse itself: its hooks come before AutoHotkey's, and the program in
+front sees nothing (not even the pointer's hover). CapsLock, and whatever is pressed while it is held, still go to
+AutoHotkey: CapsLock & d / f / g, and Mindoo's CapsLock keys, keep working while you draw. The app-specific CapsLock &
+d / f / g (Explorer, Premiere, Obsidian's AdHoc Format, Excel, Blender, DAZ Studio) are commented out ("Commented for
+implementing Drawdoo.").
+
+## Keys while it is on
+
+Sizes are full-HD pixels, scaled with the screen (150 %: half as large again).
+
+**Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
+
+| Key | Does |
+| --- | --- |
+| A or LButton | By where the pointer is: on a point (16 px, less between close points): select it, drag to move. Near an open object's end (within 70 px): extend it from there. Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole |
+| Space+A / Space+LButton | A new point or line wherever you are (no zones) |
+| wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
+| Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
+| Z | An arrow: press at the tail, let go at the head; the wheel bends it. Thickness: tail 5 %, middle 80 %, head 100 % of 4 px |
+| D | A rectangle growing from its centre (rounded corners); wheel: rounder, all the way to an ellipse |
+| S | A square growing from its centre, as round as the last square; wheel up to a circle |
+| Space+D / Space+S | The same, growing from the corner where you pressed |
+| Q or RButton | Free-hand: drag; on letting go the stroke is fitted to few points (corners kept sharp); thickness 1, 4, 1 |
+
+**Changing what is selected** (held popups: the bar follows the pointer, letting go keeps the value, Esc puts it back;
+the wheel moves along the bar; several different values show "Various" and all move by the same amount)
+
+| Key | Does |
+| --- | --- |
+| 1 (hold) | Curvature (0 sharp to 1 smooth) |
+| 2 (hold) | Thickness (1 to 30) |
+| r (hold) / Tab+r | Rotate around their centre / around the active point (±180°, up = counterclockwise) |
+| e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3) |
+| vkC0+1 / vkC0+2 | The active point's curvature / thickness to all selected points |
+| 3 | The colour panel: H, S, V, A sliders and fields; S, V and A locked at 80, 80, 100 until the padlock is clicked; DEFAULT (white). Changes at once, for the objects with a selected point |
+| vkC0+3 | The active object's colour to the objects with a selected point |
+| vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
+| Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack |
+| Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
+| F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
+| n / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
+
+**Selecting**: LButton a point (only it), Ctrl+LButton (in or out of the selection), Shift+LButton (the points from
+the active one to it, the short way round), Ctrl+A (all), Alt+A or Alt+LButton (none), Alt+Q (only the active
+object's), Space+Tab (all of the objects with a selected point), Tab+wheel (grow / shrink along the objects).
+
+**Deleting**: X, MButton or Delete deletes the selected points, or only the unselected point under the pointer (the
+selection stays); keep it held and drag to delete every point the pointer crosses. With Space, the same for segments:
+the one nearest the pointer, and every one the drag crosses; a point left without a segment goes too, and an open
+object may split in two. A closed object cut open becomes an open one along the same curve.
+
+**Batch mode (C)**: a circle around the pointer (wheel: its size). Held: A select, Q deselect, X delete points, S
+delete segments, for everything the circle passes over. Only Esc, C, Ctrl+Z and Ctrl+Shift+Z work besides.
+
+**Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
+them become new objects, pasted centred on the pointer), F1 / F2 / F3 the previous / next / latest file.
+
+Names: an object is named by what it was when made and its number in the file: point-1, line-2, arrow-3,
+rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stays "ellipse".
+
+## Files
+
+In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`):
+
+- `drawdoo-#####.json`: the drawing now. Objects in layer order, each an ordered list of points (x, y, thickness,
+  curvature, created, modified) with closed, arrow, colour (HSVA), and `derived`: looks_like ("a circle 120 across,
+  centred at (812, 440)"), bbox, center, size, length, and `targets`: the window and UI Automation element under a
+  closed shape's centre, an arrow's head, a line's ends and middle (looked up right after it was drawn or moved).
+- `drawdoo-#####.ops.jsonl`: every operation, appended: what was done (drew, moved, deleted-points, colour, undo...),
+  when (Unix ms), each object it touched before and after, the layer order when it changed, the pointer's path for
+  drags and free-hand lines. Undo and redo are operations too. "targets" lines say what an object points at.
+- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed).
+- Numbers: one more than the highest ever given (`.last-drawdoo-number`). A new file gets its number and file when
+  its first operation is saved; leaving a file with nothing on it deletes it, or moves it to `.deleted\` if it has a
+  history.
+
+`%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, defaults; read at start), `state.json`
+(on, shown, the file, the folder), `drawdoo.log`.
+
+## Mindoo
+
+During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\drawdoo.py`):
+- The drawing window is in the screen recording; the points, menus and popups are not (they are in a window left out
+  of screen capture).
+- `capture.py` asks Drawdoo for its state five times a second (`drawdoo.jsonl` in the session). Clicks while it is on
+  are drawing ("dd": 1), with no UI Automation lookup. Drawdoo's keys never reach the capture (its hooks swallow them).
+- `process.py` copies the session's operations (`drawdoo-ops.jsonl`), each file as it was when the session ended
+  (`drawdoos\`, from `drawdoo.exe --describe <file> --until <ms> --out <file>`), writes `drawdoos.md` (the drawings
+  and what they point at), adds ✏️ lines to the timeline, takes a frame as each shape is finished, and leaves the
+  drawing clicks out. AI1 is told how to read them.
+
+## How it works
+
+- **Hooks** (`hooks.rs`): on a thread of their own. While on they swallow every key, button and wheel turn and hand
+  them to the main thread; pointer moves pass (and are handed over too). Keys sent by other programs pass (AutoHotkey's
+  Send). A key going up whose going down was swallowed is swallowed, even after Drawdoo went off. If the main thread
+  doesn't answer for 3 s, the hooks let everything through; a panic ends the process (which removes them). Hooks set
+  last are called first, so they are set again on each activation, on AutoHotkey's hello (Master's auto-execute,
+  `DD_Send(0)`, after each reload; again 0.5 s and 2 s later) and every 5 s while on.
+- **Windows** (`layers.rs`): two layered windows over the whole desktop, never activated. The drawing window carries
+  an alpha-1 veil while Drawdoo is on (the mouse goes to it; the cursor is a cross); otherwise it is click-through.
+  For a UI Automation lookup the veil is click-through for a moment.
+- **Drawing** (`render.rs`, Skia on the processor): each stroke is one path, the union of its sample circles and the
+  hulls between them (a see-through stroke is not darker where it crosses itself), with a thin edge: value 30 around
+  objects of value 50 or more, 70 around darker ones, same hue and saturation. Everything that doesn't change during
+  a gesture is kept as a picture; only the changed part is drawn again.
+- **Commands**: message 0x8541 to the window of class `Drawdoo` (0 hello, 1 on/off, 2/3 CapsLock & f down/up, 4 new
+  file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply); the state goes to AutoHotkey as 0x8542
+  (bits: 1 on, 2 shown, 4 peeking, 8 has objects). `drawdoo.exe --cmd N` hands N to the running one.
+
+## Building and testing
+
+```
+cargo test -p drawdoo-core                       # the model, geometry and every gesture (31 tests)
+pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
+target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
+```
+
+`--replay` feeds a script to the editor without the hooks (`drag L 200 200 500 200`, `down d` / `up d`, `wheel 3`,
+`circle q 600 750 120`, `key 3`, `press L`, `type text`, `shot name`, `lookups`, `wait 300`) and saves both layers over
+four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
+
+Not done yet: one pair of windows per screen (one pair covers the whole desktop now; sizes follow the scale of the
+screen under the pointer), names shown on screen, taking the focus when a program run as administrator is in front
+(its keys don't reach the hooks; the mouse still works), an input method for Chinese or Japanese in rename fields.
