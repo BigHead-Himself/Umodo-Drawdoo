@@ -9,7 +9,15 @@
 //! leading keys (Space, Tab, vkC0, Alt, Ctrl, Shift) can be let go, and the
 //! gesture lasts until the main key goes up. Ctrl pressed after the main key
 //! locks the movement to the X or Y axis. Esc cancels the gesture under way;
-//! with none, it closes the open menu; with none, Drawdoo goes away.
+//! with none, it closes the open menu; with none, it leaves batch mode; with
+//! none, Drawdoo goes away.
+//!
+//! Two gestures steer the pointer themselves: the popup bars (1, 2, R, E)
+//! and dragging a point. While one is under way the host swallows the
+//! pointer's moves and hands over how far it moved (`Input::Delta`, after
+//! `Effect::Relative(true)`); the editor puts the pointer where it belongs
+//! (`Effect::Warp`): on the dragged point's centre, or on the bar, held at
+//! its end while the values go on moving.
 
 use crate::geom::{self, GPt, Sample, V, v};
 use crate::model::{self, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
@@ -80,6 +88,8 @@ pub enum Input {
     Button { b: Btn, down: bool },
     /// The pointer, in screen pixels.
     Move { x: f64, y: f64 },
+    /// How far the pointer was moved, while the host swallows its moves (`Effect::Relative`).
+    Delta { dx: f64, dy: f64 },
     /// Wheel notches, up positive.
     Wheel { notches: f64 },
     /// A character typed into an open text field (the host translates keys
@@ -90,8 +100,9 @@ pub enum Input {
 /// What the host must do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// Confine the pointer to this rectangle (left, top, right, bottom), or free it.
-    Clip(Option<[i32; 4]>),
+    /// true: swallow the pointer's moves and send `Input::Delta` (the editor
+    /// places the pointer with `Warp`); false: back to normal.
+    Relative(bool),
     /// Put the pointer here.
     Warp(i32, i32),
     /// New operations are in the history: append them to the file, save the snapshot.
@@ -116,48 +127,128 @@ pub enum FileNav {
 /// Sizes from the plan, in full-HD pixels (multiplied by the screen's scale).
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// A middle point's (or a closed object's corner's) selection zone.
     pub select_radius: f64,
+    /// An open object's end's selection zone.
+    pub select_radius_end: f64,
+    /// An end's insert zone (beyond its selection zone).
     pub extend_zone: f64,
     pub curve_zone: f64,
+    /// Unselected points show within this distance of the pointer.
+    pub show_zone: f64,
     pub drag_start: f64,
     pub thickness: f64,
     pub free_thickness: f64,
     pub free_end_thickness: f64,
     pub arrow_thickness: f64,
     pub rect_curvature: f64,
+    /// The curvature an end gets when a line is extended from it (it becomes a middle point).
+    pub extend_curvature: f64,
     pub handle_step: f64,
     pub curvature_step: f64,
     pub bar_height: f64,
     pub batch_radius: f64,
     pub fit_tolerance: f64,
+    /// Free-hand strokes are smoothed over about this many pixels before fitting.
+    pub free_smoothing: f64,
     pub corner_degrees: f64,
     pub min_thickness: f64,
     pub max_thickness: f64,
+    /// Shift+X held: dissolves again every this many ms.
+    pub repeat_ms: i64,
 }
 
 impl Default for Config {
     fn default() -> Config {
         Config {
             select_radius: 16.0,
-            extend_zone: 70.0,
+            select_radius_end: 18.0,
+            extend_zone: 32.0,
             curve_zone: 28.0,
+            show_zone: 70.0,
             drag_start: 3.0,
             thickness: 2.0,
             free_thickness: 4.0,
             free_end_thickness: 1.0,
             arrow_thickness: 4.0,
             rect_curvature: 0.15,
+            extend_curvature: 0.3,
             handle_step: 0.04,
             curvature_step: 0.1,
             bar_height: 300.0,
             batch_radius: 40.0,
-            fit_tolerance: 1.25,
+            fit_tolerance: 2.0,
+            free_smoothing: 4.0,
             corner_degrees: 55.0,
             min_thickness: 1.0,
             max_thickness: 30.0,
+            repeat_ms: 500,
         }
     }
 }
+
+/// The pointer's look: a cross; four small triangles round a point (in its
+/// selection zone, and while dragging it); an arrow over a menu or panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Cross,
+    Point,
+    Arrow,
+}
+
+/// The cheat sheet (CapsLock while Drawdoo is on): sections ("#" first) and
+/// keys with what they do, in the plan's way of writing keys.
+pub const CHEAT_SHEET: &[(&str, &str)] = &[
+    ("#", "Basics"),
+    ("", "Points 16 px, line ends 18 px: press on one to select it, drag to move it."),
+    ("", "Blue dot: extend the line from its end (32 px). Green dot: insert on the curve (28 px)."),
+    ("", "A press starts, letting go ends, Esc cancels. Leading keys can be let go once the main key is down."),
+    ("", "Selected points are bright, the active one yellow. Unselected points show near the pointer."),
+    ("#", "Drawing"),
+    ("A or Lmouse (drag)", "Select, move, extend, insert, or a new point / line"),
+    ("Space+A", "A new point or line, wherever you are"),
+    ("Wheel (while drawing)", "Bends the new segment (a middle point)"),
+    ("Ctrl (after the press)", "Keeps the movement on the X or Y axis"),
+    ("Z (drag)", "Arrow: tail where pressed, head where let go"),
+    ("D / S (drag)", "Rectangle / square; Wheel: rounder, to ellipse / circle"),
+    ("Space+D / Space+S (drag)", "The same, from a corner instead of the centre"),
+    ("Q or Rmouse (drag)", "Free-hand line"),
+    ("#", "Changing"),
+    ("1 (drag up/down)", "Curvature of the selected points"),
+    ("2 (drag up/down)", "Thickness of the selected points"),
+    ("R (hold) / Tab+R", "Rotate round their centre / the active point"),
+    ("E (hold) / Tab+E", "Spread from their centre / the active point"),
+    ("vkc0+1 / vkc0+2", "The active point's curvature / thickness to the selected"),
+    ("3", "Colour panel (S, V, A locked until the padlock)"),
+    ("vkc0+3", "The active object's colour to the selected objects"),
+    ("vkc0", "Align menu"),
+    ("Tab+1 / Tab+2", "Up / down the layer stack"),
+    ("Space (drag)", "Move the object nearest the pointer"),
+    ("Space+Z", "Line to arrow, arrow to line"),
+    ("F", "Close the active object, or join two selected ends"),
+    ("N / Space+N", "Rename the active object / show or hide names"),
+    ("Insert", "Rename the file"),
+    ("#", "Selecting"),
+    ("Ctrl+Lmouse", "A point in or out of the selection"),
+    ("Shift+Lmouse", "From the active point to this one"),
+    ("Ctrl+A / Alt+A", "Select all / none"),
+    ("Alt+Q", "Only the active object's points"),
+    ("Tab+Mmouse", "All points of the selected objects"),
+    ("Tab+Wheel", "Grow / shrink the selection"),
+    ("#", "Deleting"),
+    ("X, Mmouse or Delete (drag)", "Delete points (an object may split)"),
+    ("Alt+X (drag)", "Dissolve points: their neighbours stay joined"),
+    ("Space+X (drag)", "Delete segments"),
+    ("Shift+X (hold)", "Dissolve the least useful point, again every 0.5 s"),
+    ("#", "Other"),
+    ("C", "Batch mode: A select, Q deselect, X delete, Alt dissolve, S segments; Wheel size"),
+    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
+    ("Ctrl+C / Ctrl+V", "Copy / paste the selected points"),
+    ("F1 / F2 / F3", "Previous / next / latest file"),
+    ("CapsLock", "This sheet"),
+    ("CapsLock+D / F / G", "On or off / hide (hold to peek) / new file"),
+    ("Esc", "Cancel; close; leave batch mode; leave Drawdoo"),
+];
 
 /// An object's curve, cached until it changes.
 #[derive(Clone, Debug)]
@@ -315,8 +406,14 @@ struct Bar {
     x: f64,
     top: f64,
     h: f64,
+    /// Where the values started (0 bottom, 1 top): their mean.
     f0: f64,
+    /// Where the pointer would be if nothing held it (it is held on the bar): may
+    /// go past 0 or 1 while several values differ, until the last reaches the end.
     f: f64,
+    /// How far `f` may go.
+    lo: f64,
+    hi: f64,
     pts: Vec<(Id, V, f64)>,
     pivot: V,
     various: bool,
@@ -328,6 +425,16 @@ enum BatchAct {
     Deselect,
     DeletePoints,
     DeleteSegments,
+    Dissolve,
+}
+
+/// What X, MButton and Delete do: delete points, delete segments (Space),
+/// dissolve points (Alt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DelMode {
+    Points,
+    Segments,
+    Dissolve,
 }
 
 #[derive(Clone, Debug)]
@@ -335,17 +442,21 @@ enum Gesture {
     None,
     /// A press on a point: a click, or the start of a drag.
     Press { main: Main, pt: Id, was_selected: bool, start: V },
-    Move { main: Main, start: V, pts: Vec<(Id, V)>, t0: i64, path: Vec<[f64; 3]> },
+    /// `from_pt`: the drag started on this point (the pointer stays on its
+    /// centre); `whole`: Space dragging an object.
+    Move { main: Main, start: V, pts: Vec<(Id, V)>, t0: i64, path: Vec<[f64; 3]>, from_pt: Option<Id>, whole: Option<Id> },
     Extend { main: Main, obj: Id, at_start: bool, anchor: V, new_pt: Id, mid: Option<Id>, notches: f64 },
     Insert { main: Main, obj: Id, pt: Id, origin: V, start: V },
     New { main: Main, obj: Id, start: V, end: Option<Id>, mid: Option<Id>, notches: f64 },
     Arrow { main: Main, start: V, obj: Option<Id>, notches: f64 },
     Rect { main: Main, square: bool, from_centre: bool, start: V, curv: f64, obj: Option<Id> },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
-    Delete { main: Main, segments: bool, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
+    Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
     Batch { main: Main, act: BatchAct, pts: HashSet<Id>, edges: HashSet<(Id, usize)> },
     Slider { main: Main, which: usize },
+    /// Shift+X held: the least useful point of `obj` goes, again at `next`.
+    Simplify { main: Main, obj: Id, next: i64, count: usize },
 }
 
 impl Gesture {
@@ -363,7 +474,8 @@ impl Gesture {
             | Gesture::Delete { main, .. }
             | Gesture::Popup { main, .. }
             | Gesture::Batch { main, .. }
-            | Gesture::Slider { main, .. } => *main,
+            | Gesture::Slider { main, .. }
+            | Gesture::Simplify { main, .. } => *main,
         })
     }
 }
@@ -477,6 +589,24 @@ pub struct Editor {
     pub targets: HashMap<Id, Value>,
     /// Something changed on screen.
     pub dirty: bool,
+    /// The point whose selection zone the pointer is in (no gesture under way).
+    hover_pt: Option<Id>,
+    /// Space went down here, with nothing else pressed since: a drag moves the nearest object.
+    space_at: Option<V>,
+    /// The host swallows the pointer's moves (`Effect::Relative`).
+    relative_on: bool,
+    /// Where the pointer was last put (`Effect::Warp`) while relative.
+    warped: Option<(i32, i32)>,
+    /// The last absolute position given (a replay's moves count as deltas from it while relative).
+    input_pos: V,
+    /// The cheat sheet (CapsLock) is shown; how far it is scrolled (pixels) and can be.
+    pub cheat: bool,
+    pub cheat_scroll: f64,
+    pub cheat_max_scroll: f64,
+    /// Where the host drew it (the wheel scrolls it there).
+    pub cheat_rect: Option<[f64; 4]>,
+    /// On the right of the screen (the side with less drawing).
+    pub cheat_right: bool,
 }
 
 impl Editor {
@@ -513,6 +643,16 @@ impl Editor {
             last_square_curv: rect,
             targets: HashMap::new(),
             dirty: true,
+            hover_pt: None,
+            space_at: None,
+            relative_on: false,
+            warped: None,
+            input_pos: v(0.0, 0.0),
+            cheat: false,
+            cheat_scroll: 0.0,
+            cheat_max_scroll: 0.0,
+            cheat_rect: None,
+            cheat_right: true,
         };
         e.load_targets();
         e
@@ -564,6 +704,136 @@ impl Editor {
         self.active
     }
 
+    /// The pointer's look now.
+    pub fn cursor_shape(&self) -> CursorShape {
+        let ui_rect = match &self.ui {
+            Ui::Align(m) => Some(m.rect),
+            Ui::Color(p) => Some(p.rect),
+            Ui::Text(t) => Some(t.rect),
+            Ui::None => None,
+        };
+        if ui_rect.is_some_and(|r| in_rect(r, self.cursor)) {
+            return CursorShape::Arrow;
+        }
+        match &self.gesture {
+            Gesture::Press { .. } | Gesture::Move { from_pt: Some(_), .. } => CursorShape::Point,
+            Gesture::None if self.batch.is_none() && matches!(self.ui, Ui::None) && self.hover_pt.is_some() => CursorShape::Point,
+            _ => CursorShape::Cross,
+        }
+    }
+
+    /// A point's selection zone (pixels): 16 (18 at an open object's ends),
+    /// less between close points (40 % of the distance to the nearest neighbour).
+    pub fn select_radius_at(&self, o: &Object, i: usize) -> f64 {
+        self.sel_radius(o, i)
+    }
+
+    /// How wide point i of `o` is drawn (pixels; 0: not drawn). Selected and
+    /// active: 16. Unselected: hidden beyond 70 px from the pointer, 6 px there,
+    /// growing to 12 px at the edge of its selection zone.
+    pub fn mark_size(&self, o: &Object, i: usize) -> f64 {
+        let p = &o.points[i];
+        if self.sel_set.contains(&p.id) {
+            return self.sz(16.0);
+        }
+        let d = p.p().dist(self.cursor);
+        let far = self.sz(self.cfg.show_zone);
+        if d > far {
+            return 0.0;
+        }
+        let r = self.sel_radius(o, i);
+        if d <= r || far <= r {
+            return self.sz(12.0);
+        }
+        let t = (far - d) / (far - r);
+        self.sz(6.0 + 6.0 * t)
+    }
+
+    /// The unselected points the pointer is near enough to show (they change as it moves).
+    pub fn near_points(&self) -> Vec<(Id, V, f64)> {
+        let far = self.sz(self.cfg.show_zone);
+        let mut out = Vec::new();
+        for o in &self.doc.objects {
+            for (i, p) in o.points.iter().enumerate() {
+                if !self.sel_set.contains(&p.id) && (p.x - self.cursor.x).abs() <= far && (p.y - self.cursor.y).abs() <= far {
+                    let d = self.mark_size(o, i);
+                    if d > 0.0 {
+                        out.push((p.id, p.p(), d));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// CapsLock: the cheat sheet on or off, on the side of the screen with less drawing.
+    pub fn toggle_cheat(&mut self) {
+        self.cheat = !self.cheat;
+        if self.cheat {
+            let mid = (self.screen[0] + self.screen[2]) / 2.0;
+            let (mut left, mut right) = (0.0, 0.0);
+            for o in &self.doc.objects {
+                for p in &o.points {
+                    if p.y >= self.screen[1] && p.y <= self.screen[3] && p.x >= self.screen[0] && p.x <= self.screen[2] {
+                        if p.x < mid { left += 1.0 } else { right += 1.0 }
+                    }
+                }
+                if let Some(g) = self.geo.get(&o.id) {
+                    let b = g.bbox;
+                    // Long strokes count by their extent too.
+                    let w = (b[2] - b[0]).max(0.0);
+                    let lw = (mid.min(b[2]) - b[0]).clamp(0.0, w);
+                    left += lw / 100.0;
+                    right += (w - lw) / 100.0;
+                }
+            }
+            self.cheat_right = right <= left;
+            self.cheat_scroll = 0.0;
+        }
+        self.base_changed();
+    }
+
+    /// Which object has the active point, and what is selected: Mindoo logs it
+    /// so that "this shape", said while recording, can be matched.
+    pub fn selection_summary(&self) -> Value {
+        let active = self.active.and_then(|a| self.doc.locate(a).map(|(oi, pi)| (a, oi, pi)));
+        let act = match active {
+            Some((pt, oi, pi)) => {
+                let o = &self.doc.objects[oi];
+                json!({"object": o.id, "name": o.name, "point": pt, "index": pi, "points": o.points.len()})
+            }
+            None => Value::Null,
+        };
+        let sel: Vec<Value> = self
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let k = o.points.iter().filter(|p| self.sel_set.contains(&p.id)).count();
+                (k > 0).then(|| json!({"object": o.id, "name": o.name, "selected": k, "of": o.points.len()}))
+            })
+            .collect();
+        json!({"active": act, "selected": sel})
+    }
+
+    /// When `tick` has something to do (Unix ms): Shift+X held.
+    pub fn next_tick(&self) -> Option<i64> {
+        match &self.gesture {
+            Gesture::Simplify { next, .. } => Some(*next),
+            _ => None,
+        }
+    }
+
+    /// Timers (the host calls it when `next_tick` comes): Shift+X dissolves again.
+    pub fn tick(&mut self) {
+        if let Gesture::Simplify { next, .. } = &self.gesture {
+            if *next <= self.now {
+                self.simplify_step();
+            }
+        }
+        self.sync_relative();
+    }
+
     /// The objects the gesture under way changes: drawn apart, on top.
     pub fn dynamic(&self) -> &[Id] {
         &self.dynamic
@@ -609,34 +879,34 @@ impl Editor {
         }
     }
 
+    /// A value on the bar (0 bottom, 1 top).
+    fn bar_norm(&self, kind: BarKind, v0: f64) -> f64 {
+        match kind {
+            BarKind::Thickness => ((v0 / self.scale - self.cfg.min_thickness) / (self.cfg.max_thickness - self.cfg.min_thickness)).clamp(0.0, 1.0),
+            _ => v0.clamp(0.0, 1.0),
+        }
+    }
+
     pub fn popup(&self) -> Option<PopupView> {
         let Gesture::Popup { bar, .. } = &self.gesture else { return None };
-        let marks = if bar.various {
-            bar.pts
-                .iter()
-                .map(|(_, _, v0)| match bar.kind {
-                    BarKind::Curvature => (v0 + bar.f - bar.f0).clamp(0.0, 1.0),
-                    _ => ((v0 / self.scale - self.cfg.min_thickness) / (self.cfg.max_thickness - self.cfg.min_thickness) + bar.f - bar.f0).clamp(0.0, 1.0),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let df = bar.f - bar.f0;
+        let marks = if bar.various { bar.pts.iter().map(|(_, _, v0)| (self.bar_norm(bar.kind, *v0) + df).clamp(0.0, 1.0)).collect() } else { Vec::new() };
+        let f = bar.f.clamp(0.0, 1.0);
         let (title, label) = match bar.kind {
-            BarKind::Curvature => ("Curvature", if bar.various { "Various".into() } else { format!("{:.2}", bar.pts.first().map(|p| (p.2 + bar.f - bar.f0).clamp(0.0, 1.0)).unwrap_or(0.0)) }),
+            BarKind::Curvature => ("Curvature", if bar.various { "Various".into() } else { format!("{f:.2}") }),
             BarKind::Thickness => (
                 "Thickness",
                 if bar.various {
                     "Various".into()
                 } else {
-                    let t = self.cfg.min_thickness + bar.f * (self.cfg.max_thickness - self.cfg.min_thickness);
+                    let t = self.cfg.min_thickness + f * (self.cfg.max_thickness - self.cfg.min_thickness);
                     format!("{t:.1}")
                 },
             ),
-            BarKind::Rotate => ("Rotate", format!("{:+.0}°", (bar.f - 0.5) * 360.0)),
-            BarKind::Scale => ("Scale", format!("×{:.2}", 3f64.powf((bar.f - 0.5) * 2.0))),
+            BarKind::Rotate => ("Rotate", format!("{:+.0}°", (f - 0.5) * 360.0)),
+            BarKind::Scale => ("Scale", format!("×{:.2}", 3f64.powf((f - 0.5) * 2.0))),
         };
-        Some(PopupView { x: bar.x, top: bar.top, h: bar.h, marks, pointer: bar.f, title: title.into(), label })
+        Some(PopupView { x: bar.x, top: bar.top, h: bar.h, marks, pointer: f, title: title.into(), label })
     }
 
     /// Batch mode: the circle and the points under it.
@@ -866,7 +1136,7 @@ impl Editor {
             return false;
         }
         // Where the geometry changed, what the object points at may have too.
-        let geometry = matches!(action, "drew" | "moved" | "extended" | "inserted" | "rotated" | "scaled" | "aligned" | "pasted" | "joined" | "closed" | "arrow" | "deleted-points" | "deleted-segments");
+        let geometry = matches!(action, "drew" | "moved" | "extended" | "inserted" | "rotated" | "scaled" | "aligned" | "pasted" | "joined" | "closed" | "arrow" | "deleted-points" | "deleted-segments" | "dissolved" | "simplified");
         let looked: Vec<Id> = if geometry { changes.iter().filter(|c| c.after.is_some()).map(|c| c.id).collect() } else { Vec::new() };
         let op = Op { seq: 0, t: self.now, action: action.into(), note, changes, order, path, of: None, data: None };
         self.history.push(&mut self.doc, op);
@@ -892,24 +1162,57 @@ impl Editor {
     /// Esc, deactivation: the gesture under way is undone, menus close.
     pub fn cancel_all(&mut self) {
         if self.busy() {
-            if matches!(self.gesture, Gesture::Popup { .. }) {
-                self.effects.push(Effect::Clip(None));
-            }
             self.restore();
             self.end_gesture();
         }
         self.ui = Ui::None;
         self.batch = None;
         self.hint = None;
+        self.hover_pt = None;
+        self.space_at = None;
         self.held.clear();
         self.vkc0_alone = false;
         self.dirty = true;
+        self.sync_relative();
+    }
+
+    /// Tells the host to swallow the pointer's moves while a gesture steers
+    /// the pointer (a popup bar, dragging a point), and puts the pointer where
+    /// that gesture wants it.
+    fn sync_relative(&mut self) {
+        let want = matches!(self.gesture, Gesture::Popup { .. } | Gesture::Move { from_pt: Some(_), .. });
+        if want != self.relative_on {
+            self.relative_on = want;
+            self.effects.push(Effect::Relative(want));
+            if !want {
+                // The pointer stays where it was put.
+                if let Some((x, y)) = self.warped.take() {
+                    self.cursor = v(x as f64, y as f64);
+                }
+                self.input_pos = self.cursor;
+            }
+        }
+        if !want {
+            return;
+        }
+        let at = match &self.gesture {
+            Gesture::Popup { bar, .. } => Some(v(bar.x, bar.top + (1.0 - bar.f.clamp(0.0, 1.0)) * bar.h)),
+            Gesture::Move { from_pt: Some(pt), .. } => self.point(*pt).map(|p| p.p()),
+            _ => None,
+        };
+        if let Some(p) = at {
+            let w = (p.x.round() as i32, p.y.round() as i32);
+            if self.warped != Some(w) {
+                self.warped = Some(w);
+                self.effects.push(Effect::Warp(w.0, w.1));
+            }
+        }
     }
 
     // ------------------------------------------------------------------ hit testing
 
     fn sel_radius(&self, o: &Object, i: usize) -> f64 {
-        let r = self.sz(self.cfg.select_radius);
+        let r = self.sz(if o.is_extremity(i) { self.cfg.select_radius_end } else { self.cfg.select_radius });
         let p = o.points[i].p();
         let near = o.neighbours(i).into_iter().map(|j| o.points[j].p().dist(p)).fold(f64::MAX, f64::min);
         if near == f64::MAX { r } else { (0.4 * near).clamp(self.sz(3.0), r) }
@@ -923,7 +1226,7 @@ impl Editor {
         let cz = self.sz(self.cfg.curve_zone);
         for o in self.doc.objects.iter().rev() {
             let Some(g) = self.geo.get(&o.id) else { continue };
-            let pad = ext.max(cz) + self.sz(self.cfg.select_radius);
+            let pad = ext.max(cz) + self.sz(self.cfg.select_radius_end);
             if p.x < g.bbox[0] - pad || p.x > g.bbox[2] + pad || p.y < g.bbox[1] - pad || p.y > g.bbox[3] + pad {
                 continue;
             }
@@ -1002,7 +1305,19 @@ impl Editor {
             }
         }
         match ev {
-            Input::Move { x, y } => self.on_move(v(x, y)),
+            Input::Move { x, y } => {
+                let p = v(x, y);
+                if self.relative_on {
+                    // A replay's (or a stray) absolute move while the pointer is steered: how far it went.
+                    let d = p - self.input_pos;
+                    self.input_pos = p;
+                    self.on_delta(d);
+                } else {
+                    self.input_pos = p;
+                    self.on_move(p);
+                }
+            }
+            Input::Delta { dx, dy } => self.on_delta(v(dx, dy)),
             Input::Key { vk, down: true } => self.key_down(vk),
             Input::Key { vk, down: false } => self.key_up(vk),
             Input::Button { b, down: true } => self.main_down(Main::Btn(b)),
@@ -1010,6 +1325,7 @@ impl Editor {
             Input::Wheel { notches } => self.on_wheel(notches),
             Input::Char(c) => self.on_char(c),
         }
+        self.sync_relative();
     }
 
     fn key_down(&mut self, k: u16) {
@@ -1024,6 +1340,12 @@ impl Editor {
             }
             return;
         }
+        if k == vk::SPACE {
+            let idle = !self.busy() && matches!(self.ui, Ui::None) && self.batch.is_none();
+            self.space_at = idle.then_some(self.cursor);
+        } else {
+            self.space_at = None;
+        }
         if k == vk::ESC {
             self.escape();
             return;
@@ -1036,15 +1358,11 @@ impl Editor {
             self.vkc0_alone = !self.busy() && matches!(self.ui, Ui::None | Ui::Align(_));
             return;
         }
-        if k == vk::TAB && self.held.contains(&vk::SPACE) && !self.busy() && matches!(self.ui, Ui::None) && self.batch.is_none() {
-            // Space+Tab: every point of the objects with a selected point.
-            let objs = self.selected_objects();
-            for id in objs {
-                let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|p| p.id).collect()).unwrap_or_default();
-                for p in pts {
-                    self.select_add(p, false);
-                }
-            }
+        if is_alt(k) && self.batch.is_some() && !self.busy() && matches!(self.ui, Ui::None) {
+            // Batch mode: Alt held dissolves the points under the circle.
+            self.begin_edit();
+            self.gesture = Gesture::Batch { main: Main::Key(k), act: BatchAct::Dissolve, pts: HashSet::new(), edges: HashSet::new() };
+            self.batch_apply(BatchAct::Dissolve);
             return;
         }
         if is_leading(k) {
@@ -1059,6 +1377,9 @@ impl Editor {
 
     fn key_up(&mut self, k: u16) {
         let was = self.held.remove(&k);
+        if k == vk::SPACE {
+            self.space_at = None;
+        }
         if k == vk::OEM3 {
             let alone = std::mem::take(&mut self.vkc0_alone);
             if was && alone && !self.busy() {
@@ -1077,16 +1398,12 @@ impl Editor {
             let c = self.cursor;
             self.gesture_move(c);
         }
-        if !is_leading(k) {
-            self.main_up(Main::Key(k));
-        }
+        // A leading key can be a gesture's own key too: Space dragging an object, Alt in batch mode.
+        self.main_up(Main::Key(k));
     }
 
     fn escape(&mut self) {
         if self.busy() {
-            if matches!(self.gesture, Gesture::Popup { .. }) {
-                self.effects.push(Effect::Clip(None));
-            }
             if matches!(self.gesture, Gesture::Batch { act: BatchAct::Select | BatchAct::Deselect, .. }) {
                 self.snap = None;
             } else {
@@ -1109,8 +1426,30 @@ impl Editor {
                 return;
             }
         }
-        self.batch = None;
+        if self.batch.is_some() {
+            // Esc leaves batch mode only.
+            self.batch = None;
+            self.toast("Batch mode off", 900);
+            return;
+        }
         self.effects.push(Effect::Deactivate { hide: true });
+    }
+
+    /// The pointer moved by `d` while its moves are swallowed.
+    fn on_delta(&mut self, d: V) {
+        if d.x == 0.0 && d.y == 0.0 {
+            return;
+        }
+        let dk = self.desktop;
+        let p = v((self.cursor.x + d.x).clamp(dk[0], dk[2] - 1.0), (self.cursor.y + d.y).clamp(dk[1], dk[3] - 1.0));
+        if self.relative_on {
+            self.cursor = p;
+            self.gesture_move(p);
+        } else {
+            // Moves swallowed just before the gesture ended: the pointer goes there now.
+            self.on_move(p);
+            self.effects.push(Effect::Warp(p.x.round() as i32, p.y.round() as i32));
+        }
     }
 
     fn on_move(&mut self, p: V) {
@@ -1118,24 +1457,36 @@ impl Editor {
             return;
         }
         self.cursor = p;
+        // Unselected points near the pointer grow and shrink with its distance.
+        self.dirty = true;
         if self.busy() {
             self.gesture_move(p);
             return;
         }
+        if let Some(s) = self.space_at {
+            // A little further than other drags: Space is mostly a leading key, and a hand on the mouse wobbles.
+            if self.held.contains(&vk::SPACE) && p.dist(s) > self.sz(8.0) {
+                self.space_at = None;
+                self.begin_object_drag(s);
+                if self.busy() {
+                    self.gesture_move(p);
+                }
+                return;
+            }
+        }
         if self.batch.is_some() || !matches!(self.ui, Ui::None) {
-            self.dirty = true;
             self.hint = None;
+            self.hover_pt = None;
             return;
         }
-        let hint = match self.hit(p, true) {
-            Hit::Extend { at, .. } => Some(Hint::Extremity(at)),
-            Hit::Curve { at, .. } => Some(Hint::Curve(at)),
-            _ => None,
+        let (hint, hover) = match self.hit(p, true) {
+            Hit::Extend { at, .. } => (Some(Hint::Extremity(at)), None),
+            Hit::Curve { at, .. } => (Some(Hint::Curve(at)), None),
+            Hit::Point { pt, .. } => (None, Some(pt)),
+            Hit::Outer => (None, None),
         };
-        if hint != self.hint {
-            self.hint = hint;
-            self.dirty = true;
-        }
+        self.hint = hint;
+        self.hover_pt = hover;
     }
 
     fn on_wheel(&mut self, notches: f64) {
@@ -1166,17 +1517,22 @@ impl Editor {
             }
             Gesture::Popup { bar, .. } => {
                 let step = if bar.kind == BarKind::Thickness { thick_step } else { 1.0 / 30.0 };
-                let f = (bar.f + notches * step).clamp(0.0, 1.0);
-                let y = bar.top + (1.0 - f) * bar.h;
-                bar.f = f;
-                let x = self.cursor.x;
-                self.effects.push(Effect::Warp(x.round() as i32, y.round() as i32));
-                self.cursor = v(x, y);
+                bar.f = (bar.f + notches * step).clamp(bar.lo, bar.hi);
+                // The pointer's own (unheld) height follows, so moving on from here starts here.
+                let y = bar.top + (1.0 - bar.f) * bar.h;
+                self.cursor = v(self.cursor.x, y);
                 bar_moved = true;
             }
             Gesture::None => {
                 if self.held.contains(&vk::TAB) && matches!(self.ui, Ui::None) {
                     if notches > 0.0 { self.grow_selection() } else { self.shrink_selection() }
+                } else if self.cheat && self.cheat_rect.is_some_and(|r| in_rect(r, self.cursor)) {
+                    // The cheat sheet scrolls under the pointer.
+                    let s = (self.cheat_scroll - notches * 60.0 * self.scale).clamp(0.0, self.cheat_max_scroll.max(0.0));
+                    if s != self.cheat_scroll {
+                        self.cheat_scroll = s;
+                        self.base_changed();
+                    }
                 }
             }
             _ => {}
@@ -1288,6 +1644,7 @@ impl Editor {
     // ------------------------------------------------------------------ main keys
 
     fn main_down(&mut self, m: Main) {
+        self.space_at = None;
         if self.busy() {
             return;
         }
@@ -1339,6 +1696,7 @@ impl Editor {
             match l {
                 L::A => self.deselect_all(),
                 L::Q => self.deselect_other_objects(),
+                L::X => self.begin_delete(m, DelMode::Dissolve),
                 _ => {}
             }
             return;
@@ -1353,11 +1711,12 @@ impl Editor {
             return;
         }
         if c.tab && !c.space {
-            match l {
-                L::K1 => self.layer(true),
-                L::K2 => self.layer(false),
-                L::R => self.begin_popup(m, BarKind::Rotate, true),
-                L::E => self.begin_popup(m, BarKind::Scale, true),
+            match (l, m) {
+                (L::K1, _) => self.layer(true),
+                (L::K2, _) => self.layer(false),
+                (L::R, _) => self.begin_popup(m, BarKind::Rotate, true),
+                (L::E, _) => self.begin_popup(m, BarKind::Scale, true),
+                (L::X, Main::Btn(Btn::M)) => self.select_whole_objects(),
                 _ => {}
             }
             return;
@@ -1366,18 +1725,23 @@ impl Editor {
             match l {
                 L::A => self.begin_new(m, p),
                 L::Z => self.toggle_arrow(),
-                L::X => self.begin_delete(m, true),
+                L::X => self.begin_delete(m, DelMode::Segments),
                 L::S => self.begin_rect(m, true, false),
                 L::D => self.begin_rect(m, false, false),
+                L::N => self.toggle_names(),
                 _ => {}
             }
             return;
         }
         if c.shift {
-            if l == L::A {
-                if let Hit::Point { pt, .. } = self.hit(p, false) {
-                    self.select_path(pt);
+            match (l, m) {
+                (L::A, _) => {
+                    if let Hit::Point { pt, .. } = self.hit(p, false) {
+                        self.select_path(pt);
+                    }
                 }
+                (L::X, Main::Key(vk::X)) => self.begin_simplify(m),
+                _ => {}
             }
             return;
         }
@@ -1390,7 +1754,7 @@ impl Editor {
             }
             L::D => self.begin_rect(m, false, true),
             L::S => self.begin_rect(m, true, true),
-            L::X => self.begin_delete(m, false),
+            L::X => self.begin_delete(m, DelMode::Points),
             L::K1 => self.begin_popup(m, BarKind::Curvature, false),
             L::K2 => self.begin_popup(m, BarKind::Thickness, false),
             L::K3 => self.open_color_panel(),
@@ -1399,7 +1763,8 @@ impl Editor {
             L::C => {
                 self.batch = Some(self.sz(self.cfg.batch_radius));
                 self.hint = None;
-                self.toast("Batch: A select · Q deselect · X delete points · S delete segments · wheel size · C leave", 2500);
+                self.hover_pt = None;
+                self.toast("Batch: A select · Q deselect · X delete points · Alt dissolve · S delete segments · wheel size · C or Esc leave", 2800);
             }
             L::F => self.close_or_join(),
             L::N => self.open_rename(false),
@@ -1431,7 +1796,7 @@ impl Editor {
             return;
         }
         if self.inside_selected(p).is_some() {
-            self.begin_move(m, p);
+            self.begin_move(m, p, None);
             return;
         }
         match self.hit(p, true) {
@@ -1441,7 +1806,9 @@ impl Editor {
         }
     }
 
-    fn begin_move(&mut self, m: Main, start: V) {
+    /// Drags the selected points; `from_pt`: the drag began on this point, and
+    /// the pointer stays on its centre.
+    fn begin_move(&mut self, m: Main, start: V, from_pt: Option<Id>) {
         self.begin_edit();
         let pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let objs: Vec<Id> = {
@@ -1452,7 +1819,28 @@ impl Editor {
             o
         };
         self.set_dynamic(objs);
-        self.gesture = Gesture::Move { main: m, start, pts, t0: self.now, path: vec![[start.x, start.y, 0.0]] };
+        self.gesture = Gesture::Move { main: m, start, pts, t0: self.now, path: vec![[start.x, start.y, 0.0]], from_pt, whole: None };
+    }
+
+    /// Space held and the pointer moved: the object whose curve (or lone
+    /// point) is nearest where Space went down moves whole, whatever is selected.
+    fn begin_object_drag(&mut self, at: V) {
+        self.prepare();
+        let mut best: Option<(f64, Id)> = None;
+        for o in self.doc.objects.iter().rev() {
+            let d = match self.geo.get(&o.id) {
+                Some(g) if o.points.len() >= 2 => geom::nearest_on(&g.samples, at, o.is_closed_shape()).0,
+                _ => o.points.iter().map(|p| p.p().dist(at)).fold(f64::MAX, f64::min),
+            };
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, o.id));
+            }
+        }
+        let Some((_, id)) = best else { return };
+        self.begin_edit();
+        let pts: Vec<(Id, V)> = self.doc.get(id).map(|o| o.points.iter().map(|p| (p.id, p.p())).collect()).unwrap_or_default();
+        self.set_dynamic(vec![id]);
+        self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id) };
     }
 
     fn begin_extend(&mut self, m: Main, obj: Id, at_start: bool, anchor: V) {
@@ -1461,7 +1849,17 @@ impl Editor {
         let thick = if at_start { o.points[0].thickness } else { o.points[o.points.len() - 1].thickness };
         let np = self.new_point(self.cursor, thick, 0.0);
         let id = np.id;
+        let bend = self.cfg.extend_curvature;
+        let now = self.now;
         if let Some(o) = self.doc.get_mut(obj) {
+            // The end extended from becomes a middle point: a little rounded, not a sharp corner.
+            if o.points.len() >= 2 {
+                let src = if at_start { &mut o.points[0] } else { o.points.last_mut().unwrap() };
+                if src.curvature == 0.0 {
+                    src.curvature = bend;
+                    src.modified = now;
+                }
+            }
             if at_start { o.points.insert(0, np) } else { o.points.push(np) }
         }
         self.touched(obj);
@@ -1517,12 +1915,12 @@ impl Editor {
         self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None };
     }
 
-    fn begin_delete(&mut self, m: Main, segments: bool) {
+    fn begin_delete(&mut self, m: Main, mode: DelMode) {
         self.begin_edit();
         let p = self.cursor;
         let mut pts = HashSet::new();
         let mut edges = HashSet::new();
-        if segments {
+        if mode == DelMode::Segments {
             if let Hit::Curve { obj, edge, .. } = self.nearest_curve(p) {
                 edges.insert((obj, edge));
             }
@@ -1535,8 +1933,74 @@ impl Editor {
                 _ => pts.extend(self.sel.iter().copied()),
             }
         }
-        self.gesture = Gesture::Delete { main: m, segments, pts, edges, last: p };
+        self.gesture = Gesture::Delete { main: m, mode, pts, edges, last: p };
         self.apply_delete();
+    }
+
+    /// Shift+X: the active object's least useful point goes now, and again
+    /// every half second while X is held.
+    fn begin_simplify(&mut self, m: Main) {
+        let Some(obj) = self.active.and_then(|a| self.owner(a)) else {
+            self.toast("No active point: Shift+X simplifies the active point's object", 1500);
+            return;
+        };
+        self.begin_edit();
+        self.set_dynamic(vec![obj]);
+        self.gesture = Gesture::Simplify { main: m, obj, next: self.now, count: 0 };
+        self.simplify_step();
+    }
+
+    fn simplify_step(&mut self) {
+        let Gesture::Simplify { main, obj, count, .. } = self.gesture.clone() else { return };
+        let next = self.now + self.cfg.repeat_ms;
+        let Some(o) = self.doc.get(obj).cloned() else { return };
+        match model::least_useful(&o, self.now) {
+            Some((i, out)) => {
+                let gone = o.points[i].id;
+                if let Some(k) = self.doc.index(obj) {
+                    self.doc.objects[k] = out;
+                }
+                self.deselect(gone);
+                self.touched(obj);
+                self.gesture = Gesture::Simplify { main, obj, next, count: count + 1 };
+                self.toast(format!("Dissolved {} point{} of {}", count + 1, if count == 0 { "" } else { "s" }, o.name), 900);
+            }
+            None => {
+                self.gesture = Gesture::Simplify { main, obj, next: i64::MAX, count };
+                self.toast(format!("{} has no point left to dissolve", o.name), 1200);
+            }
+        }
+    }
+
+    /// Tab+MButton: every point of the objects with a selected point.
+    fn select_whole_objects(&mut self) {
+        for id in self.selected_objects() {
+            let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|p| p.id).collect()).unwrap_or_default();
+            for p in pts {
+                self.select_add(p, false);
+            }
+        }
+    }
+
+    /// Space+N: the names of the objects with a selected point shown above
+    /// them (in the drawing), or hidden again.
+    fn toggle_names(&mut self) {
+        let objs = self.selected_objects();
+        if objs.is_empty() {
+            self.toast("Select points first: Space+N shows their objects' names", 1500);
+            return;
+        }
+        let show = objs.iter().any(|id| self.doc.get(*id).is_some_and(|o| !o.show_name));
+        self.edit(|e| {
+            let now = e.now;
+            for id in &objs {
+                if let Some(o) = e.doc.get_mut(*id) {
+                    o.show_name = show;
+                    o.modified = now;
+                }
+            }
+            Some(("names".into(), format!("{} the name{} of {}", if show { "showed" } else { "hid" }, if objs.len() == 1 { "" } else { "s" }, e.names(&objs))))
+        });
     }
 
     /// The curve nearest the pointer within the curve zone (Space+X).
@@ -1589,9 +2053,9 @@ impl Editor {
                 self.dirty = true;
                 return;
             }
-            Gesture::Delete { segments, last, .. } => {
-                let (segments, last) = (*segments, *last);
-                let found = if segments { self.edges_along(last, p) } else { self.points_along(last, p) };
+            Gesture::Delete { mode, last, .. } => {
+                let (mode, last) = (*mode, *last);
+                let found = if mode == DelMode::Segments { self.edges_along(last, p) } else { self.points_along(last, p) };
                 let mut grew = false;
                 if let Gesture::Delete { pts, edges, last, .. } = &mut self.gesture {
                     match found {
@@ -1615,12 +2079,17 @@ impl Editor {
                 return;
             }
             Gesture::Popup { bar, .. } => {
+                // The pointer's own height may pass the bar's ends while values are left to move;
+                // the pointer shown stays on the bar (`sync_relative`).
                 bar.x = p.x;
-                bar.f = (1.0 - (p.y - bar.top) / bar.h).clamp(0.0, 1.0);
+                bar.f = (1.0 - (p.y - bar.top) / bar.h).clamp(bar.lo, bar.hi);
+                let y = bar.top + (1.0 - bar.f) * bar.h;
+                self.cursor = v(p.x, y);
                 self.apply_bar();
                 self.dirty = true;
                 return;
             }
+            Gesture::Simplify { .. } => return,
             Gesture::Batch { act, .. } => {
                 let act = *act;
                 self.batch_apply(act);
@@ -1635,9 +2104,9 @@ impl Editor {
             _ => {}
         }
         match self.gesture.clone() {
-            Gesture::Press { main, start, .. } => {
+            Gesture::Press { main, start, pt, .. } => {
                 if p.dist(start) > drag {
-                    self.begin_move(main, start);
+                    self.begin_move(main, start, Some(pt));
                     self.gesture_move(p);
                 }
             }
@@ -1799,9 +2268,12 @@ impl Editor {
                     self.base_changed();
                 }
             }
-            Gesture::Move { pts, path, .. } => {
+            Gesture::Move { pts, path, whole, .. } => {
                 let objs = self.dynamic.clone();
-                let note = format!("moved {} point{} of {}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs));
+                let note = match whole {
+                    Some(id) => format!("moved {} (Space)", self.names(&[id])),
+                    None => format!("moved {} point{} of {}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs)),
+                };
                 self.commit("moved", note, path);
             }
             Gesture::Extend { obj, new_pt, .. } => {
@@ -1854,7 +2326,7 @@ impl Editor {
                 if len < self.sz(3.0) {
                     self.snap = None;
                 } else {
-                    let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, self.sz(self.cfg.free_thickness));
+                    let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, self.sz(self.cfg.free_thickness), self.sz(self.cfg.free_smoothing));
                     if let Some(f) = pts.first_mut() {
                         f.thick = self.sz(self.cfg.free_end_thickness);
                     }
@@ -1877,14 +2349,23 @@ impl Editor {
                     self.commit("drew", note, path);
                 }
             }
-            Gesture::Delete { segments, pts, edges, .. } => {
-                let n = if segments { edges.len() } else { pts.len() };
-                let note = if segments { format!("deleted {n} segment{}", if n == 1 { "" } else { "s" }) } else { format!("deleted {n} point{}", if n == 1 { "" } else { "s" }) };
-                self.commit(if segments { "deleted-segments" } else { "deleted-points" }, note, Vec::new());
+            Gesture::Delete { mode, pts, edges, .. } => {
+                let n = if mode == DelMode::Segments { edges.len() } else { pts.len() };
+                let s = if n == 1 { "" } else { "s" };
+                let (action, note) = match mode {
+                    DelMode::Points => ("deleted-points", format!("deleted {n} point{s}")),
+                    DelMode::Segments => ("deleted-segments", format!("deleted {n} segment{s}")),
+                    DelMode::Dissolve => ("dissolved", format!("dissolved {n} point{s}")),
+                };
+                self.commit(action, note, Vec::new());
+                self.fix_selection();
+            }
+            Gesture::Simplify { obj, count, .. } => {
+                let note = format!("dissolved the {} least useful point{} of {}", count, if count == 1 { "" } else { "s" }, self.names(&[obj]));
+                self.commit("simplified", note, Vec::new());
                 self.fix_selection();
             }
             Gesture::Popup { bar, .. } => {
-                self.effects.push(Effect::Clip(None));
                 let (action, what) = match bar.kind {
                     BarKind::Curvature => ("curvature", "set the curvature of"),
                     BarKind::Thickness => ("thickness", "set the thickness of"),
@@ -1897,13 +2378,18 @@ impl Editor {
             }
             Gesture::Batch { act, pts, edges, .. } => match act {
                 BatchAct::DeletePoints => {
-                    let note = format!("deleted {} points (batch)", pts.len());
+                    let note = format!("deleted {} point{} (batch)", pts.len(), if pts.len() == 1 { "" } else { "s" });
                     self.commit("deleted-points", note, Vec::new());
                     self.fix_selection();
                 }
                 BatchAct::DeleteSegments => {
-                    let note = format!("deleted {} segments (batch)", edges.len());
+                    let note = format!("deleted {} segment{} (batch)", edges.len(), if edges.len() == 1 { "" } else { "s" });
                     self.commit("deleted-segments", note, Vec::new());
+                    self.fix_selection();
+                }
+                BatchAct::Dissolve => {
+                    let note = format!("dissolved {} point{} (batch)", pts.len(), if pts.len() == 1 { "" } else { "s" });
+                    self.commit("dissolved", note, Vec::new());
                     self.fix_selection();
                 }
                 _ => {
@@ -1963,12 +2449,14 @@ impl Editor {
 
     /// The doc as the snapshot minus what the gesture deletes.
     fn apply_delete(&mut self) {
-        let (segments, pts, edges, keep_mid) = match &self.gesture {
-            Gesture::Delete { segments, pts, edges, .. } => (*segments, pts.clone(), edges.clone(), false),
-            Gesture::Batch { act: BatchAct::DeletePoints, pts, .. } => (false, pts.clone(), HashSet::new(), false),
-            Gesture::Batch { act: BatchAct::DeleteSegments, edges, .. } => (true, HashSet::new(), edges.clone(), true),
+        let (mode, pts, edges, keep_mid) = match &self.gesture {
+            Gesture::Delete { mode, pts, edges, .. } => (*mode, pts.clone(), edges.clone(), false),
+            Gesture::Batch { act: BatchAct::DeletePoints, pts, .. } => (DelMode::Points, pts.clone(), HashSet::new(), false),
+            Gesture::Batch { act: BatchAct::Dissolve, pts, .. } => (DelMode::Dissolve, pts.clone(), HashSet::new(), false),
+            Gesture::Batch { act: BatchAct::DeleteSegments, edges, .. } => (DelMode::Segments, HashSet::new(), edges.clone(), true),
             _ => return,
         };
+        let segments = mode == DelMode::Segments;
         if pts.is_empty() && edges.is_empty() {
             return;
         }
@@ -1984,6 +2472,13 @@ impl Editor {
                 continue;
             }
             dynamic.push(o.id);
+            if mode == DelMode::Dissolve {
+                // The other points stay joined; the curve keeps its shape as well as it can.
+                if let Some(d) = model::dissolve(o, &del_p, true, now) {
+                    out.push(d);
+                }
+                continue;
+            }
             let open = !o.is_closed_shape();
             let n = o.points.len();
             let keep = |i: usize| -> bool {
@@ -2053,7 +2548,7 @@ impl Editor {
                     }
                 }
             }
-            BatchAct::DeletePoints => {
+            BatchAct::DeletePoints | BatchAct::Dissolve => {
                 let snap = self.snap.clone().unwrap_or_default();
                 let under: Vec<Id> = snap.iter().flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
                 let mut grew = false;
@@ -2149,19 +2644,23 @@ impl Editor {
         if top + h > sb {
             top = (sb - h).max(st);
         }
+        // Too close to the screen's edge: the pointer moves just far enough (`sync_relative` puts it there).
         let y = top + (1.0 - f0) * h;
-        if (y - c.y).abs() > 0.5 {
-            // Too close to the screen's edge: the pointer moves just far enough.
-            self.effects.push(Effect::Warp(c.x.round() as i32, y.round() as i32));
-            self.cursor = v(c.x, y);
-        }
-        self.effects.push(Effect::Clip(Some([self.desktop[0] as i32, top.round() as i32, self.desktop[2] as i32, (top + h).round() as i32 + 1])));
+        self.cursor = v(c.x, y);
+        // With several values, the pointer may go on until the last of them reaches the bar's end.
+        let (lo, hi) = if various {
+            let norms: Vec<f64> = pts.iter().map(|p| self.bar_norm(kind, p.2)).collect();
+            let (min, max) = norms.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+            (f0 - max, f0 + 1.0 - min)
+        } else {
+            (0.0, 1.0)
+        };
         let objs = {
             let mut seen = HashSet::new();
             pts.iter().filter_map(|p| self.owner(p.0)).filter(|o| seen.insert(*o)).collect::<Vec<_>>()
         };
         self.set_dynamic(objs);
-        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, pts, pivot, various } };
+        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, lo, hi, pts, pivot, various } };
         self.dirty = true;
     }
 
@@ -2177,7 +2676,7 @@ impl Editor {
             match bar.kind {
                 BarKind::Curvature => pt.curvature = (v0 + df).clamp(0.0, 1.0),
                 BarKind::Thickness => {
-                    pt.thickness = if bar.various { (v0 + df * span).clamp(tmin, tmax) } else { tmin + bar.f * (tmax - tmin) };
+                    pt.thickness = if bar.various { (v0 + df * span).clamp(tmin, tmax) } else { tmin + bar.f.clamp(0.0, 1.0) * (tmax - tmin) };
                 }
                 BarKind::Rotate => {
                     let a = -(bar.f - 0.5) * std::f64::consts::TAU;
@@ -2357,6 +2856,17 @@ impl Editor {
         if selected.is_empty() {
             return;
         }
+        let ops_before = self.history.ops.len();
+        self.layer_move(up, &selected);
+        if self.history.ops.len() == ops_before {
+            // Nothing moved: say where they are anyway.
+            let n = self.doc.objects.len();
+            let at: Vec<String> = self.doc.objects.iter().enumerate().filter(|(_, o)| selected.contains(&o.id)).map(|(i, o)| format!("{} layer {}", o.name, i + 1)).collect();
+            self.toast(format!("{} of {n} (already at the {})", at.join(", "), if up { "top" } else { "bottom" }), 1500);
+        }
+    }
+
+    fn layer_move(&mut self, up: bool, selected: &HashSet<Id>) {
         self.edit(|e| {
             let n = e.doc.objects.len();
             if up {
@@ -2372,8 +2882,15 @@ impl Editor {
                     }
                 }
             }
-            let ids: Vec<Id> = selected.iter().copied().collect();
-            Some(("layer".into(), format!("moved {} {} in the layer stack", e.names(&ids), if up { "up" } else { "down" })))
+            // Where they are now: layer 1 is the bottom one.
+            let mut at: Vec<(usize, Id)> = e.doc.objects.iter().enumerate().filter(|(_, o)| selected.contains(&o.id)).map(|(i, o)| (i + 1, o.id)).collect();
+            at.sort();
+            let ids: Vec<Id> = at.iter().map(|(_, id)| *id).collect();
+            let layers: Vec<String> = at.iter().map(|(i, _)| i.to_string()).collect();
+            Some((
+                "layer".into(),
+                format!("moved {} {} in the layer stack: layer{} {} of {}", e.names(&ids), if up { "up" } else { "down" }, if layers.len() == 1 { "" } else { "s" }, layers.join(", "), n),
+            ))
         });
     }
 

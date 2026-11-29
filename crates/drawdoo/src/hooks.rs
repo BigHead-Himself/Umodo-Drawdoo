@@ -12,7 +12,12 @@
 //!   after Drawdoo went inactive;
 //! - keys and clicks sent by other programs pass (AutoHotkey's Send), except
 //!   the tests' own, marked ones.
-//! Pointer moves always pass (the pointer must move); they are handed over too.
+//! Pointer moves pass (the pointer must move); they are handed over too. While
+//! a gesture steers the pointer itself (`set_relative`: a popup bar, dragging a
+//! point) they are swallowed instead and handed over as distances: in the
+//! hook, the cursor is still where it was before the move, and the move's
+//! point is not yet confined to the screen, so `pt - GetCursorPos()` is how far
+//! the mouse moved (pointer speed included; tested in drawdoo-feasibility).
 //!
 //! The main thread proves it is alive (`alive`); if it stops for 3 seconds the
 //! hooks let everything through, so a stuck Drawdoo can never trap the
@@ -37,6 +42,8 @@ pub enum Raw {
     Key { vk: u16, down: bool },
     Button { b: Btn, down: bool, x: i32, y: i32 },
     Move { x: i32, y: i32 },
+    /// How far the pointer would have moved (its moves are swallowed: `set_relative`).
+    Delta { dx: i32, dy: i32 },
     Wheel { notches: f64 },
     /// The main thread stopped answering and the hooks let go.
     FailSafe,
@@ -48,6 +55,7 @@ const CMD_UNHOOK: u32 = W::WM_APP + 42;
 const CMD_QUIT: u32 = W::WM_APP + 43;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static RELATIVE: AtomicBool = AtomicBool::new(false);
 static TEST_ONLY: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -105,6 +113,11 @@ pub fn is_active() -> bool {
     ACTIVE.load(SeqCst)
 }
 
+/// While on (and active), pointer moves are swallowed and handed over as distances.
+pub fn set_relative(on: bool) {
+    RELATIVE.store(on, SeqCst);
+}
+
 /// Sets the hooks again, so they come before hooks set since (AutoHotkey reloaded).
 pub fn rehook() {
     if ACTIVE.load(SeqCst) {
@@ -116,6 +129,7 @@ pub fn rehook() {
 /// Lets everything through at once (a panic, the end).
 pub fn release_all() {
     ACTIVE.store(false, SeqCst);
+    RELATIVE.store(false, SeqCst);
 }
 
 fn hooked() -> bool {
@@ -238,7 +252,21 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LP
         let msg = wparam as u32;
         if msg == W::WM_MOUSEMOVE {
             if ACTIVE.load(SeqCst) {
-                push(Raw::Move { x, y });
+                if RELATIVE.load(SeqCst) && counts {
+                    if stale() {
+                        // Never leave the mouse frozen: the main thread stopped answering.
+                        RELATIVE.store(false, SeqCst);
+                        ACTIVE.store(false, SeqCst);
+                        push(Raw::FailSafe);
+                    } else {
+                        let mut c = F::POINT { x: 0, y: 0 };
+                        unsafe { W::GetCursorPos(&mut c) };
+                        push(Raw::Delta { dx: x - c.x, dy: y - c.y });
+                        return 1;
+                    }
+                } else {
+                    push(Raw::Move { x, y });
+                }
             }
         } else if counts {
             let xb = ((m.mouseData >> 16) & 0xFFFF) as u16;

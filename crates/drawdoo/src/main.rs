@@ -8,13 +8,15 @@
 //! 0 hello (AutoHotkey started or reloaded: the hooks are set again),
 //! 1 CapsLock & d: on / off, 2 CapsLock & f down: hide / show (while active:
 //! hidden while held), 3 CapsLock & f up, 4 CapsLock & g: on with a new file,
-//! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value).
+//! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value),
+//! 11 CapsLock alone while on: the cheat sheet on / off.
 //!
 //! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
 //! [--replay SCRIPT --shots DIR]`.
 
 #![windows_subsystem = "windows"]
 
+mod cursor;
 mod hooks;
 mod layers;
 mod render;
@@ -50,6 +52,13 @@ thread_local! {
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Logs only when DRAWDOO_DEBUG is set.
+fn debug(what: &str) {
+    if std::env::var_os("DRAWDOO_DEBUG").is_some() {
+        log(what);
+    }
+}
+
 fn log(what: &str) {
     if let Some(p) = LOG_PATH.get() {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
@@ -64,14 +73,19 @@ struct Settings {
     /// Where the drawdoos are kept.
     dir: String,
     select_radius: f64,
+    select_radius_end: f64,
     extend_zone: f64,
     curve_zone: f64,
+    show_zone: f64,
     thickness: f64,
     arrow_thickness: f64,
     rect_curvature: f64,
     handle_step: f64,
+    extend_curvature: f64,
     bar_height: f64,
     batch_radius: f64,
+    fit_tolerance: f64,
+    free_smoothing: f64,
     /// Seconds between setting the hooks again while active.
     rehook_seconds: f64,
     /// Look up what shapes point at (window, UI element).
@@ -89,14 +103,19 @@ impl Default for Settings {
         Settings {
             dir,
             select_radius: c.select_radius,
+            select_radius_end: c.select_radius_end,
             extend_zone: c.extend_zone,
             curve_zone: c.curve_zone,
+            show_zone: c.show_zone,
             thickness: c.thickness,
             arrow_thickness: c.arrow_thickness,
             rect_curvature: c.rect_curvature,
             handle_step: c.handle_step,
+            extend_curvature: c.extend_curvature,
             bar_height: c.bar_height,
             batch_radius: c.batch_radius,
+            fit_tolerance: c.fit_tolerance,
+            free_smoothing: c.free_smoothing,
             rehook_seconds: 5.0,
             targets: true,
         }
@@ -106,14 +125,19 @@ impl Default for Settings {
 const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes in full-HD pixels, times the screen's scale).
 # dir: where the drawdoos are kept (drawdoo-#####.json + .ops.jsonl, events.jsonl)
 # select_radius: 16      # a point's selection zone (smaller between close points)
-# extend_zone: 70        # an extremity's insert zone
+# select_radius_end: 18  # an open object's end's selection zone
+# extend_zone: 32        # an end's insert zone (beyond its selection zone)
 # curve_zone: 28         # a curve's insert zone
+# show_zone: 70          # unselected points show within this distance of the pointer
 # thickness: 2           # new lines and shapes
 # arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %)
 # rect_curvature: 0.15   # D's corners
 # handle_step: 0.04      # the wheel's handle, per notch, of the segment's length
+# extend_curvature: 0.3  # an end a line is extended from (it becomes a middle point)
 # bar_height: 300        # the popup bar
 # batch_radius: 40       # C's circle
+# fit_tolerance: 2       # free-hand lines: how far the fitted curve may stray from the stroke
+# free_smoothing: 4      # free-hand lines: the hand's wobble smoothed over this many pixels
 # rehook_seconds: 5      # the hooks set again while active (AutoHotkey reloads)
 # targets: true          # look up what shapes point at (window, UI element)
 ";
@@ -122,14 +146,19 @@ impl Settings {
     fn editor(&self) -> ed::Config {
         ed::Config {
             select_radius: self.select_radius,
+            select_radius_end: self.select_radius_end,
             extend_zone: self.extend_zone,
             curve_zone: self.curve_zone,
+            show_zone: self.show_zone,
             thickness: self.thickness,
             arrow_thickness: self.arrow_thickness,
             rect_curvature: self.rect_curvature,
             handle_step: self.handle_step,
+            extend_curvature: self.extend_curvature,
             bar_height: self.bar_height,
             batch_radius: self.batch_radius,
+            fit_tolerance: self.fit_tolerance,
+            free_smoothing: self.free_smoothing,
             ..ed::Config::default()
         }
     }
@@ -283,6 +312,15 @@ struct App {
     veil_back_at: Option<Instant>,
     replay: bool,
     last_render: Instant,
+    cursors: cursor::Cursors,
+    /// The pointer's moves are swallowed and come as distances (a popup bar, dragging a point).
+    relative: bool,
+    /// Where the pointer was last put while relative: a move let through just before the
+    /// hooks began swallowing can land after the warp, so the pointer is put back there.
+    last_warp: Option<(i32, i32)>,
+    /// The selection last written to events.jsonl, and when to look again.
+    sel_logged: Value,
+    sel_check_at: Instant,
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -350,6 +388,11 @@ impl App {
             veil_back_at: None,
             replay: a.replay.is_some(),
             last_render: Instant::now(),
+            cursors: cursor::Cursors::new(),
+            relative: false,
+            last_warp: None,
+            sel_logged: Value::Null,
+            sel_check_at: Instant::now(),
         })
     }
 
@@ -360,6 +403,17 @@ impl App {
 
     fn event(&self, ev: &str, extra: Value) {
         self.store.event(sys::now_ms(), ev, &self.editor.doc, extra);
+    }
+
+    /// Which object has the active point (and what is selected), written to
+    /// events.jsonl whenever it changes: Mindoo matches "this shape", said
+    /// while recording, to it (the points are not in the screen recording).
+    fn log_selection(&mut self) {
+        let sel = self.editor.selection_summary();
+        if sel != self.sel_logged {
+            self.event("selection", sel.clone());
+            self.sel_logged = sel;
+        }
     }
 
     /// The state for AutoHotkey (0x8542), Mindoo's capture (state.json) and command 10.
@@ -448,6 +502,8 @@ impl App {
         }
         self.next_rehook = Instant::now() + Duration::from_secs_f64(self.settings.rehook_seconds.max(1.0));
         self.event("activated", json!({"foreground": {"title": fi.title, "exe": fi.exe}}));
+        self.sel_logged = Value::Null;
+        self.log_selection();
         self.publish();
         self.force_render();
         log(&format!("activated ({})", self.file_label()));
@@ -463,6 +519,11 @@ impl App {
         self.editor.cancel_all();
         self.editor.effects.clear();
         sys::clip_cursor(None);
+        hooks::set_relative(false);
+        self.relative = false;
+        self.last_warp = None;
+        self.cursors.reset();
+        self.log_selection();
         self.active = false;
         self.peek = false;
         hooks::set_active(false);
@@ -620,6 +681,12 @@ impl App {
                 self.flush();
                 unsafe { W::PostQuitMessage(0) };
             }
+            11 => {
+                if self.active {
+                    self.editor.toggle_cheat();
+                    self.editor.dirty = true;
+                }
+            }
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -656,13 +723,23 @@ impl App {
                 }
             }
             Raw::Button { b, down, x, y } => {
-                self.update_screen_at(x, y);
-                self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+                if !self.relative {
+                    // While the pointer is steered the editor knows where it is.
+                    self.update_screen_at(x, y);
+                    self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+                }
                 self.editor.input(Input::Button { b, down });
             }
             Raw::Move { x, y } => {
+                if self.relative {
+                    debug(&format!("move {x} {y} while relative"));
+                }
                 self.update_screen_at(x, y);
                 self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+            }
+            Raw::Delta { dx, dy } => {
+                debug(&format!("delta {dx} {dy}"));
+                self.editor.input(Input::Delta { dx: dx as f64, dy: dy as f64 })
             }
             Raw::Wheel { notches } => self.editor.input(Input::Wheel { notches }),
         }
@@ -672,12 +749,19 @@ impl App {
         let effects = std::mem::take(&mut self.editor.effects);
         for e in effects {
             match e {
-                Effect::Clip(r) => {
+                Effect::Relative(on) => {
+                    debug(&format!("relative {on}"));
+                    self.relative = on;
+                    self.last_warp = None;
                     if !self.replay {
-                        sys::clip_cursor(r)
+                        hooks::set_relative(on && self.active);
                     }
                 }
                 Effect::Warp(x, y) => {
+                    debug(&format!("warp {x} {y} (cursor {:?})", sys::cursor()));
+                    if self.relative {
+                        self.last_warp = Some((x, y));
+                    }
                     if !self.replay {
                         sys::set_cursor(x, y)
                     }
@@ -743,6 +827,24 @@ impl App {
     /// Timers: saving, the toast's end, setting the hooks again.
     fn tick(&mut self) {
         let now = Instant::now();
+        if self.relative && !self.replay {
+            if let Some(w) = self.last_warp {
+                let c = sys::cursor();
+                if c != w {
+                    debug(&format!("pointer at {c:?}, put back at {w:?}"));
+                    sys::set_cursor(w.0, w.1);
+                }
+            }
+        }
+        if self.editor.next_tick().is_some_and(|t| t <= sys::now_ms()) {
+            self.editor.now = sys::now_ms();
+            self.editor.tick();
+            self.effects();
+        }
+        if self.active && now >= self.sel_check_at {
+            self.sel_check_at = now + Duration::from_millis(150);
+            self.log_selection();
+        }
         if self.save_due.is_some_and(|t| t <= now) {
             self.flush();
             self.publish();
@@ -776,6 +878,16 @@ impl App {
         for t in &self.rehook_at {
             next = next.min(*t);
         }
+        if let Some(t) = self.editor.next_tick() {
+            let ms = (t - sys::now_ms()).clamp(0, 250) as u64;
+            next = next.min(now + Duration::from_millis(ms));
+        }
+        if self.active {
+            next = next.min(self.sel_check_at.max(now));
+        }
+        if self.relative {
+            next = next.min(now + Duration::from_millis(15));
+        }
         next.saturating_duration_since(now).as_millis().clamp(1, 250) as u32
     }
 
@@ -786,6 +898,20 @@ impl App {
         self.editor.dirty = false;
         self.last_render = Instant::now();
         self.editor.prepare();
+        let cheat = if self.editor.cheat && self.active {
+            let l = render::cheat_layout(ed::CHEAT_SHEET, self.editor.screen, self.editor.cheat_right, self.editor.scale);
+            self.editor.cheat_rect = Some(l.rect);
+            self.editor.cheat_max_scroll = l.max_scroll;
+            self.editor.cheat_scroll = self.editor.cheat_scroll.min(l.max_scroll);
+            Some(l)
+        } else {
+            self.editor.cheat_rect = None;
+            None
+        };
+        if self.active && !self.replay {
+            let shape = self.editor.cursor_shape();
+            self.cursors.show(shape, self.editor.scale);
+        }
         let e = &self.editor;
         let s = e.scale;
         let (lx, ly) = (self.draw.x as f32, self.draw.y as f32);
@@ -810,6 +936,9 @@ impl App {
                 for id in &dynamic {
                     if let Some(g) = e.geo(*id) {
                         dyn_rect = rect_union(dyn_rect, [g.bbox[0] - 3.0 * s, g.bbox[1] - 3.0 * s, g.bbox[2] + 3.0 * s, g.bbox[3] + 3.0 * s]);
+                        if let Some(r) = e.doc.get(*id).and_then(|o| render::name_rect(o, g, s)) {
+                            dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
+                        }
                     }
                 }
                 if let Some((raw, w)) = e.preview() {
@@ -836,6 +965,14 @@ impl App {
                             renderer.object(c, o, g, e.rev(o.id), s);
                         }
                     }
+                    // Names shown (Space+N) sit over every stroke.
+                    for o in &e.doc.objects {
+                        if o.show_name && !dynamic.contains(&o.id) {
+                            if let Some(g) = e.geo(o.id) {
+                                render::name_label(c, o, g, s);
+                            }
+                        }
+                    }
                     c.restore();
                 }
             };
@@ -860,6 +997,11 @@ impl App {
                             cache2.object(c, o, g, e.rev(o.id), s);
                         }
                     }
+                    for o in &objs {
+                        if let Some(g) = e.geo(o.id) {
+                            render::name_label(c, o, g, s);
+                        }
+                    }
                     if let Some((raw, w)) = preview {
                         render::Renderer::default().preview(c, raw, w, s);
                     }
@@ -880,8 +1022,16 @@ impl App {
         for id in &dynamic {
             if let Some(o) = e.doc.get(*id) {
                 let b = o.point_bounds();
-                dyn_rect = rect_union(dyn_rect, [b[0] - 10.0 * s, b[1] - 10.0 * s, b[2] + 10.0 * s, b[3] + 10.0 * s]);
+                dyn_rect = rect_union(dyn_rect, [b[0] - 12.0 * s, b[1] - 12.0 * s, b[2] + 12.0 * s, b[3] + 12.0 * s]);
             }
+        }
+        // Unselected points show near the pointer only (not over a menu or in batch mode).
+        let near: Vec<(u64, drawdoo_core::geom::V, f64)> =
+            if e.batch.is_none() { e.near_points().into_iter().filter(|(id, _, _)| e.doc.locate(*id).is_some_and(|(oi, _)| !dynamic.contains(&e.doc.objects[oi].id))).collect() } else { Vec::new() };
+        {
+            let r = e.cfg.show_zone * s + 10.0 * s;
+            let c = e.cursor;
+            dyn_rect = rect_union(dyn_rect, [c.x - r, c.y - r, c.x + r, c.y + r]);
         }
         if let Some(h) = e.hint {
             let p = match h {
@@ -910,13 +1060,18 @@ impl App {
         if let Some(t) = &toast {
             dyn_rect = rect_union(dyn_rect, render::toast_rect(t, e.screen, s));
         }
+        let cheat = cheat.as_ref();
+        let cheat_scroll = e.cheat_scroll;
         let draw_base = |c: &Canvas| {
             c.save();
             c.translate((-lx, -ly));
             for o in &e.doc.objects {
                 if !dynamic.contains(&o.id) {
-                    render::marks(c, o, e, s);
+                    render::marks(c, o, e, false, s);
                 }
+            }
+            if let Some(l) = cheat {
+                render::cheat_sheet(c, l, cheat_scroll, s);
             }
             c.restore();
         };
@@ -924,9 +1079,10 @@ impl App {
         let draw_dyn = |c: &Canvas| {
             c.save();
             c.translate((-lx, -ly));
+            render::near_marks(c, &near, e, s);
             for id in &dynamic {
                 if let Some(o) = e.doc.get(*id) {
-                    render::marks(c, o, e, s);
+                    render::marks(c, o, e, true, s);
                 }
             }
             if let Some(h) = e.hint {
@@ -1134,6 +1290,41 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
                 feed(app, Input::Key { vk: k, down: false });
             }
             "wheel" => feed(app, Input::Wheel { notches: num(1) }),
+            // How far the pointer moved while its moves are swallowed (a popup bar, a point dragged).
+            "delta" => feed(app, Input::Delta { dx: num(1), dy: num(2) }),
+            // CapsLock alone (AutoHotkey's command 11): the cheat sheet.
+            "cheat" => app.command(11, 0),
+            "cursorshot" => {
+                // The four-triangle pointer, 4 times as large, over a light and a dark band.
+                if let Some(dir) = shots {
+                    let sc = num(2).max(1.0);
+                    let (n, px) = cursor::point_pixels(sc);
+                    let info = skia_safe::ImageInfo::new_n32_premul((n, n), None);
+                    if let (Some(img), Some(mut surf)) = (skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&px), (n * 4) as usize), skia_safe::surfaces::raster_n32_premul((n * 8, n * 4))) {
+                        let c = surf.canvas();
+                        let mut p = skia_safe::Paint::default();
+                        p.set_color(skia_safe::Color::from_rgb(0xee, 0xee, 0xee));
+                        c.draw_rect(skia_safe::Rect::from_xywh(0.0, 0.0, (n * 4) as f32, (n * 4) as f32), &p);
+                        p.set_color(skia_safe::Color::from_rgb(0x2a, 0x2a, 0x2a));
+                        c.draw_rect(skia_safe::Rect::from_xywh((n * 4) as f32, 0.0, (n * 4) as f32, (n * 4) as f32), &p);
+                        for k in 0..2 {
+                            c.save();
+                            c.translate(((k * n * 4) as f32, 0.0));
+                            c.scale((4.0, 4.0));
+                            // A selected point (16 px) under it, as it would be.
+                            let mut dotp = skia_safe::Paint::new(skia_safe::Color4f::new(0.85, 0.85, 0.85, 0.8), None);
+                            dotp.set_anti_alias(true);
+                            c.draw_circle((n as f32 / 2.0, n as f32 / 2.0), 8.0 * sc as f32, &dotp);
+                            c.draw_image(&img, (0, 0), None);
+                            c.restore();
+                        }
+                        let _ = std::fs::create_dir_all(dir);
+                        if let Some(data) = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None) {
+                            let _ = std::fs::write(dir.join(format!("{}.png", w.get(1).unwrap_or(&"cursor"))), data.as_bytes());
+                        }
+                    }
+                }
+            }
             "type" => {
                 for c in line.splitn(2, ' ').nth(1).unwrap_or("").chars() {
                     feed(app, Input::Char(c));

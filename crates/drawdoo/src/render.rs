@@ -188,16 +188,17 @@ impl Renderer {
     }
 }
 
-/// One point mark: 6 px subtle grey (unselected), 12 px brighter (selected),
-/// 12 px pale yellow (active), with a thin dark ring; `insert`: the pale blue
-/// dot of an extremity whose insert zone the pointer is in.
-pub fn mark(c: &Canvas, p: V, state: PointState, insert: bool, s: f64) {
-    let (d, fill, border, edge) = match state {
-        PointState::Unselected => (6.0, rgba(0.62, 0.62, 0.62, 0.45), rgba(0.80, 0.80, 0.80, 0.75), rgba(0.30, 0.30, 0.30, 0.55)),
-        PointState::Selected => (12.0, rgba(0.85, 0.85, 0.85, 0.80), rgba(0.97, 0.97, 0.97, 0.95), rgba(0.30, 0.30, 0.30, 0.75)),
-        PointState::Active => (12.0, rgba(0.98, 0.92, 0.55, 0.85), rgba(1.0, 0.97, 0.75, 1.0), rgba(0.30, 0.28, 0.17, 0.80)),
+/// One point mark, `d` pixels wide: subtle grey (unselected, 6 to 12 px as
+/// the pointer comes near), brighter (selected, 16 px), pale yellow (active,
+/// 16 px), with a thin dark ring; `insert`: the pale blue dot of an extremity
+/// whose insert zone the pointer is in.
+pub fn mark(c: &Canvas, p: V, d: f64, state: PointState, insert: bool, s: f64) {
+    let (fill, border, edge) = match state {
+        PointState::Unselected => (rgba(0.62, 0.62, 0.62, 0.45), rgba(0.80, 0.80, 0.80, 0.75), rgba(0.30, 0.30, 0.30, 0.55)),
+        PointState::Selected => (rgba(0.85, 0.85, 0.85, 0.80), rgba(0.97, 0.97, 0.97, 0.95), rgba(0.30, 0.30, 0.30, 0.75)),
+        PointState::Active => (rgba(0.98, 0.92, 0.55, 0.85), rgba(1.0, 0.97, 0.75, 1.0), rgba(0.30, 0.28, 0.17, 0.80)),
     };
-    let r = (d / 2.0 * s) as f32;
+    let r = (d / 2.0) as f32;
     let mut ring = paint(edge);
     ring.set_style(PaintStyle::Stroke);
     ring.set_stroke_width(1.2 * s as f32);
@@ -217,21 +218,195 @@ fn dot(c: &Canvas, p: V, col: Color4f, r: f64) {
     c.draw_circle(pt(p), r as f32, &paint(col));
 }
 
-/// The points of one object.
-pub fn marks(c: &Canvas, o: &Object, ed: &Editor, s: f64) {
+/// The points of one object: the selected ones always, the others when
+/// `near` (they show only near the pointer, growing as it comes closer).
+pub fn marks(c: &Canvas, o: &Object, ed: &Editor, near: bool, s: f64) {
     let ext = match ed.hint {
         Some(Hint::Extremity(at)) => Some(at),
         _ => None,
     };
     // Unselected first, so the selected and active ones sit on top.
     for pass in 0..2 {
-        for p in &o.points {
+        for (i, p) in o.points.iter().enumerate() {
             let st = ed.point_state(p.id);
-            if (st == PointState::Unselected) != (pass == 0) {
+            if (st == PointState::Unselected) != (pass == 0) || (st == PointState::Unselected && !near) {
                 continue;
             }
-            mark(c, p.p(), st, ext.is_some_and(|e| e.dist(p.p()) < 0.5), s);
+            let d = ed.mark_size(o, i);
+            if d > 0.0 {
+                mark(c, p.p(), d, st, ext.is_some_and(|e| e.dist(p.p()) < 0.5), s);
+            }
         }
+    }
+}
+
+/// The unselected points near the pointer (of objects not drawn with `marks(.., near)`).
+pub fn near_marks(c: &Canvas, near: &[(Id, V, f64)], ed: &Editor, s: f64) {
+    let ext = match ed.hint {
+        Some(Hint::Extremity(at)) => Some(at),
+        _ => None,
+    };
+    for &(_, p, d) in near {
+        mark(c, p, d, PointState::Unselected, ext.is_some_and(|e| e.dist(p) < 0.5), s);
+    }
+}
+
+/// Where an object's name goes when it is shown (Space+N): centred above its
+/// highest point (between them when several are as high, as a rectangle's
+/// top corners), clear of the stroke. Left, top, right, bottom of the label.
+pub fn name_rect(o: &Object, g: &Geo, s: f64) -> Option<[f64; 4]> {
+    if !o.show_name || o.points.is_empty() {
+        return None;
+    }
+    let top_y = o.points.iter().map(|p| p.y).fold(f64::MAX, f64::min);
+    let (lo, hi) = o.points.iter().filter(|p| p.y <= top_y + 1.0).fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let cx = (lo + hi) / 2.0;
+    let size = 13.0 * s as f32;
+    let w = text_w(&o.name, size, true) as f64 + 12.0 * s;
+    // The stroke may rise above its points (a curve bulging up): stay above it under the label.
+    let stroke_top = g.samples.iter().filter(|x| (x.p.x - cx).abs() <= w / 2.0 + x.w).map(|x| x.p.y - x.w / 2.0).fold(top_y, f64::min);
+    let h = 20.0 * s;
+    let bottom = stroke_top - 6.0 * s;
+    Some([cx - w / 2.0, bottom - h, cx + w / 2.0, bottom])
+}
+
+/// The object's name above it, in the drawing: the text in the object's
+/// colour on a rounded box of the same hue and saturation, 80 % opaque, its
+/// value 40 away from the text's.
+pub fn name_label(c: &Canvas, o: &Object, g: &Geo, s: f64) {
+    let Some(r) = name_rect(o, g, s) else { return };
+    let col = o.color;
+    let box_v = if col[2] >= 50.0 { col[2] - 40.0 } else { col[2] + 40.0 };
+    let rect = Rect::from_ltrb(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
+    c.draw_round_rect(rect, 5.0 * s as f32, 5.0 * s as f32, &paint(hsv(col[0], col[1], box_v, 80.0)));
+    let size = 13.0 * s as f32;
+    let w = text_w(&o.name, size, true);
+    text(c, &o.name, rect.center_x() - w / 2.0, rect.bottom - 5.5 * s as f32, size, hsv(col[0], col[1], col[2], 100.0), true);
+}
+
+/// One laid-out line of the cheat sheet (`y` from the top of its content).
+pub struct CheatLine {
+    pub key: String,
+    pub text: String,
+    pub header: bool,
+    pub y: f32,
+}
+
+pub struct CheatLayout {
+    pub rect: [f64; 4],
+    pub lines: Vec<CheatLine>,
+    pub key_w: f32,
+    pub max_scroll: f64,
+}
+
+const CHEAT_SIZE: f32 = 12.5;
+const CHEAT_LINE: f32 = 16.0;
+
+/// Breaks `t` into lines no wider than `w`.
+fn wrap(t: &str, size: f32, w: f32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in t.split(' ') {
+        let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if !cur.is_empty() && text_w(&next, size, false) > w {
+            out.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The cheat sheet's box (centred a quarter of the way in from the left or
+/// right of the screen's work area, whichever side has less drawing, and
+/// vertically centred, growing up and down with its content) and its lines;
+/// it scrolls when the work area is not tall enough.
+pub fn cheat_layout(entries: &[(&str, &str)], screen: [f64; 4], right: bool, s: f64) -> CheatLayout {
+    let s32 = s as f32;
+    let size = CHEAT_SIZE * s32;
+    let lh = CHEAT_LINE * s32;
+    let w = (540.0 * s32).min((screen[2] - screen[0]) as f32 * 0.46);
+    let pad = 14.0 * s32;
+    let key_w = entries.iter().filter(|(k, _)| !k.is_empty() && *k != "#").map(|(k, _)| text_w(k, size, true)).fold(0.0, f32::max).min(w * 0.45) + 12.0 * s32;
+    let mut lines = Vec::new();
+    let mut y = 0.0f32;
+    for (k, t) in entries {
+        if *k == "#" {
+            if y > 0.0 {
+                y += 0.45 * lh;
+            }
+            lines.push(CheatLine { key: String::new(), text: t.to_string(), header: true, y });
+            y += lh * 1.1;
+            continue;
+        }
+        // Lines without a key (the basics) take the whole width.
+        let (tw, indent) = if k.is_empty() { (w - 2.0 * pad, false) } else { (w - 2.0 * pad - key_w, true) };
+        for (i, part) in wrap(t, size, tw).into_iter().enumerate() {
+            let key = if i == 0 && indent { k.to_string() } else if indent { " ".to_string() } else { String::new() };
+            lines.push(CheatLine { key, text: part, header: false, y });
+            y += lh;
+        }
+    }
+    let content_h = y;
+    let title_h = 30.0 * s32;
+    let avail = (screen[3] - screen[1]) as f32 - 24.0 * s32;
+    let want = content_h + 2.0 * pad + title_h;
+    let h = want.min(avail);
+    let sw = (screen[2] - screen[0]) as f32;
+    let x = screen[0] as f32 + sw * if right { 0.75 } else { 0.25 } - w / 2.0;
+    let cy = ((screen[1] + screen[3]) / 2.0) as f32;
+    let top = cy - h / 2.0;
+    CheatLayout { rect: [x as f64, top as f64, w as f64, h as f64], lines, key_w, max_scroll: (want - h).max(0.0) as f64 }
+}
+
+/// The cheat sheet (CapsLock): a see-through rounded box of keys and what they do.
+pub fn cheat_sheet(c: &Canvas, l: &CheatLayout, scroll: f64, s: f64) {
+    let s32 = s as f32;
+    let r = r4(l.rect);
+    let rr = RRect::new_rect_xy(r, 12.0 * s32, 12.0 * s32);
+    c.draw_rrect(rr, &paint(rgba(0.08, 0.085, 0.095, 0.80)));
+    let mut b = paint(rgba(0.35, 0.36, 0.39, 0.9));
+    b.set_style(PaintStyle::Stroke);
+    b.set_stroke_width(s32);
+    c.draw_rrect(rr, &b);
+    let pad = 14.0 * s32;
+    let size = CHEAT_SIZE * s32;
+    text(c, "Drawdoo keys", r.left + pad, r.top + pad + 12.0 * s32, 14.0 * s32, TEXT, true);
+    let hint = "CapsLock hides this";
+    let hw = text_w(hint, 11.0 * s32, false);
+    text(c, hint, r.right - pad - hw, r.top + pad + 11.0 * s32, 11.0 * s32, DIM, false);
+    let body_top = r.top + pad + 30.0 * s32;
+    c.save();
+    c.clip_rect(Rect::from_ltrb(r.left, body_top - 4.0 * s32, r.right, r.bottom - 6.0 * s32), None, true);
+    let off = body_top - scroll as f32;
+    for line in &l.lines {
+        let y = off + line.y + size;
+        if y < body_top - 20.0 * s32 || y > r.bottom + 20.0 * s32 {
+            continue;
+        }
+        if line.header {
+            text(c, &line.text, r.left + pad, y + 2.0 * s32, 13.0 * s32, ACCENT, true);
+            continue;
+        }
+        if line.key.is_empty() {
+            text(c, &line.text, r.left + pad, y, size, rgba(0.72, 0.74, 0.77, 1.0), false);
+        } else {
+            text(c, line.key.trim(), r.left + pad, y, size, TEXT, true);
+            text(c, &line.text, r.left + pad + l.key_w, y, size, rgba(0.80, 0.81, 0.83, 1.0), false);
+        }
+    }
+    c.restore();
+    if l.max_scroll > 0.0 {
+        // The scroll bar.
+        let track_h = r.bottom - body_top - 10.0 * s32;
+        let frac = (r.height() / (r.height() + l.max_scroll as f32)).clamp(0.1, 1.0);
+        let th = track_h * frac;
+        let ty = body_top + (track_h - th) * (scroll / l.max_scroll) as f32;
+        c.draw_round_rect(Rect::from_xywh(r.right - 7.0 * s32, ty, 4.0 * s32, th), 2.0 * s32, 2.0 * s32, &paint(rgba(0.8, 0.8, 0.82, 0.55)));
     }
 }
 

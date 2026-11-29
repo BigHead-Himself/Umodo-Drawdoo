@@ -79,6 +79,9 @@ pub struct Object {
     /// Reserved for Curator's masks: none for now.
     #[serde(default)]
     pub fill: Option<[f64; 4]>,
+    /// Its name is shown above it, in the drawing (Space+N).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_name: bool,
     pub created: i64,
     pub modified: i64,
     pub points: Vec<Point>,
@@ -90,7 +93,7 @@ pub fn auto_name(kind: Kind, id: Id) -> String {
 
 impl Object {
     pub fn new(id: Id, kind: Kind, now: i64) -> Object {
-        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new() }
+        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, show_name: false, created: now, modified: now, points: Vec::new() }
     }
 
     /// Closed with at least 3 corners (fewer are drawn as an open object).
@@ -426,6 +429,127 @@ pub fn join(a: &Object, a_at_start: bool, b: &Object, b_at_start: bool, now: i64
     out.arrow = a.arrow || b.arrow;
     out.modified = now;
     out
+}
+
+/// The runs of neighbouring indices in `del` (sorted, each as first..=last);
+/// a closed object's run may wrap round past the last point.
+fn runs(del: &HashSet<usize>, n: usize, closed: bool) -> Vec<(usize, usize)> {
+    let mut idx: Vec<usize> = del.iter().copied().filter(|&i| i < n).collect();
+    idx.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for i in idx {
+        match out.last_mut() {
+            Some((_, e)) if *e + 1 == i => *e = i,
+            _ => out.push((i, i)),
+        }
+    }
+    if closed && out.len() > 1 && out[0].0 == 0 && out[out.len() - 1].1 == n - 1 {
+        let last = out.pop().unwrap();
+        out[0].0 = last.0;
+    }
+    out
+}
+
+/// The object with the points at `del` (indices) dissolved: taken out, the
+/// others still joined in order (LAlt+X). A closed object left with fewer
+/// than 3 points becomes open, an arrow left with one point a point; None
+/// when no point is left. `fit`: the curvature of the two points beside each
+/// dissolved run is chosen again so the curve stays as close as it can to
+/// what it was there.
+pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option<Object> {
+    let n = o.points.len();
+    let del: HashSet<usize> = del.iter().copied().filter(|&i| i < n).collect();
+    if del.is_empty() {
+        return Some(o.clone());
+    }
+    if del.len() >= n {
+        return None;
+    }
+    let closed = o.is_closed_shape();
+    let mut out = o.clone();
+    let kept: Vec<usize> = (0..n).filter(|i| !del.contains(i)).collect();
+    out.points = kept.iter().map(|&i| o.points[i].clone()).collect();
+    out.modified = now;
+    if out.closed && out.points.len() < 3 {
+        out.closed = false;
+    }
+    if out.points.len() < 2 {
+        out.arrow = false;
+    }
+    let m = out.points.len();
+    let new_closed = out.is_closed_shape();
+    if fit && m >= 2 && closed == new_closed {
+        let old_g = o.gpts();
+        let mut g = out.gpts();
+        // Old index -> new index of the points that stay.
+        let new_of = |old: usize| kept.iter().position(|&k| k == old);
+        for (s, e) in runs(&del, n, closed) {
+            let len = if e >= s { e - s + 1 } else { e + n - s + 1 };
+            let before = if closed { Some((s + n - 1) % n) } else { s.checked_sub(1) };
+            let after = if closed { Some((e + 1) % n) } else { (e + 1 < n).then_some(e + 1) };
+            let free: Vec<usize> = [before, after].into_iter().flatten().filter_map(new_of).collect();
+            if free.is_empty() {
+                continue;
+            }
+            // The old curve from the edge before the run's neighbour to the edge after it...
+            let keep_old = geom::edge_window(s as isize - 2, len + 3, n, closed);
+            let target = geom::points_on(&old_g, closed, &keep_old, 0.5);
+            // ...against the new one round the merged edge.
+            let a = before.and_then(new_of).map(|x| x as isize).unwrap_or(-1);
+            let keep_new = geom::edge_window(a - 1, 3, m, new_closed);
+            geom::refit_curvature(&target, &mut g, new_closed, &free, &keep_new, 0.5);
+        }
+        for (p, gp) in out.points.iter_mut().zip(&g) {
+            if (p.curvature - gp.curv).abs() > 1e-12 {
+                p.curvature = gp.curv;
+                p.modified = now;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The point of `o` whose dissolving changes its curve least, and the object
+/// without it (its neighbours' curvature chosen again): Shift+X. The
+/// extremities of an open object stay; a closed one keeps 3 points at least.
+pub fn least_useful(o: &Object, now: i64) -> Option<(usize, Object)> {
+    let n = o.points.len();
+    let closed = o.is_closed_shape();
+    let candidates: Vec<usize> = if closed {
+        if n < 4 {
+            return None;
+        }
+        (0..n).collect()
+    } else {
+        if n < 3 {
+            return None;
+        }
+        (1..n - 1).collect()
+    };
+    let old_g = o.gpts();
+    let gap_without = |i: usize| -> f64 {
+        let keep_old = geom::edge_window(i as isize - 2, 4, n, closed);
+        let target = geom::points_on(&old_g, closed, &keep_old, 0.5);
+        let mut g = old_g.clone();
+        g.remove(i);
+        let keep_new = geom::edge_window(i as isize - 2, 3, n - 1, closed);
+        geom::gap_to(&target, &g, closed, &keep_new, 0.5)
+    };
+    // The few cheapest without fitting, then fitted for real.
+    let mut ranked: Vec<(f64, usize)> = candidates.iter().map(|&i| (gap_without(i), i)).collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(f64, usize, Object)> = None;
+    for &(_, i) in ranked.iter().take(4) {
+        let Some(out) = dissolve(o, &HashSet::from([i]), true, now) else { continue };
+        let keep_old = geom::edge_window(i as isize - 2, 4, n, closed);
+        let target = geom::points_on(&old_g, closed, &keep_old, 0.5);
+        let keep_new = geom::edge_window(i as isize - 2, 3, n - 1, closed);
+        let g = geom::gap_to(&target, &out.gpts(), out.is_closed_shape(), &keep_new, 0.5);
+        if best.as_ref().is_none_or(|b| g < b.0) {
+            best = Some((g, i, out));
+        }
+    }
+    best.map(|(_, i, o)| (i, o))
 }
 
 #[cfg(test)]

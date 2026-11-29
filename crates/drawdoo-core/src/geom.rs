@@ -492,6 +492,87 @@ pub fn inside(samples: &[Sample], p: V) -> bool {
     c
 }
 
+// ---------------------------------------------------------------- how much an edit changes a curve
+
+/// Edges `start`, `start + 1`... (`len` of them) of a curve with `n` points,
+/// wrapping round a closed one.
+pub fn edge_window(start: isize, len: usize, n: usize, closed: bool) -> impl Fn(usize) -> bool {
+    move |e: usize| {
+        if closed && n > 0 {
+            ((e as isize - start).rem_euclid(n as isize) as usize) < len
+        } else {
+            (e as isize) >= start && (e as isize) < start + len as isize
+        }
+    }
+}
+
+/// The points of a curve on the edges `keep` accepts, `tol` pixels apart at most.
+pub fn points_on(pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> bool, tol: f64) -> Vec<V> {
+    let segs = pieces(pts, closed);
+    if segs.is_empty() {
+        return pts.iter().map(|p| p.p).collect();
+    }
+    segs.into_iter().filter(|s| keep(s.edge[0]) || keep(s.edge[1])).flat_map(|s| flatten_adaptive(&[s], tol)).map(|s| s.p).collect()
+}
+
+/// The largest distance from the points `from` to the curve `pts` on the edges
+/// `keep` accepts (each piece measured on its own, so no false link between
+/// pieces makes a gap look smaller than it is).
+pub fn gap_to(from: &[V], pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> bool, tol: f64) -> f64 {
+    let segs = pieces(pts, closed);
+    let polys: Vec<Vec<V>> = if segs.is_empty() {
+        vec![pts.iter().map(|p| p.p).collect()]
+    } else {
+        segs.into_iter().filter(|s| keep(s.edge[0]) || keep(s.edge[1])).map(|s| flatten_adaptive(&[s], tol).into_iter().map(|x| x.p).collect()).collect()
+    };
+    let mut worst: f64 = 0.0;
+    for &p in from {
+        let mut best = f64::MAX;
+        for poly in &polys {
+            if poly.len() == 1 {
+                best = best.min(p.dist(poly[0]));
+            }
+            for w in poly.windows(2) {
+                best = best.min(dist_to_seg(p, w[0], w[1]).0);
+            }
+        }
+        if best < f64::MAX {
+            worst = worst.max(best);
+        }
+    }
+    worst
+}
+
+/// Chooses the curvature of the points `free` (indices of `pts`) again so the
+/// curve on `keep`'s edges comes as close as it can to the points `target`
+/// (two rounds over the points, curvature 0 to 1 in tenths). The gap left.
+pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usize], keep: &dyn Fn(usize) -> bool, tol: f64) -> f64 {
+    let mut best = gap_to(target, pts, closed, keep, tol);
+    for _ in 0..2 {
+        for &i in free {
+            if i >= pts.len() {
+                continue;
+            }
+            let keep_c = pts[i].curv;
+            let mut best_c = keep_c;
+            for k in 0..=10 {
+                let c = k as f64 / 10.0;
+                if (c - keep_c).abs() < 1e-9 {
+                    continue;
+                }
+                pts[i].curv = c;
+                let g = gap_to(target, pts, closed, keep, tol);
+                if g < best - 1e-9 {
+                    best = g;
+                    best_c = c;
+                }
+            }
+            pts[i].curv = best_c;
+        }
+    }
+    best
+}
+
 // ---------------------------------------------------------------- free-hand fitting
 
 /// Points every `step` pixels along the path (the first and last kept).
@@ -578,13 +659,15 @@ fn dev_to_curve(samples: &[V], fitted: &[Sample]) -> Vec<f64> {
     out
 }
 
-/// Fits a free-hand stroke: resample every 1.5 px, smooth (tremor and pixel
-/// steps), find corners (turning more than `corner_deg` within about 6 px),
-/// then put points on the smoothed stroke where the fitted curve strays more
-/// than `eps` pixels from it. Corners get curvature 0, other points 1; all get
-/// thickness `thick` (the caller sets the ends).
-pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64) -> Vec<GPt> {
-    let q = smooth(&resample(raw, 1.5), 3);
+/// Fits a free-hand stroke: resample every 1.5 px, smooth lightly (tremor and
+/// pixel steps), find corners (turning more than `corner_deg` within about
+/// 6 px), smooth each run between corners again over about `smooth_px` (the
+/// hand's wobble; the corners stay where they are), then put points on the
+/// smoothed stroke where the fitted curve strays more than `eps` pixels from
+/// it. Corners get curvature 0, other points 1; all get thickness `thick` (the
+/// caller sets the ends).
+pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64, smooth_px: f64) -> Vec<GPt> {
+    let mut q = smooth(&resample(raw, 1.5), 3);
     let n = q.len();
     if n < 2 {
         return q.iter().map(|&p| GPt { p, thick, curv: 0.0 }).collect();
@@ -614,6 +697,18 @@ pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64) -> Vec<GPt
     chosen.extend(&corners);
     chosen.sort_unstable();
     chosen.dedup();
+    // One pass of the 1-4-6-4-1 kernel spreads a sample over one sample's variance.
+    let passes = ((smooth_px / 1.5).powi(2)).round() as usize;
+    if passes > 0 {
+        for w in chosen.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if b > a + 4 {
+                let run = smooth(&q[a..=b], passes);
+                q[a..=b].copy_from_slice(&run);
+            }
+        }
+    }
+    let q = q;
     let is_corner = |k: usize| corners.contains(&k);
     let build = |idx: &[usize]| -> Vec<GPt> { idx.iter().map(|&k| GPt { p: q[k], thick, curv: if is_corner(k) { 0.0 } else { 1.0 } }).collect() };
     loop {
@@ -775,8 +870,40 @@ mod tests {
             let a = k as f64 / 400.0 * std::f64::consts::TAU;
             v(200.0 + 120.0 * a.cos(), 200.0 + 120.0 * a.sin())
         }).collect();
-        let pts = fit_freehand(&raw, 1.25, 55.0, 4.0);
+        let pts = fit_freehand(&raw, 1.25, 55.0, 4.0, 0.0);
         assert!(pts.len() < 30, "{}", pts.len());
         assert!(fit_error(&raw, &pts) < 2.0);
+    }
+
+    #[test]
+    fn a_shaky_freehand_circle_comes_out_smooth_with_fewer_points() {
+        // A circle drawn by a shaky hand: a wobble of 1.5 px every few pixels.
+        let raw: Vec<V> = (0..=900)
+            .map(|k| {
+                let a = k as f64 / 900.0 * std::f64::consts::TAU;
+                let r = 120.0 + 1.5 * (a * 97.0).sin() + 0.8 * (a * 41.0).cos();
+                v(200.0 + r * a.cos(), 200.0 + r * a.sin())
+            })
+            .collect();
+        let before = fit_freehand(&raw, 1.25, 55.0, 4.0, 0.0);
+        let after = fit_freehand(&raw, 2.0, 55.0, 4.0, 4.0);
+        assert!(after.len() * 2 <= before.len(), "{} points, were {}", after.len(), before.len());
+        // Still the circle: every point of the fitted curve within 2.5 px of radius 120.
+        let s = samples(&after, false, 0.2);
+        let worst = s.iter().map(|x| ((x.p - v(200.0, 200.0)).len() - 120.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 2.5, "{worst}");
+        // No corners found in a wobble.
+        assert!(after[1..after.len() - 1].iter().all(|p| p.curv == 1.0));
+    }
+
+    #[test]
+    fn dissolving_a_point_on_a_straight_run_changes_nothing() {
+        let pts = vec![gpt(0.0, 0.0, 2.0, 0.0), gpt(50.0, 0.0, 2.0, 1.0), gpt(100.0, 0.0, 2.0, 0.0), gpt(100.0, 80.0, 2.0, 0.0)];
+        let target = points_on(&pts, false, &|_| true, 0.5);
+        let mut fewer = vec![pts[0], pts[2], pts[3]];
+        fewer[1].curv = 0.7;
+        let g = refit_curvature(&target, &mut fewer, false, &[0, 1], &|_| true, 0.5);
+        assert!(g < 0.6, "{g}");
+        assert_eq!(fewer[1].curv, 0.0, "the corner at (100, 0) is sharp again");
     }
 }

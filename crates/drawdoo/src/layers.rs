@@ -25,6 +25,14 @@ unsafe extern "system" fn layer_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM,
     if msg == W::WM_MOUSEACTIVATE {
         return W::MA_NOACTIVATE as F::LRESULT;
     }
+    if msg == W::WM_SETCURSOR {
+        // The pointer's look while Drawdoo is on (the veil is under the pointer).
+        let h = crate::cursor::current();
+        if !h.is_null() {
+            unsafe { W::SetCursor(h) };
+            return 1;
+        }
+    }
     unsafe { W::DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 

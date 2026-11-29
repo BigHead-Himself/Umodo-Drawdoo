@@ -1,6 +1,6 @@
 //! The plan's gestures, fed to the editor as input events.
 
-use drawdoo_core::editor::{Btn, Config, Effect, Editor, Input, PointState, Ui, vk};
+use drawdoo_core::editor::{Btn, Config, CursorShape, Effect, Editor, Input, PointState, Ui, vk};
 use drawdoo_core::model::{Doc, Kind, Space};
 
 fn ed() -> Editor {
@@ -79,8 +79,8 @@ fn a_click_in_the_outer_zone_leaves_a_point_and_a_drag_a_line() {
 fn an_extremity_extends_and_the_wheel_bends_the_new_segment() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
-    // 40 px right of the end: its insert zone. Press, move on, wheel up twice, let go.
-    mv(&mut e, 740.0, 400.0);
+    // 25 px right of the end: its insert zone (18 to 32 px). Press, move on, wheel up twice, let go.
+    mv(&mut e, 725.0, 400.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 900.0, 400.0);
     e.input(Input::Wheel { notches: 2.0 });
@@ -91,6 +91,8 @@ fn an_extremity_extends_and_the_wheel_bends_the_new_segment() {
     // The middle point sits half way, moved up (left of a line drawn rightwards) by 2 x 4 % of 200 px.
     assert_eq!(pts[2], (800.0, 384.0));
     assert_eq!(e.doc.objects[0].points[2].curvature, 1.0);
+    // The end it grew from is a middle point now, a little rounded.
+    assert_eq!(e.doc.objects[0].points[1].curvature, 0.3);
 }
 
 #[test]
@@ -245,11 +247,11 @@ fn dragging_with_x_deletes_every_point_it_crosses() {
 fn space_x_deletes_a_segment_and_splits_the_line() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
-    mv(&mut e, 340.0, 100.0);
+    mv(&mut e, 325.0, 100.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 500.0, 100.0);
     key(&mut e, vk::A, false);
-    mv(&mut e, 540.0, 100.0);
+    mv(&mut e, 525.0, 100.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 700.0, 100.0);
     key(&mut e, vk::A, false);
@@ -272,7 +274,8 @@ fn the_thickness_bar_follows_the_pointer_and_esc_puts_it_back() {
     drag_btn(&mut e, Btn::L, (100.0, 500.0), (300.0, 500.0));
     mv(&mut e, 600.0, 600.0);
     key(&mut e, vk::K2, true);
-    assert!(matches!(e.effects.iter().find(|x| matches!(x, Effect::Clip(Some(_)))), Some(_)));
+    // The pointer's moves are swallowed and handed over as distances; the editor places the pointer.
+    assert!(e.effects.contains(&Effect::Relative(true)));
     let bar = e.popup().unwrap();
     // Thickness 2 of 1..30: the pointer a 29th of the way up.
     assert!((bar.pointer - 1.0 / 29.0).abs() < 1e-9);
@@ -285,7 +288,7 @@ fn the_thickness_bar_follows_the_pointer_and_esc_puts_it_back() {
     tap(&mut e, vk::ESC);
     key(&mut e, vk::K2, false);
     assert!((e.doc.objects[0].points[1].thickness - 10.0).abs() < 1e-6);
-    assert!(e.effects.contains(&Effect::Clip(None)));
+    assert!(e.effects.contains(&Effect::Relative(false)));
 }
 
 #[test]
@@ -317,7 +320,7 @@ fn f_joins_two_lines_and_closes_one() {
 fn copy_and_paste_the_selected_points_only() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
-    mv(&mut e, 340.0, 100.0);
+    mv(&mut e, 325.0, 100.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 500.0, 100.0);
     key(&mut e, vk::A, false);
@@ -393,4 +396,251 @@ fn esc_with_nothing_under_way_deactivates_and_hides() {
     let mut e = ed();
     tap(&mut e, vk::ESC);
     assert!(e.effects.contains(&Effect::Deactivate { hide: true }));
+}
+
+#[test]
+fn line_ends_have_an_18_px_selection_zone_and_a_32_px_insert_zone() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    // 17 px from the end: selects it.
+    mv(&mut e, 717.0, 400.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(e.selected(), &[e.doc.objects[0].points[1].id]);
+    // 40 px away: outside both zones, a new point.
+    mv(&mut e, 740.0, 400.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(e.doc.objects.len(), 2);
+}
+
+#[test]
+fn dragging_a_point_keeps_the_pointer_on_its_centre() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
+    // Press 10 px beside the end, drag 50 px down.
+    mv(&mut e, 710.0, 400.0);
+    btn(&mut e, Btn::L, true);
+    assert_eq!(e.cursor_shape(), CursorShape::Point);
+    e.effects.clear();
+    mv(&mut e, 710.0, 450.0);
+    assert!(e.effects.contains(&Effect::Relative(true)));
+    // The pointer is put on the point (700, 450), not 10 px beside it.
+    assert!(e.effects.contains(&Effect::Warp(700, 450)), "{:?}", e.effects);
+    // From now on the host hands over distances.
+    e.input(Input::Delta { dx: 0.0, dy: 50.0 });
+    assert!(e.effects.contains(&Effect::Warp(700, 500)));
+    btn(&mut e, Btn::L, false);
+    assert!(e.effects.contains(&Effect::Relative(false)));
+    assert_eq!(xy(&e, 0), vec![(400.0, 400.0), (700.0, 500.0)]);
+    assert_eq!((e.cursor.x, e.cursor.y), (700.0, 500.0));
+}
+
+#[test]
+fn several_values_keep_moving_after_the_pointer_reaches_the_bar_end() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_btn(&mut e, Btn::L, (100.0, 500.0), (300.0, 500.0));
+    // Thickness 2 at the start, 16 at the end.
+    mv(&mut e, 300.0, 500.0);
+    key(&mut e, vk::K2, true);
+    mv(&mut e, 300.0, 500.0 - 300.0 * 14.0 / 29.0);
+    key(&mut e, vk::K2, false);
+    assert!((e.doc.objects[0].points[1].thickness - 16.0).abs() < 1e-6);
+    key(&mut e, vk::LCTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::LCTRL, false);
+    mv(&mut e, 800.0, 600.0);
+    key(&mut e, vk::K2, true);
+    assert_eq!(e.popup().unwrap().label, "Various");
+    // Far up: the pointer stops at the bar's top, the values go on until both are 30.
+    for _ in 0..20 {
+        e.input(Input::Delta { dx: 0.0, dy: -40.0 });
+    }
+    assert_eq!(e.popup().unwrap().pointer, 1.0);
+    let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
+    assert_eq!(t, vec![30.0, 30.0]);
+    // Back down: the values come down at once (the pointer was held at the top, not the values), each
+    // by the same amount: the end, pushed past 30 first, stays there until the spread is back.
+    e.input(Input::Delta { dx: 0.0, dy: 300.0 * 4.0 / 29.0 });
+    let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
+    assert_eq!(t, vec![26.0, 30.0]);
+    // The pointer (the values' unclamped mean) comes back onto the bar only once that mean is below the top.
+    assert_eq!(e.popup().unwrap().pointer, 1.0);
+    e.input(Input::Delta { dx: 0.0, dy: 300.0 * 6.0 / 29.0 });
+    assert!(e.popup().unwrap().pointer < 1.0);
+    key(&mut e, vk::K2, false);
+}
+
+#[test]
+fn alt_x_dissolves_a_point_and_its_neighbours_stay_joined() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    drag_btn(&mut e, Btn::L, (325.0, 100.0), (500.0, 100.0));
+    assert_eq!(e.doc.objects[0].points.len(), 3);
+    // Over the middle point (300, 100): Alt+X.
+    mv(&mut e, 300.0, 100.0);
+    key(&mut e, vk::LALT, true);
+    tap(&mut e, vk::X);
+    key(&mut e, vk::LALT, false);
+    assert_eq!(e.doc.objects.len(), 1, "not split");
+    assert_eq!(xy(&e, 0), vec![(100.0, 100.0), (500.0, 100.0)]);
+    assert_eq!(e.history.ops.last().unwrap().action, "dissolved");
+}
+
+#[test]
+fn shift_x_held_dissolves_the_least_useful_points_every_half_second() {
+    let mut e = ed();
+    // A free-hand wave: several points.
+    mv(&mut e, 100.0, 300.0);
+    key(&mut e, vk::Q, true);
+    for k in 0..=400 {
+        let x = 100.0 + k as f64 * 2.0;
+        mv(&mut e, x, 300.0 + 60.0 * (x / 90.0).sin());
+    }
+    key(&mut e, vk::Q, false);
+    let n0 = e.doc.objects[0].points.len();
+    assert!(n0 >= 6, "{n0}");
+    // The free line's last point is active. Shift+X, held for half a second.
+    key(&mut e, vk::LSHIFT, true);
+    key(&mut e, vk::X, true);
+    assert_eq!(e.doc.objects[0].points.len(), n0 - 1);
+    let next = e.next_tick().unwrap();
+    assert_eq!(next, e.now + 500);
+    e.now = next;
+    e.tick();
+    assert_eq!(e.doc.objects[0].points.len(), n0 - 2);
+    key(&mut e, vk::X, false);
+    key(&mut e, vk::LSHIFT, false);
+    assert!(e.next_tick().is_none());
+    let op = e.history.ops.last().unwrap();
+    assert_eq!(op.action, "simplified");
+    assert!(op.note.starts_with("dissolved the 2 least useful points of free-1"), "{}", op.note);
+    // The ends stay.
+    assert_eq!(xy(&e, 0)[0], (100.0, 300.0));
+}
+
+#[test]
+fn space_and_a_drag_move_the_nearest_object_whatever_is_selected() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    drag_btn(&mut e, Btn::L, (100.0, 400.0), (300.0, 400.0));
+    // The second line's end is selected; Space near the first line, drag.
+    mv(&mut e, 200.0, 150.0);
+    key(&mut e, vk::SPACE, true);
+    mv(&mut e, 220.0, 170.0);
+    mv(&mut e, 250.0, 200.0);
+    key(&mut e, vk::SPACE, false);
+    assert_eq!(xy(&e, 0), vec![(150.0, 150.0), (350.0, 150.0)]);
+    assert_eq!(xy(&e, 1), vec![(100.0, 400.0), (300.0, 400.0)]);
+    assert_eq!(e.selected(), &[e.doc.objects[1].points[1].id], "the selection stays");
+    assert_eq!(e.history.ops.last().unwrap().note, "moved line-1 (Space)");
+}
+
+#[test]
+fn tab_mbutton_selects_whole_objects_and_space_n_shows_their_names() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    assert_eq!(e.selected().len(), 1);
+    key(&mut e, vk::TAB, true);
+    btn(&mut e, Btn::M, true);
+    btn(&mut e, Btn::M, false);
+    key(&mut e, vk::TAB, false);
+    assert_eq!(e.selected().len(), 2);
+    assert_eq!(e.doc.objects[0].points.len(), 2, "MButton with Tab deletes nothing");
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::N);
+    key(&mut e, vk::SPACE, false);
+    assert!(e.doc.objects[0].show_name);
+    assert_eq!(e.history.ops.last().unwrap().action, "names");
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::N);
+    key(&mut e, vk::SPACE, false);
+    assert!(!e.doc.objects[0].show_name);
+}
+
+#[test]
+fn esc_in_batch_mode_only_leaves_it_and_alt_dissolves_under_the_circle() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    drag_btn(&mut e, Btn::L, (325.0, 100.0), (500.0, 100.0));
+    tap(&mut e, vk::C);
+    mv(&mut e, 300.0, 100.0);
+    key(&mut e, vk::LALT, true);
+    key(&mut e, vk::LALT, false);
+    assert_eq!(xy(&e, 0), vec![(100.0, 100.0), (500.0, 100.0)]);
+    assert_eq!(e.history.ops.last().unwrap().action, "dissolved");
+    tap(&mut e, vk::ESC);
+    assert!(e.batch.is_none());
+    assert!(!e.effects.contains(&Effect::Deactivate { hide: true }));
+    tap(&mut e, vk::ESC);
+    assert!(e.effects.contains(&Effect::Deactivate { hide: true }));
+}
+
+#[test]
+fn tab_1_says_which_layer_the_object_is_on() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    drag_btn(&mut e, Btn::L, (100.0, 400.0), (300.0, 400.0));
+    drag_btn(&mut e, Btn::L, (100.0, 700.0), (300.0, 700.0));
+    // Select the first line (the bottom one), move it up.
+    mv(&mut e, 300.0, 100.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::K1);
+    key(&mut e, vk::TAB, false);
+    assert_eq!(e.toast.as_ref().unwrap().0, "moved line-1 up in the layer stack: layer 2 of 3");
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::K1);
+    tap(&mut e, vk::K1);
+    key(&mut e, vk::TAB, false);
+    assert_eq!(e.toast.as_ref().unwrap().0, "line-1 layer 3 of 3 (already at the top)");
+}
+
+#[test]
+fn the_selection_summary_names_the_object_with_the_active_point() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    let s = e.selection_summary();
+    assert_eq!(s["active"]["name"], "line-1");
+    assert_eq!(s["active"]["index"], 1);
+    assert_eq!(s["selected"][0]["selected"], 1);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    assert!(e.selection_summary()["active"].is_null());
+}
+
+#[test]
+fn unselected_points_show_near_the_pointer_only() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    let o = e.doc.objects[0].clone();
+    // The start is unselected: hidden 100 px away, 6 px at 70 px, 12 px inside its selection zone.
+    mv(&mut e, 200.0, 100.0);
+    assert_eq!(e.mark_size(&o, 0), 0.0);
+    mv(&mut e, 170.0, 100.0);
+    assert!((e.mark_size(&o, 0) - 6.0).abs() < 1e-9);
+    mv(&mut e, 110.0, 100.0);
+    assert_eq!(e.mark_size(&o, 0), 12.0);
+    // The selected end: 16 px wherever the pointer is.
+    assert_eq!(e.mark_size(&o, 1), 16.0);
+}
+
+#[test]
+fn the_cheat_sheet_goes_on_the_side_with_less_drawing() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1040.0];
+    drag_btn(&mut e, Btn::L, (1500.0, 100.0), (1800.0, 300.0));
+    e.toggle_cheat();
+    assert!(e.cheat);
+    assert!(!e.cheat_right, "the drawing is on the right");
+    e.toggle_cheat();
+    assert!(!e.cheat);
 }

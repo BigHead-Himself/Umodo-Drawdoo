@@ -17,7 +17,8 @@ in `Drawdoo - evaluation.md` beside it.
 | CapsLock & d | On / off, with the latest file open |
 | CapsLock & f | Off: hide / show the drawings. On: the drawings are hidden while f is held (peek) |
 | CapsLock & g | On, with a new empty file |
-| Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu) |
+| CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does, on the side of the screen with less drawing (a quarter of the way in), scrolled with the wheel when the screen is too short |
+| Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 
 While it is on, Drawdoo takes the keyboard and mouse itself: its hooks come before AutoHotkey's, and the program in
 front sees nothing (not even the pointer's hover). CapsLock, and whatever is pressed while it is held, still go to
@@ -29,11 +30,16 @@ implementing Drawdoo.").
 
 Sizes are full-HD pixels, scaled with the screen (150 %: half as large again).
 
+**Points and the pointer.** Selected points are 16 px wide (the active one pale yellow). Unselected points show only
+within 70 px of the pointer: 6 px there, growing to 12 px at the edge of their selection zone. In a point's selection
+zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
+point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
+
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
 | Key | Does |
 | --- | --- |
-| A or LButton | By where the pointer is: on a point (16 px, less between close points): select it, drag to move. Near an open object's end (within 70 px): extend it from there. Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole |
+| A or LButton | By where the pointer is: on a point (16 px, 18 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 32 px): extend it from there (the end it grows from becomes a middle point with curvature 0.3, a little rounded). Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole |
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
 | wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
 | Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
@@ -41,10 +47,11 @@ Sizes are full-HD pixels, scaled with the screen (150 %: half as large again).
 | D | A rectangle growing from its centre (rounded corners); wheel: rounder, all the way to an ellipse |
 | S | A square growing from its centre, as round as the last square; wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
-| Q or RButton | Free-hand: drag; on letting go the stroke is fitted to few points (corners kept sharp); thickness 1, 4, 1 |
+| Q or RButton | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 4 px) and fitted to few points (within 2 px; corners kept sharp); thickness 1, 4, 1 |
 
-**Changing what is selected** (held popups: the bar follows the pointer, letting go keeps the value, Esc puts it back;
-the wheel moves along the bar; several different values show "Various" and all move by the same amount)
+**Changing what is selected** (held popups: the bar follows the pointer sideways, letting go keeps the value, Esc puts
+it back; the wheel moves along the bar; several different values show "Various" and all move by the same amount: the
+pointer stops at the bar's end, and moving on only moves the values, until the last of them reaches that end)
 
 | Key | Does |
 | --- | --- |
@@ -56,22 +63,28 @@ the wheel moves along the bar; several different values show "Various" and all m
 | 3 | The colour panel: H, S, V, A sliders and fields; S, V and A locked at 80, 80, 100 until the padlock is clicked; DEFAULT (white). Changes at once, for the objects with a selected point |
 | vkC0+3 | The active object's colour to the objects with a selected point |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
-| Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack |
+| Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
+| Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
 | n / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
+| Space+N | The names of the objects with a selected point shown above them, or hidden again: in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away |
 
 **Selecting**: LButton a point (only it), Ctrl+LButton (in or out of the selection), Shift+LButton (the points from
 the active one to it, the short way round), Ctrl+A (all), Alt+A or Alt+LButton (none), Alt+Q (only the active
-object's), Space+Tab (all of the objects with a selected point), Tab+wheel (grow / shrink along the objects).
+object's), Tab+MButton (all of the objects with a selected point), Tab+wheel (grow / shrink along the objects).
 
 **Deleting**: X, MButton or Delete deletes the selected points, or only the unselected point under the pointer (the
 selection stays); keep it held and drag to delete every point the pointer crosses. With Space, the same for segments:
 the one nearest the pointer, and every one the drag crosses; a point left without a segment goes too, and an open
-object may split in two. A closed object cut open becomes an open one along the same curve.
+object may split in two. A closed object cut open becomes an open one along the same curve. With Alt (Alt+X,
+Alt+MButton, Alt+Delete) the points are dissolved instead: taken out with their neighbours still joined, whose curvature
+is chosen again to keep the curve as close as it can to what it was. Shift+X dissolves the active object's least useful
+point (the one whose going changes the curve least; the ends stay), and again every half second while X is held.
 
-**Batch mode (C)**: a circle around the pointer (wheel: its size). Held: A select, Q deselect, X delete points, S
-delete segments, for everything the circle passes over. Only Esc, C, Ctrl+Z and Ctrl+Shift+Z work besides.
+**Batch mode (C)**: a circle around the pointer (wheel: its size). Held: A select, Q deselect, X delete points, Alt
+dissolve points, S delete segments, for everything the circle passes over. Only Esc (leaves batch mode only), C,
+Ctrl+Z and Ctrl+Shift+Z work besides.
 
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
 them become new objects, pasted centred on the pointer), F1 / F2 / F3 the previous / next / latest file.
@@ -90,7 +103,9 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
 - `drawdoo-#####.ops.jsonl`: every operation, appended: what was done (drew, moved, deleted-points, colour, undo...),
   when (Unix ms), each object it touched before and after, the layer order when it changed, the pointer's path for
   drags and free-hand lines. Undo and redo are operations too. "targets" lines say what an object points at.
-- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed).
+- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed), and `selection`
+  whenever it changes while Drawdoo is on (at most every 150 ms): which object has the active point (id, name, the
+  point and its index) and how many points of each object are selected. Mindoo uses it for "this shape".
 - Numbers: one more than the highest ever given (`.last-drawdoo-number`). A new file gets its number and file when
   its first operation is saved; leaving a file with nothing on it deletes it, or moves it to `.deleted\` if it has a
   history.
@@ -109,11 +124,18 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   (`drawdoos\`, from `drawdoo.exe --describe <file> --until <ms> --out <file>`), writes `drawdoos.md` (the drawings
   and what they point at), adds ✏️ lines to the timeline, takes a frame as each shape is finished, and leaves the
   drawing clicks out. AI1 is told how to read them.
+- "✏️ active: circle-4 (point 2 of 4)" timeline lines (and a list in `drawdoos.md`) say which drawing had the active
+  point and when, from the `selection` events (the last one before the session too): the point marks are not in the
+  recording, so this is how AI1 knows what "this shape" meant.
 
 ## How it works
 
 - **Hooks** (`hooks.rs`): on a thread of their own. While on they swallow every key, button and wheel turn and hand
-  them to the main thread; pointer moves pass (and are handed over too). Keys sent by other programs pass (AutoHotkey's
+  them to the main thread; pointer moves pass (and are handed over too), except while a popup bar is held or a point
+  is dragged: then moves are swallowed too and handed over as distances (in the hook the cursor is still where it was,
+  and the move's point is not yet confined to the screen: `pt - GetCursorPos()`), and Drawdoo puts the pointer itself
+  (on the bar, held at its end; on the dragged point's centre). A move let through just before that began can land
+  after Drawdoo put the pointer, so it puts it back. Keys sent by other programs pass (AutoHotkey's
   Send). A key going up whose going down was swallowed is swallowed, even after Drawdoo went off. If the main thread
   doesn't answer for 3 s, the hooks let everything through; a panic ends the process (which removes them). Hooks set
   last are called first, so they are set again on each activation, on AutoHotkey's hello (Master's auto-execute,
@@ -132,15 +154,17 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry and every gesture (31 tests)
+cargo test -p drawdoo-core                       # the model, geometry and every gesture (45 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
 
 `--replay` feeds a script to the editor without the hooks (`drag L 200 200 500 200`, `down d` / `up d`, `wheel 3`,
-`circle q 600 750 120`, `key 3`, `press L`, `type text`, `shot name`, `lookups`, `wait 300`) and saves both layers over
+`circle q 600 750 120`, `key 3`, `press L`, `type text`, `delta 0 -40`, `cheat`, `shot name`, `cursorshot name 1.5`,
+`lookups`, `wait 300`) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
+`DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log.
 
 Not done yet: one pair of windows per screen (one pair covers the whole desktop now; sizes follow the scale of the
-screen under the pointer), names shown on screen, taking the focus when a program run as administrator is in front
+screen under the pointer), taking the focus when a program run as administrator is in front
 (its keys don't reach the hooks; the mouse still works), an input method for Chinese or Japanese in rename fields.
