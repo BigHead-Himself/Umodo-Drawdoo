@@ -212,6 +212,19 @@ fn scribble_paths(o: &Object, g: &Geo, scale: f64) -> Vec<(Path, f32)> {
         .collect()
 }
 
+/// The inside of a closed shape (its `fill`), under its stroke: the curve's own outline filled. The
+/// artistic looks draw it too, under their pixels or pencil strokes.
+pub fn draw_fill(c: &Canvas, o: &Object, g: &Geo) {
+    let Some(f) = o.fill.filter(|f| f[3] > 0.0) else { return };
+    if !o.is_closed_shape() || g.samples.len() < 3 {
+        return;
+    }
+    let pts: Vec<Point> = g.samples.iter().map(|x| pt(x.p)).collect();
+    let mut b = PathBuilder::new();
+    b.add_polygon(&pts, true);
+    c.draw_path(&b.detach(), &paint(hsv(f[0], f[1], f[2], f[3])));
+}
+
 /// The strokes of one object: a faint shadow under the firm ones (visible on any background), then
 /// every stroke in the object's colour.
 fn draw_scribbles(c: &Canvas, paths: &[(Path, f32)], col: [f64; 4], s: f64) {
@@ -285,13 +298,14 @@ impl Renderer {
         if e.0 != rev || e.1 != scale.to_bits() {
             *e = (rev, scale.to_bits(), scribble_paths(o, g, scale));
         }
+        draw_fill(c, o, g);
         draw_scribbles(c, &e.2, o.color, scale);
     }
 
     /// A free-hand stroke while it is drawn, in pencil.
     pub fn preview_scribbles(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0 }).collect();
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0, even: false }).collect();
         o.color = color;
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
@@ -305,6 +319,7 @@ impl Renderer {
         if e.0 != rev || e.1 != scale.to_bits() {
             *e = (rev, scale.to_bits(), glitch::pixels(o, g, scale));
         }
+        draw_fill(c, o, g);
         draw_pixels(c, &e.2);
     }
 
@@ -312,7 +327,7 @@ impl Renderer {
     pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
         o.color = color;
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0 }).collect();
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0, even: false }).collect();
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
         let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
@@ -328,6 +343,7 @@ impl Renderer {
             e.head = g.head.as_ref().map(head_path);
             e.rev = rev;
         }
+        draw_fill(c, o, g);
         let a = (o.color[3] / 100.0).clamp(0.0, 1.0);
         let opaque = |col: [f64; 4]| hsv(col[0], col[1], col[2], 100.0);
         let fill = paint(opaque(o.color));
@@ -698,78 +714,338 @@ fn padlock(c: &Canvas, r: Rect, locked: bool, s: f32) {
     }
 }
 
+fn hovering(r: [f64; 4], p: V) -> bool {
+    p.x >= r[0] && p.x < r[0] + r[2] && p.y >= r[1] && p.y < r[1] + r[3]
+}
+
+/// A small grey and white checkerboard (under see-through colours).
+fn checker(c: &Canvas, r: Rect, s: f32) {
+    c.save();
+    c.clip_rrect(RRect::new_rect_xy(r, 4.0 * s, 4.0 * s), None, true);
+    c.draw_rect(r, &paint(rgba(0.85, 0.85, 0.86, 1.0)));
+    let k = 5.0 * s;
+    let dark = paint(rgba(0.55, 0.55, 0.57, 1.0));
+    let mut y = r.top;
+    let mut row = 0;
+    while y < r.bottom {
+        let mut x = r.left + if row % 2 == 0 { 0.0 } else { k };
+        while x < r.right {
+            c.draw_rect(Rect::from_xywh(x, y, k, k), &dark);
+            x += 2.0 * k;
+        }
+        y += k;
+        row += 1;
+    }
+    c.restore();
+}
+
+fn swatch(c: &Canvas, r: Rect, col: [f64; 4], s: f32) {
+    checker(c, r, s);
+    c.draw_round_rect(r, 4.0 * s, 4.0 * s, &paint(hsv(col[0], col[1], col[2], col[3])));
+    let mut ring = paint(BORDER);
+    ring.set_style(PaintStyle::Stroke);
+    ring.set_stroke_width(s);
+    c.draw_round_rect(r, 4.0 * s, 4.0 * s, &ring);
+}
+
+/// The eyedropper's button: a pipette.
+fn eyedropper(c: &Canvas, r: Rect, hover: bool, s: f32) {
+    c.draw_round_rect(r, 5.0 * s, 5.0 * s, &paint(if hover { rgba(0.30, 0.31, 0.33, 1.0) } else { rgba(0.22, 0.23, 0.25, 1.0) }));
+    let (x0, y0) = (r.left + 0.28 * r.width(), r.bottom - 0.25 * r.height());
+    let (x1, y1) = (r.right - 0.32 * r.width(), r.top + 0.36 * r.height());
+    let mut line = paint(TEXT);
+    line.set_style(PaintStyle::Stroke);
+    line.set_stroke_width(2.2 * s);
+    line.set_stroke_cap(skia_safe::PaintCap::Round);
+    c.draw_line((x0, y0), (x1, y1), &line);
+    c.draw_circle((x1 + 2.6 * s, y1 - 2.6 * s), 3.6 * s, &paint(TEXT));
+    c.draw_circle((x0 - 0.6 * s, y0 + 0.6 * s), 1.4 * s, &paint(ACCENT));
+}
+
 pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
     let s = p.scale as f32;
     let r = r4(p.rect);
     panel(c, r, s);
     text(c, "Colour", r.left + 12.0 * s, r.top + 30.0 * s, 14.0 * s, TEXT, true);
-    let sw = Rect::from_xywh(r.left + 74.0 * s, r.top + 15.0 * s, 46.0 * s, 20.0 * s);
-    c.draw_round_rect(sw, 4.0 * s, 4.0 * s, &paint(hsv(p.hsva[0], p.hsva[1], p.hsva[2], p.hsva[3])));
-    let mut ring = paint(BORDER);
-    ring.set_style(PaintStyle::Stroke);
-    ring.set_stroke_width(s);
-    c.draw_round_rect(sw, 4.0 * s, 4.0 * s, &ring);
-    text(c, if p.locked { "S, V, A locked" } else { "unlocked" }, r.left + 130.0 * s, r.top + 30.0 * s, 11.5 * s, DIM, false);
-    padlock(c, r4(p.lock), p.locked, s);
+    let lr = r4(p.lock);
+    let lock_text = if p.locked { "S, V, A locked" } else { "unlocked" };
+    let lw = text_w(lock_text, 11.5 * s, false);
+    text(c, lock_text, lr.left - 8.0 * s - lw, r.top + 29.0 * s, 11.5 * s, DIM, false);
+    padlock(c, lr, p.locked, s);
     let names = ["H", "S", "V", "A"];
-    for i in 0..4 {
-        let enabled = i == 0 || !p.locked;
-        let t = r4(p.tracks[i]);
-        text(c, names[i], r.left + 14.0 * s, t.center_y() + 5.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, true);
-        // The track shows what moving along it gives.
-        let steps: Vec<Color4f> = (0..=12)
-            .map(|k| {
-                let f = k as f64 / 12.0;
-                let mut col = p.hsva;
-                col[i] = f * HSVA_MAX[i];
-                if i == 0 {
-                    col[1] = col[1].max(60.0);
-                    col[2] = col[2].max(60.0);
-                }
-                col[3] = if i == 3 { col[3] } else { 100.0 };
-                hsv(col[0], col[1], col[2], col[3])
-            })
-            .collect();
-        let grad = gradient::Gradient::new(gradient::Colors::new_evenly_spaced(&steps, TileMode::Clamp, None), gradient::Interpolation::default());
-        let shader = gradient::shaders::linear_gradient((Point::new(t.left, t.top), Point::new(t.right, t.top)), &grad, None);
-        let mut gp = Paint::default();
-        gp.set_anti_alias(true);
-        gp.set_shader(shader);
-        if !enabled {
-            gp.set_alpha_f(0.35);
+    for (ci, col) in p.cols.iter().enumerate() {
+        let sw = r4(col.swatch);
+        let cx = col.default[0] as f32;
+        text(c, &col.title, cx, sw.bottom - 4.0 * s, 13.0 * s, TEXT, true);
+        swatch(c, sw, col.hsva, s);
+        if col.fill && col.hsva[3] <= 0.0 {
+            text(c, "none", sw.right + 6.0 * s, sw.bottom - 5.0 * s, 11.0 * s, DIM, false);
         }
-        c.draw_round_rect(t, 4.0 * s, 4.0 * s, &gp);
-        let f = (p.hsva[i] / HSVA_MAX[i]) as f32;
-        let kx = t.left + f * t.width();
-        c.draw_circle((kx, t.center_y()), 7.0 * s, &paint(rgba(0.10, 0.10, 0.11, 1.0)));
-        c.draw_circle((kx, t.center_y()), 5.5 * s, &paint(if enabled { TEXT } else { DIM }));
-        let fr = r4(p.fields[i]);
-        c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &paint(KEYBOX));
-        let editing = p.editing.as_ref().filter(|(k, _, _)| *k == i);
-        let val = match editing {
-            Some((_, t, _)) => t.clone(),
-            None => format!("{:.0}", p.hsva[i]),
-        };
-        if let Some((_, _, all)) = editing {
-            let mut b = paint(ACCENT);
-            b.set_style(PaintStyle::Stroke);
-            b.set_stroke_width(s);
-            c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &b);
-            if *all {
-                let w = text_w(&val, 13.0 * s, false);
-                c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s, fr.top + 4.0 * s, w + 2.0 * s, fr.height() - 8.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
+        eyedropper(c, r4(col.sample), hovering(col.sample, cursor), s);
+        for i in 0..4 {
+            let enabled = col.enabled(i, p.locked);
+            let t = r4(col.tracks[i]);
+            text(c, names[i], cx + 2.0 * s, t.center_y() + 5.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, true);
+            // The track shows what moving along it gives.
+            let steps: Vec<Color4f> = (0..=12)
+                .map(|k| {
+                    let f = k as f64 / 12.0;
+                    let mut cc = col.hsva;
+                    cc[i] = f * HSVA_MAX[i];
+                    if i == 0 {
+                        cc[1] = cc[1].max(60.0);
+                        cc[2] = cc[2].max(60.0);
+                    }
+                    cc[3] = if i == 3 { cc[3] } else { 100.0 };
+                    hsv(cc[0], cc[1], cc[2], cc[3])
+                })
+                .collect();
+            let grad = gradient::Gradient::new(gradient::Colors::new_evenly_spaced(&steps, TileMode::Clamp, None), gradient::Interpolation::default());
+            let shader = gradient::shaders::linear_gradient((Point::new(t.left, t.top), Point::new(t.right, t.top)), &grad, None);
+            let mut gp = Paint::default();
+            gp.set_anti_alias(true);
+            gp.set_shader(shader);
+            if !enabled {
+                gp.set_alpha_f(0.35);
+            }
+            if i == 3 {
+                checker(c, t, s * 0.6);
+            }
+            c.draw_round_rect(t, 4.0 * s, 4.0 * s, &gp);
+            let f = (col.hsva[i] / HSVA_MAX[i]) as f32;
+            let kx = t.left + f * t.width();
+            c.draw_circle((kx, t.center_y()), 7.0 * s, &paint(rgba(0.10, 0.10, 0.11, 1.0)));
+            c.draw_circle((kx, t.center_y()), 5.5 * s, &paint(if enabled { TEXT } else { DIM }));
+            let fr = r4(col.fields[i]);
+            c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &paint(KEYBOX));
+            let editing = p.editing.as_ref().filter(|(kc, k, _, _)| *kc == ci && *k == i);
+            let val = match editing {
+                Some((_, _, t, _)) => t.clone(),
+                None => format!("{:.0}", col.hsva[i]),
+            };
+            if let Some((_, _, _, all)) = editing {
+                let mut b = paint(ACCENT);
+                b.set_style(PaintStyle::Stroke);
+                b.set_stroke_width(s);
+                c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &b);
+                if *all {
+                    let w = text_w(&val, 13.0 * s, false);
+                    c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s, fr.top + 4.0 * s, w + 2.0 * s, fr.height() - 8.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
+                }
+            }
+            let w = text(c, &val, fr.left + 7.0 * s, fr.bottom - 7.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, false);
+            if editing.is_some() {
+                c.draw_line((fr.left + 8.0 * s + w, fr.top + 5.0 * s), (fr.left + 8.0 * s + w, fr.bottom - 5.0 * s), &paint(ACCENT));
             }
         }
-        let w = text(c, &val, fr.left + 8.0 * s, fr.bottom - 7.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, false);
-        if editing.is_some() {
-            c.draw_line((fr.left + 9.0 * s + w, fr.top + 5.0 * s), (fr.left + 9.0 * s + w, fr.bottom - 5.0 * s), &paint(ACCENT));
+        let d = r4(col.default);
+        c.draw_round_rect(d, 5.0 * s, 5.0 * s, &paint(if hovering(col.default, cursor) { rgba(0.30, 0.31, 0.33, 1.0) } else { rgba(0.22, 0.23, 0.25, 1.0) }));
+        let w = text_w("DEFAULT", 12.5 * s, true);
+        text(c, "DEFAULT", d.center_x() - w / 2.0, d.bottom - 10.0 * s, 12.5 * s, TEXT, true);
+    }
+}
+
+const LOUPE_R: f64 = 66.0;
+
+/// Where the loupe's circle goes: up and to the right of the pointer, turned round near the screen's
+/// edges.
+fn loupe_centre(cursor: V, screen: [f64; 4], s: f64) -> V {
+    let r = LOUPE_R * s;
+    let off = 22.0 * s + r;
+    let mut x = cursor.x + off;
+    let mut y = cursor.y - off;
+    if x + r > screen[2] - 4.0 * s {
+        x = cursor.x - off;
+    }
+    if y - r < screen[1] + 4.0 * s {
+        y = cursor.y + off;
+    }
+    V { x, y }
+}
+
+/// The loupe's box (with its label under it).
+pub fn loupe_rect(cursor: V, screen: [f64; 4], s: f64) -> [f64; 4] {
+    let c = loupe_centre(cursor, screen, s);
+    let r = LOUPE_R * s + 4.0 * s;
+    [c.x - r - 40.0 * s, c.y - r, c.x + r + 40.0 * s, c.y + r + 34.0 * s]
+}
+
+/// The eyedropper's loupe: the pixels round the pointer, large, the middle one (the one a click takes)
+/// framed, its colour written under it.
+pub fn loupe(c: &Canvas, l: &drawdoo_core::editor::Loupe, cursor: V, screen: [f64; 4], s: f64) {
+    let s32 = s as f32;
+    let ctr = loupe_centre(cursor, screen, s);
+    let r = (LOUPE_R * s) as f32;
+    let (cx, cy) = (ctr.x as f32, ctr.y as f32);
+    let n = l.n.max(1);
+    let cell = 2.0 * r / n as f32;
+    let circle = Rect::from_ltrb(cx - r, cy - r, cx + r, cy + r);
+    let mut shadow = paint(rgba(0.0, 0.0, 0.0, 0.45));
+    shadow.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, 5.0 * s32, None));
+    c.draw_circle((cx, cy + 2.0 * s32), r, &shadow);
+    c.save();
+    c.clip_rrect(RRect::new_oval(circle), None, true);
+    for row in 0..n {
+        for col in 0..n {
+            let Some(px) = l.rgb.get(row * n + col) else { continue };
+            let mut p = Paint::new(Color4f::new(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0), None);
+            p.set_anti_alias(false);
+            c.draw_rect(Rect::from_xywh(circle.left + col as f32 * cell, circle.top + row as f32 * cell, cell + 0.6, cell + 0.6), &p);
         }
     }
-    let d = r4(p.default);
-    let hover = cursor.x >= p.default[0] && cursor.x < p.default[0] + p.default[2] && cursor.y >= p.default[1] && cursor.y < p.default[1] + p.default[3];
-    c.draw_round_rect(d, 5.0 * s, 5.0 * s, &paint(if hover { rgba(0.30, 0.31, 0.33, 1.0) } else { rgba(0.22, 0.23, 0.25, 1.0) }));
-    let w = text_w("DEFAULT", 12.5 * s, true);
-    text(c, "DEFAULT", d.center_x() - w / 2.0, d.bottom - 10.0 * s, 12.5 * s, TEXT, true);
+    let mut grid = paint(rgba(0.5, 0.5, 0.5, 0.25));
+    grid.set_style(PaintStyle::Stroke);
+    grid.set_stroke_width(0.6 * s32);
+    for k in 1..n {
+        let o = k as f32 * cell;
+        c.draw_line((circle.left + o, circle.top), (circle.left + o, circle.bottom), &grid);
+        c.draw_line((circle.left, circle.top + o), (circle.right, circle.top + o), &grid);
+    }
+    // The middle pixel: framed black and white, so it shows on any colour.
+    let m = (n / 2) as f32;
+    let mid = Rect::from_xywh(circle.left + m * cell, circle.top + m * cell, cell, cell);
+    let mut outer = paint(rgba(0.0, 0.0, 0.0, 0.9));
+    outer.set_style(PaintStyle::Stroke);
+    outer.set_stroke_width(2.2 * s32);
+    c.draw_rect(mid.with_outset((1.2 * s32, 1.2 * s32)), &outer);
+    let mut inner = paint(rgba(1.0, 1.0, 1.0, 0.95));
+    inner.set_style(PaintStyle::Stroke);
+    inner.set_stroke_width(1.0 * s32);
+    c.draw_rect(mid, &inner);
+    c.restore();
+    let mut ring = paint(rgba(0.08, 0.08, 0.09, 0.95));
+    ring.set_style(PaintStyle::Stroke);
+    ring.set_stroke_width(3.0 * s32);
+    c.draw_circle((cx, cy), r, &ring);
+    let mut ring2 = paint(rgba(0.9, 0.9, 0.92, 0.9));
+    ring2.set_style(PaintStyle::Stroke);
+    ring2.set_stroke_width(1.2 * s32);
+    c.draw_circle((cx, cy), r - 1.5 * s32, &ring2);
+    // The colour, written.
+    if let Some(px) = l.centre() {
+        let h = drawdoo_core::editor::rgb_to_hsv(px[0], px[1], px[2]);
+        let label = format!("#{:02x}{:02x}{:02x}  H {:.0} S {:.0} V {:.0}", px[0], px[1], px[2], h[0], h[1], h[2]);
+        let size = 12.0 * s32;
+        let w = text_w(&label, size, false) + 30.0 * s32;
+        let bx = Rect::from_xywh(cx - w / 2.0, cy + r + 6.0 * s32, w, 24.0 * s32);
+        c.draw_round_rect(bx, 6.0 * s32, 6.0 * s32, &paint(PANEL));
+        c.draw_round_rect(Rect::from_xywh(bx.left + 6.0 * s32, bx.top + 6.0 * s32, 12.0 * s32, 12.0 * s32), 2.0 * s32, 2.0 * s32, &paint(Color4f::new(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0)));
+        text(c, &label, bx.left + 24.0 * s32, bx.bottom - 7.5 * s32, size, TEXT, false);
+    }
+}
+
+/// One row of a menu: hover band, key box, label.
+fn menu_row(c: &Canvas, it: &drawdoo_core::editor::MenuItem, cursor: V, label_col: Option<Color4f>, s32: f32) {
+    let row = r4(it.rect);
+    if hovering(it.rect, cursor) && it.enabled {
+        c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(HOVER));
+    }
+    let kb = Rect::from_xywh(row.left + 6.0 * s32, row.top + 4.0 * s32, row.height() - 8.0 * s32, row.height() - 8.0 * s32);
+    c.draw_round_rect(kb, 3.0 * s32, 3.0 * s32, &paint(KEYBOX));
+    let k = it.key.to_ascii_uppercase().to_string();
+    let kw = text_w(&k, 13.0 * s32, true);
+    text(c, &k, kb.center_x() - kw / 2.0, kb.bottom - 5.5 * s32, 13.0 * s32, if it.enabled { ACCENT } else { DIM }, true);
+    let col = if !it.enabled { DIM } else { label_col.unwrap_or(TEXT) };
+    text(c, &it.label, kb.right + 9.0 * s32, row.bottom - 9.5 * s32, 13.0 * s32, col, false);
+}
+
+/// F4: the defaults of new objects.
+pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, cursor: V) {
+    let s = p.scale as f32;
+    let r = r4(p.rect);
+    panel(c, r, s);
+    text(c, "Defaults of new objects", r.left + 14.0 * s, r.top + 23.0 * s, 14.0 * s, TEXT, true);
+    let hint = "F4 or Esc closes";
+    let hw = text_w(hint, 11.0 * s, false);
+    text(c, hint, r.right - 14.0 * s - hw, r.top + 22.0 * s, 11.0 * s, DIM, false);
+    for it in &p.items {
+        let armed = it.key == 'r' && p.armed;
+        menu_row(c, it, cursor, armed.then_some(ACCENT), s);
+    }
+    // The vary slider.
+    let t = r4(p.track);
+    text(c, "Vary each new object's colour from its kind's default", t.left, t.top - 8.0 * s, 12.5 * s, TEXT, false);
+    c.draw_round_rect(t, 4.0 * s, 4.0 * s, &paint(rgba(0.25, 0.26, 0.28, 1.0)));
+    let kx = t.left + p.vary as f32 * t.width();
+    c.draw_round_rect(Rect::from_ltrb(t.left, t.top, kx.max(t.left + 0.1), t.bottom), 4.0 * s, 4.0 * s, &paint(rgba(0.98, 0.92, 0.55, 0.65)));
+    c.draw_circle((kx, t.center_y()), 7.0 * s, &paint(rgba(0.10, 0.10, 0.11, 1.0)));
+    c.draw_circle((kx, t.center_y()), 5.5 * s, &paint(TEXT));
+    let val = format!("{:.0} %", p.vary * 100.0);
+    text(c, &val, t.right + 12.0 * s, t.bottom + 1.0 * s, 13.0 * s, TEXT, true);
+    // Each kind's default colour (and, with "vary" up, a few of the colours it gives).
+    for (g, col, rr) in &p.swatches {
+        let b = r4(*rr);
+        checker(c, b, s);
+        let bands = if p.vary > 0.0 { 5 } else { 1 };
+        let bw = b.width() / bands as f32;
+        c.save();
+        c.clip_rrect(RRect::new_rect_xy(b, 4.0 * s, 4.0 * s), None, true);
+        for k in 0..bands {
+            let cc = if k == 0 { *col } else { drawdoo_core::editor::vary_color(*col, p.vary, k as u64 * 7 + 3) };
+            c.draw_rect(Rect::from_xywh(b.left + k as f32 * bw, b.top, bw + 0.5, b.height()), &paint(hsv(cc[0], cc[1], cc[2], cc[3])));
+        }
+        c.restore();
+        let mut ring = paint(BORDER);
+        ring.set_style(PaintStyle::Stroke);
+        ring.set_stroke_width(s);
+        c.draw_round_rect(b, 4.0 * s, 4.0 * s, &ring);
+        let label = g.short();
+        let lw = text_w(label, 11.0 * s, false);
+        text(c, label, b.center_x() - lw / 2.0, b.bottom + 14.0 * s, 11.0 * s, DIM, false);
+    }
+}
+
+/// F1: the recent files, newest first.
+pub fn recent_menu(c: &Canvas, m: &drawdoo_core::editor::RecentMenu, cursor: V) {
+    let s = m.scale as f32;
+    let r = r4(m.rect);
+    panel(c, r, s);
+    let title = format!("Recent drawdoos ({})", m.files.len());
+    text(c, &title, r.left + 14.0 * s, r.top + 23.0 * s, 14.0 * s, TEXT, true);
+    let l = r4(m.list);
+    let hover = m.row_at(cursor);
+    c.save();
+    c.clip_rect(l, None, true);
+    let row_h = m.row_h as f32;
+    let first = (m.scroll / m.row_h).floor().max(0.0) as usize;
+    let size = 13.0 * s;
+    for i in first..m.files.len() {
+        let y = l.top + i as f32 * row_h - m.scroll as f32;
+        if y > l.bottom {
+            break;
+        }
+        let f = &m.files[i];
+        let row = Rect::from_xywh(l.left, y, l.width(), row_h);
+        if hover == Some(i) || i == m.at {
+            c.draw_round_rect(row, 5.0 * s, 5.0 * s, &paint(if hover == Some(i) { HOVER } else { rgba(1.0, 1.0, 1.0, 0.06) }));
+        }
+        let right = format!("{} · {} object{}", f.when, f.objects, if f.objects == 1 { "" } else { "s" });
+        let rw = text_w(&right, 11.5 * s, false);
+        text(c, &right, row.right - 10.0 * s - rw, row.bottom - 8.5 * s, 11.5 * s, DIM, false);
+        // The name, cut to fit.
+        let room = row.width() - rw - 40.0 * s;
+        let mut name = f.name.clone();
+        while text_w(&name, size, f.current) > room && name.chars().count() > 4 {
+            name.pop();
+            if text_w(&format!("{name}…"), size, f.current) <= room {
+                name.push('…');
+                break;
+            }
+        }
+        if f.current {
+            c.draw_circle((row.left + 10.0 * s, row.center_y()), 3.2 * s, &paint(ACCENT));
+        }
+        text(c, &name, row.left + 20.0 * s, row.bottom - 8.5 * s, size, if f.current { ACCENT } else { TEXT }, f.current);
+    }
+    c.restore();
+    if m.max_scroll > 0.0 {
+        let frac = (l.height() / (l.height() + m.max_scroll as f32)).clamp(0.08, 1.0);
+        let th = l.height() * frac;
+        let ty = l.top + (l.height() - th) * (m.scroll / m.max_scroll) as f32;
+        c.draw_round_rect(Rect::from_xywh(r.right - 7.0 * s, ty, 4.0 * s, th), 2.0 * s, 2.0 * s, &paint(rgba(0.8, 0.8, 0.82, 0.55)));
+    }
+    let foot = "Click or Enter opens · Up / Down · Wheel scrolls · F1 or Esc closes";
+    text(c, foot, r.left + 14.0 * s, r.bottom - 9.0 * s, 11.0 * s, DIM, false);
 }
 
 pub fn text_field(c: &Canvas, t: &TextField, s: f64) {

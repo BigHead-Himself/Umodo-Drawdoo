@@ -127,8 +127,9 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
     // An arrow's head, so it reads as one: fine pixels filling its outline (about a twelfth of its
     // length), solid, ringed by a dark pixel outline as pixel-art sprites are, with a cyan and a
     // magenta copy split off to either side and an offset colour now and then: glitchy, yet clearly a
-    // head. The shaft's bigger pixels stop at its outline.
-    if let Some(h) = g.head {
+    // head. The shaft's bigger pixels stop at its outline. Its base (from barb to barb) is twice as
+    // long as a smooth arrow's: pixels blur a narrow head into the shaft.
+    if let Some(h) = g.head.map(|h| h.widened(2.0)) {
         let poly = h.outline();
         cells.retain(|&(cx, cy, c, _)| !geom::in_polygon(&poly, v((cx as f64 + 0.5) * c, (cy as f64 + 0.5) * c)));
         let shaft_c = cell_of(o.points.last().map(|p| p.thickness).unwrap_or(2.0 * s), s);
@@ -252,7 +253,7 @@ mod tests {
 
     fn line(id: u64, pts: &[(f64, f64)], thick: f64) -> Object {
         let mut o = Object::new(id, Kind::Line, 0);
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64 + 1, x, y, thickness: thick, curvature: 0.0, created: 0, modified: 0 }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64 + 1, x, y, thickness: thick, curvature: 0.0, created: 0, modified: 0, even: false }).collect();
         o
     }
 
@@ -289,6 +290,15 @@ mod tests {
         assert!(px.iter().filter(|p| (p.w - shaft_c.round()).abs() < 0.01 && p.angle == 0.0 && p.color[3] > 99.0).all(|p| !geom::in_polygon(&poly, v(p.x, p.y))));
         // A cyan and a magenta copy split off it.
         assert!(px.iter().any(|p| p.color[0] == 185.0) && px.iter().any(|p| p.color[0] == 305.0));
+        // Its base twice as long as the smooth head's: head pixels reach past the smooth head's barbs.
+        let half = h.left.dist(h.right) / 2.0;
+        let reach = head_px_reach(&px, shaft_c, h.tip.y);
+        assert!(reach > 1.6 * half && reach < 2.2 * half, "{reach} vs {half}");
+    }
+
+    /// How far the head's solid small pixels reach across the arrow (which runs along y = `axis_y`).
+    fn head_px_reach(px: &[Pix], shaft_c: f64, axis_y: f64) -> f64 {
+        px.iter().filter(|p| p.w < shaft_c - 0.5 && p.color[3] > 99.0 && p.x > 440.0).map(|p| (p.y - axis_y).abs()).fold(0.0, f64::max)
     }
 
     #[test]

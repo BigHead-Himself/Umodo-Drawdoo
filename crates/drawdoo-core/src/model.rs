@@ -17,6 +17,14 @@ pub struct Point {
     pub curvature: f64,
     pub created: i64,
     pub modified: i64,
+    /// Even corners (key 4): the curve reaches as far along both sides of the
+    /// point, by the shorter side (`geom::GPt::even`). Free corners when false.
+    #[serde(rename = "even_corners", default, skip_serializing_if = "is_false")]
+    pub even: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Point {
@@ -76,7 +84,8 @@ pub struct Object {
     pub arrow: bool,
     /// Hue 0-360, saturation, value, alpha 0-100.
     pub color: [f64; 4],
-    /// Reserved for Curator's masks: none for now.
+    /// The colour inside a closed shape (HSVA, like `color`), drawn under its
+    /// stroke; None: nothing (see-through). Set in the colour panel's second column.
     #[serde(default)]
     pub fill: Option<[f64; 4]>,
     pub created: i64,
@@ -99,7 +108,7 @@ impl Object {
     }
 
     pub fn gpts(&self) -> Vec<GPt> {
-        self.points.iter().map(|p| GPt { p: p.p(), thick: p.thickness, curv: p.curvature }).collect()
+        self.points.iter().map(|p| GPt { p: p.p(), thick: p.thickness, curv: p.curvature, even: p.even }).collect()
     }
 
     /// How many edges (curves between neighbouring points) it has.
@@ -336,6 +345,7 @@ pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, 
                             curvature: gp.curv,
                             created: from.map(|p| p.created).unwrap_or(now),
                             modified: now,
+                            even: gp.even,
                         }
                     })
                     .collect();
@@ -567,7 +577,7 @@ mod tests {
     fn obj(closed: bool, pts: &[(f64, f64)]) -> Object {
         let mut o = Object::new(1, if closed { Kind::Rectangle } else { Kind::Line }, 0);
         o.closed = closed;
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: 10 + i as u64, x, y, thickness: 2.0, curvature: 0.0, created: 0, modified: 0 }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: 10 + i as u64, x, y, thickness: 2.0, curvature: 0.0, created: 0, modified: 0, even: false }).collect();
         o
     }
 

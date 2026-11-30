@@ -17,6 +17,15 @@ pub struct Store {
     pub dir: PathBuf,
 }
 
+/// A file in the recent files menu (F1).
+#[derive(Clone, Debug)]
+pub struct Recent {
+    pub name: String,
+    pub path: PathBuf,
+    pub modified: std::time::SystemTime,
+    pub objects: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub number: u64,
@@ -54,6 +63,35 @@ impl Store {
             }
         }
         out.sort_by_key(|e| e.number);
+        out
+    }
+
+    /// The most recently changed drawdoos, newest first, at most `limit` (only those files are read).
+    pub fn recent(&self, limit: usize) -> Vec<Recent> {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let mut all: Vec<(std::time::SystemTime, PathBuf)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                let fname = p.file_name()?.to_str()?.to_string();
+                if !fname.ends_with(".json") || fname.ends_with(".ops.json") || fname == "state.json" {
+                    return None;
+                }
+                Some((e.metadata().ok()?.modified().ok()?, p))
+            })
+            .collect();
+        all.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut out = Vec::new();
+        for (modified, path) in all {
+            if out.len() >= limit {
+                break;
+            }
+            let Ok(text) = fs::read_to_string(&path) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+            let (Some(_), Some(name)) = (v.get("number").and_then(|n| n.as_u64()), v.get("name").and_then(|n| n.as_str())) else { continue };
+            let objects = v.get("objects").and_then(|o| o.as_array()).map(|a| a.len()).unwrap_or(0);
+            out.push(Recent { name: name.to_string(), path, modified, objects });
+        }
         out
     }
 

@@ -31,7 +31,7 @@ mod store;
 mod sys;
 mod targets;
 
-use drawdoo_core::editor::{self as ed, Art, Effect, Editor, FileNav, Input, NewColor, Ui};
+use drawdoo_core::editor::{self as ed, Art, Effect, Editor, FileNav, Input, Ui};
 use drawdoo_core::model::{Monitor, Space};
 use layers::{Layer, Painter};
 use serde::Deserialize;
@@ -57,6 +57,20 @@ thread_local! {
     static BITS: Cell<u32> = const { Cell::new(0) };
     /// A recodoo records until this Unix ms (command 20 pushes it on, 21 ends it).
     static REC_UNTIL: Cell<i64> = const { Cell::new(0) };
+}
+
+/// The eyedropper's loupe: this many pixels across.
+const LOUPE_N: i32 = 15;
+
+/// "5 min ago", "3 h ago", "2 days ago": when a file last changed (the recent files menu).
+fn ago(t: std::time::SystemTime) -> String {
+    let secs = std::time::SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
+    match secs {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 48 * 3600 => format!("{} h ago", s / 3600),
+        s => format!("{} days ago", s / 86400),
+    }
 }
 
 /// How long one "recording" (command 20) lasts without the next.
@@ -109,7 +123,6 @@ struct Settings {
     arrow_thickness: f64,
     rect_curvature: f64,
     handle_step: f64,
-    extend_curvature: f64,
     bar_height: f64,
     batch_radius: f64,
     fit_tolerance: f64,
@@ -139,7 +152,6 @@ impl Default for Settings {
             arrow_thickness: c.arrow_thickness,
             rect_curvature: c.rect_curvature,
             handle_step: c.handle_step,
-            extend_curvature: c.extend_curvature,
             bar_height: c.bar_height,
             batch_radius: c.batch_radius,
             fit_tolerance: c.fit_tolerance,
@@ -157,11 +169,10 @@ const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes
 # extend_zone: 36        # an end's insert zone (beyond its selection zone)
 # curve_zone: 36         # a curve's insert zone
 # show_zone: 70          # unselected points show within this distance of the pointer
-# thickness: 2           # new lines and shapes
-# arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %)
-# rect_curvature: 0.15   # D's corners
+# thickness: 2           # new lines and shapes, until F4 sets other defaults
+# arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %), until F4 sets another
+# rect_curvature: 0.15   # D's and S's corners, until F4 sets others
 # handle_step: 0.04      # the wheel's handle, per notch, of the segment's length
-# extend_curvature: 1    # an end a line is extended from (it becomes a middle point; -1 pinched to 1 smooth)
 # bar_height: 300        # the popup bar
 # batch_radius: 40       # C's circle
 # fit_tolerance: 4       # free-hand lines: how far the fitted curve may stray from the stroke
@@ -182,7 +193,6 @@ impl Settings {
             arrow_thickness: self.arrow_thickness,
             rect_curvature: self.rect_curvature,
             handle_step: self.handle_step,
-            extend_curvature: self.extend_curvature,
             bar_height: self.bar_height,
             batch_radius: self.batch_radius,
             fit_tolerance: self.fit_tolerance,
@@ -361,8 +371,8 @@ struct App {
     sel_check_at: Instant,
     /// The cheat sheet laid out for (screen, side, scale).
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
-    /// The settings last saved (names, the artistic look, new objects' colour, the padlock): prefs.json.
-    views: (bool, Art, NewColor, bool),
+    /// The settings last saved (names, the artistic look, the padlock, F4's defaults): prefs.json.
+    views: (bool, Art, bool, ed::Defaults),
     /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
     rec_shown: bool,
 }
@@ -402,16 +412,18 @@ impl App {
         };
         let mut editor = Editor::new(doc, ops, settings.editor());
         editor.now = now;
-        // The settings stay as they were left (Space+N names, F5 / F6 looks, F4 colours, the padlock).
+        // The settings stay as they were left (Space+N names, F5 / F6 looks, the padlock, F4's defaults).
         let prefs: Value = std::fs::read_to_string(app_dir.join("prefs.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         editor.names = prefs["names"].as_bool().unwrap_or(false);
         editor.art = match prefs["art"].as_str() {
             Some(w) => Art::from_word(w),
             None => if prefs["artistic"].as_bool().unwrap_or(false) { Art::Glitch } else { Art::None },
         };
-        editor.new_color = NewColor::from_word(prefs["new_color"].as_str().unwrap_or("default"));
         editor.color_locked = prefs["color_locked"].as_bool().unwrap_or(true);
-        let views = (editor.names, editor.art, editor.new_color, editor.color_locked);
+        if let Ok(d) = serde_json::from_value::<ed::Defaults>(prefs["defaults"].clone()) {
+            editor.set_defaults(d);
+        }
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone());
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
         let (w, h) = (draw.w, draw.h);
@@ -462,11 +474,14 @@ impl App {
         self.store.event(sys::now_ms(), ev, &self.editor.doc, extra);
     }
 
-    /// Names (Space+N), the artistic look (F5, F6), new objects' colour (F4) or the padlock changed:
-    /// kept in prefs.json, told to Mindoo.
+    /// Names (Space+N), the artistic look (F5, F6), the padlock or F4's defaults changed: kept in
+    /// prefs.json, told to Mindoo (not while a slider is still being dragged).
     fn views_changed(&mut self) {
         let e = &self.editor;
-        let now = (e.names, e.art, e.new_color, e.color_locked);
+        if e.busy() {
+            return;
+        }
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone());
         if now == self.views {
             return;
         }
@@ -476,11 +491,11 @@ impl App {
         if now.1 != self.views.1 {
             self.event("artistic", json!({"on": now.1 != Art::None, "look": now.1.word()}));
         }
-        if now.2 != self.views.2 {
-            self.event("new-colour", json!({"mode": now.2.word()}));
+        if now.3 != self.views.3 {
+            self.event("defaults", json!({"defaults": now.3}));
         }
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3});
         self.views = now;
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "new_color": now.2.word(), "color_locked": now.3});
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
     }
@@ -535,7 +550,7 @@ impl App {
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
             "objects": d.objects.len(), "t": sys::now_ms(), "artistic": art != Art::None, "art": art.word(), "names": self.editor.names,
-            "recording": self.rec_shown, "new_color": self.editor.new_color.word(),
+            "recording": self.rec_shown, "vary": self.editor.defaults.vary,
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
@@ -716,6 +731,43 @@ impl App {
         }
     }
 
+    /// A file chosen in the recent files menu (F1).
+    fn open_path(&mut self, path: &Path) {
+        self.flush();
+        match self.store.load(path) {
+            Ok((doc, ops)) => self.switch_to(doc, ops),
+            Err(e) => self.editor.toast(format!("Could not open {}: {e}", path.display()), 3000),
+        }
+    }
+
+    /// F1: the most recent files, for the editor's menu.
+    fn list_recent(&mut self) {
+        self.flush();
+        let cur = (self.editor.doc.number != 0).then(|| self.store.snapshot_path(&self.editor.doc.name));
+        let files = self
+            .store
+            .recent(100)
+            .into_iter()
+            .map(|r| ed::RecentFile { current: cur.as_ref() == Some(&r.path), name: r.name, path: r.path.display().to_string(), when: ago(r.modified), objects: r.objects })
+            .collect();
+        self.editor.show_recent(files);
+    }
+
+    /// The eyedropper: the pixels round the pointer, captured whenever it moved.
+    fn update_loupe(&mut self) {
+        if !self.editor.sampling() {
+            return;
+        }
+        let (x, y) = (self.editor.cursor.x.round() as i32, self.editor.cursor.y.round() as i32);
+        if self.editor.loupe.as_ref().is_some_and(|l| l.at == (x, y)) {
+            return;
+        }
+        if let Some(rgb) = sys::screen_pixels(x, y, LOUPE_N) {
+            self.editor.loupe = Some(ed::Loupe { n: LOUPE_N as usize, at: (x, y), rgb });
+            self.editor.dirty = true;
+        }
+    }
+
     fn rename_file(&mut self, wanted: &str) {
         let old = self.editor.doc.name.clone();
         match self.store.rename(&self.editor.doc, wanted) {
@@ -846,6 +898,8 @@ impl App {
                     self.update_screen_at(x, y);
                     self.editor.input(Input::Move { x: x as f64, y: y as f64 });
                 }
+                // The eyedropper takes what is under the pointer as the button goes down.
+                self.update_loupe();
                 self.editor.input(Input::Button { b, down });
             }
             Raw::Move { x, y } => {
@@ -892,6 +946,8 @@ impl App {
                 Effect::Targets(ids) => self.look_up(ids),
                 Effect::Deactivate { hide } => self.deactivate(hide),
                 Effect::OpenFile(nav) => self.open_file(nav),
+                Effect::ListRecent => self.list_recent(),
+                Effect::OpenPath(p) => self.open_path(Path::new(&p)),
                 Effect::RenameFile(name) => self.rename_file(&name),
             }
         }
@@ -1241,12 +1297,20 @@ impl App {
         }
         let ui_rect = match &e.ui {
             Ui::Align(m) => Some(m.rect),
+            // The eyedropper: the panel is hidden, the loupe follows the pointer.
+            Ui::Color(p) if p.sampling.is_some() => None,
             Ui::Color(p) => Some(p.rect),
             Ui::Text(t) => Some(t.rect),
+            Ui::Defaults(p) => Some(p.rect),
+            Ui::Recent(m) => Some(m.rect),
             Ui::None => None,
         };
         if let Some(r) = ui_rect {
             dyn_rect = rect_union(dyn_rect, [r[0] - 16.0 * s, r[1] - 16.0 * s, r[0] + r[2] + 16.0 * s, r[1] + r[3] + 18.0 * s]);
+        }
+        let loupe = if e.sampling() { e.loupe.clone() } else { None };
+        if loupe.is_some() {
+            dyn_rect = rect_union(dyn_rect, render::loupe_rect(e.cursor, e.screen, s));
         }
         let toast = e.toast.as_ref().map(|(t, _)| t.clone());
         if let Some(t) = &toast {
@@ -1288,8 +1352,15 @@ impl App {
             }
             match &e.ui {
                 Ui::Align(m) => render::menu(c, m, cursor, s),
+                Ui::Color(p) if p.sampling.is_some() => {
+                    if let Some(l) = &loupe {
+                        render::loupe(c, l, cursor, e.screen, s);
+                    }
+                }
                 Ui::Color(p) => render::color_panel(c, p, cursor),
                 Ui::Text(t) => render::text_field(c, t, s),
+                Ui::Defaults(p) => render::defaults_panel(c, p, cursor),
+                Ui::Recent(m) => render::recent_menu(c, m, cursor),
                 Ui::None => {}
             }
             if let Some(t) = &toast {
@@ -1338,6 +1409,7 @@ impl App {
                     self.input(raw);
                     self.effects();
                 }
+                self.update_loupe();
                 self.views_changed();
             }
             if targets_ready {
@@ -1380,6 +1452,10 @@ fn key_code(name: &str) -> Option<u16> {
         "f4" => ed::vk::F4,
         "f5" => ed::vk::F5,
         "f6" => ed::vk::F6,
+        "up" => ed::vk::UP,
+        "down" => ed::vk::DOWN,
+        "left" => ed::vk::LEFT,
+        "right" => ed::vk::RIGHT,
         _ => return None,
     })
 }
@@ -1421,6 +1497,8 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
         }
         app.editor.input(ev);
         app.effects();
+        app.update_loupe();
+        app.views_changed();
     };
     for line in text.lines() {
         let w: Vec<&str> = line.split_whitespace().collect();

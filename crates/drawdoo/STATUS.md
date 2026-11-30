@@ -204,3 +204,18 @@ Decisions taken without asking (the user should know):
 
 - One window pair per screen; focus fallback for administrator windows.
 - Curator and Ideator hosting `drawdoo-core`.
+
+## Fifth round (2026-11-30, persist-m): the user's 12 points + clearer cheat sheet (IN PROGRESS)
+
+Request: 1 an extension takes the curvature of the point before the end it grows from (insertion: unchanged, the
+user withdrew "average of the neighbours"); 2 1/2/3/4/E/R while extending or inserting, the selection stays after an
+extension; 3 Ctrl+LButton / Shift+LButton in an insert zone: new point at curvature 0 / 1; 4 F1 recent files menu
+(100, scrolls); 5 F2 = N; 6 key 4: free / even corners (even = both sides by the shorter one; D and S default even);
+7 F4 defaults panel (active object as default for its kind / everywhere, vary slider, reset); 8 colour panel: line
+column (60 %) + inside (fill) column for closed shapes, alpha 0 by default, fills under every look; 9 eyedropper
+with a loupe; 10 glitch arrow heads twice as wide; 11 scribbles: smooth faint tries twice as long, confident lines
+twice as thick and more opaque, bundles close to a point where the stroke thins; 12 Alt+A / Alt+LButton on a point:
+only it. Mid-task: the cheat sheet's entries rewritten to be unambiguous (e.g. Alt+Q).
+
+Code state: all of it written (core + host build). Next: tests (old F4 test, new ones), replay shots, install,
+README, commit.

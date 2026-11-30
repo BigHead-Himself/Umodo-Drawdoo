@@ -98,10 +98,15 @@ pub struct GPt {
     pub p: V,
     pub thick: f64,
     pub curv: f64,
+    /// Even corners: the curve through the point reaches as far along both of
+    /// its sides, by the shorter one (a rounded rectangle's corners all look
+    /// alike, round, not stretched along the longer side). Free corners (false):
+    /// each side by its own length, so a rectangle at curvature 1 is its ellipse.
+    pub even: bool,
 }
 
 pub fn gpt(x: f64, y: f64, thick: f64, curv: f64) -> GPt {
-    GPt { p: v(x, y), thick, curv }
+    GPt { p: v(x, y), thick, curv, even: false }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,13 +246,20 @@ pub fn corners(pts: &[GPt]) -> Vec<Corner> {
             // A spike: the edges leave the point along the corner's bisector, into the corner.
             let ax = (ua + ub).norm();
             let k = -curv * PINCH;
-            let h_in = p.p + ax * (k * (a.p - p.p).dot(ax).max(0.0));
-            let h_out = p.p + ax * (k * (b.p - p.p).dot(ax).max(0.0));
+            let (mut ka, mut kb) = ((a.p - p.p).dot(ax).max(0.0), (b.p - p.p).dot(ax).max(0.0));
+            if p.even {
+                ka = ka.min(kb);
+                kb = ka;
+            }
+            let h_in = p.p + ax * (k * ka);
+            let h_out = p.p + ax * (k * kb);
             let pinch = (ax.len() > 0.0).then_some((h_in, h_out));
             out.push(Corner { s: p.p, q: p.p, e: p.p, w: 1.0, ws: p.thick, wq: p.thick, we: p.thick, turn: std::f64::consts::PI - angle, curv, pinch });
             continue;
         }
-        let (da, db) = corner_reach(curv, la / 2.0, lb / 2.0);
+        // Even corners: both sides reach by the shorter one (a round corner, however long the other side).
+        let (ha, hb) = if p.even { (la.min(lb) / 2.0, la.min(lb) / 2.0) } else { (la / 2.0, lb / 2.0) };
+        let (da, db) = corner_reach(curv, ha, hb);
         let s = p.p + ua * da;
         let e = p.p + ub * db;
         let ws = p.thick + (a.thick - p.thick) * if la > 0.0 { da / la } else { 0.0 };
@@ -297,13 +309,24 @@ fn through(pts: &[GPt], i: usize) -> V {
 fn handles(pts: &[GPt], i: usize) -> (V, V) {
     let (a, p, b) = (pts[i - 1].p, pts[i].p, pts[i + 1].p);
     let c = pts[i].curv.clamp(-1.0, 1.0);
+    let even = pts[i].even;
     if c >= 0.0 {
         let d = through(pts, i);
-        return (p - d * (c * (p - a).len() / 3.0), p + d * (c * (b - p).len() / 3.0));
+        let (mut la, mut lb) = ((p - a).len(), (b - p).len());
+        if even {
+            la = la.min(lb);
+            lb = la;
+        }
+        return (p - d * (c * la / 3.0), p + d * (c * lb / 3.0));
     }
     let ax = pinch_axis(a, p, b);
     let k = -c * PINCH;
-    (p + ax * (k * (a - p).dot(ax).max(0.0)), p + ax * (k * (b - p).dot(ax).max(0.0)))
+    let (mut ka, mut kb) = ((a - p).dot(ax).max(0.0), (b - p).dot(ax).max(0.0));
+    if even {
+        ka = ka.min(kb);
+        kb = ka;
+    }
+    (p + ax * (k * ka), p + ax * (k * kb))
 }
 
 fn open_pieces(pts: &[GPt]) -> Vec<Seg> {
@@ -446,6 +469,13 @@ impl Head {
             }
         }
         out
+    }
+
+    /// The same head with its base (the back, from barb to barb) `k` times as long: the glitch look
+    /// draws its heads twice as wide, so their pixels still read as a head.
+    pub fn widened(&self, k: f64) -> Head {
+        let back = (self.left + self.right) * 0.5;
+        Head { tip: self.tip, left: back + (self.left - back) * k, right: back + (self.right - back) * k, base: self.base }
     }
 
     /// Whether `q` lies inside the outline.
@@ -808,7 +838,7 @@ pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64, smooth_px:
     let mut q = smooth(&resample(raw, 1.5), 3);
     let n = q.len();
     if n < 2 {
-        return q.iter().map(|&p| GPt { p, thick, curv: 0.0 }).collect();
+        return q.iter().map(|&p| GPt { p, thick, curv: 0.0, even: false }).collect();
     }
     let m = 4;
     let turn = turning(&q, m);
@@ -848,7 +878,7 @@ pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64, smooth_px:
     }
     let q = q;
     let is_corner = |k: usize| corners.contains(&k);
-    let build = |idx: &[usize]| -> Vec<GPt> { idx.iter().map(|&k| GPt { p: q[k], thick, curv: if is_corner(k) { 0.0 } else { 1.0 } }).collect() };
+    let build = |idx: &[usize]| -> Vec<GPt> { idx.iter().map(|&k| GPt { p: q[k], thick, curv: if is_corner(k) { 0.0 } else { 1.0 }, even: false }).collect() };
     loop {
         let pts = build(&chosen);
         let fitted = flatten(&open_pieces(&pts), 1.0);
@@ -908,7 +938,7 @@ pub fn closed_run_to_open(pts: &[GPt], a: usize, b: usize) -> Vec<(GPt, Option<u
         if c.sharp() {
             // A spike stays a pinch (an open curve's negative curvature is the same cusp).
             let curv = if c.pinch.is_some() { c.curv } else { 0.0 };
-            push(GPt { p: c.q, thick: c.wq, curv }, Some(i), out);
+            push(GPt { p: c.q, thick: c.wq, curv, even: pts[i].even }, Some(i), out);
             return;
         }
         let k = ((c.turn * (t1 - t0)).abs() / 15f64.to_radians()).ceil().max(1.0) as usize;
@@ -918,7 +948,7 @@ pub fn closed_run_to_open(pts: &[GPt], a: usize, b: usize) -> Vec<(GPt, Option<u
             if (t <= 1e-9 && line_before(i)) || (t >= 1.0 - 1e-9 && line_after(i)) {
                 curv = 0.0;
             }
-            push(GPt { p: c.at(t), thick: c.width(t), curv }, None, out);
+            push(GPt { p: c.at(t), thick: c.width(t), curv, even: pts[i].even }, None, out);
         }
     };
     portion(a, 0.5, 1.0, &mut out);
@@ -1085,6 +1115,38 @@ mod tests {
         // The tip is rounded: the outline does not quite reach it.
         let reach = h.outline().iter().map(|p| p.x).fold(f64::MIN, f64::max);
         assert!(reach < 300.0 - 0.2 && reach > 300.0 - 0.07 * len, "{reach}");
+    }
+
+    #[test]
+    fn even_corners_round_both_sides_alike() {
+        // A 400 x 200 rectangle at full curvature: free corners give its ellipse; even ones a stadium
+        // (round ends 200 across, the long sides straight between them).
+        let mut pts = rect(0.0, 0.0, 400.0, 200.0, 1.0);
+        for p in &mut pts {
+            p.even = true;
+        }
+        let s = samples(&pts, true, 0.2);
+        let top: Vec<&Sample> = s.iter().filter(|x| x.p.x > 105.0 && x.p.x < 295.0 && x.p.y < 100.0).collect();
+        assert!(!top.is_empty() && top.iter().all(|x| x.p.y.abs() < 1e-6));
+        for x in s.iter().filter(|x| x.p.x < 100.0) {
+            assert!(((x.p - v(100.0, 100.0)).len() - 100.0).abs() < 1e-6, "{:?}", x.p);
+        }
+        // Half rounded: even corners reach as far along both sides; free ones further along the longer.
+        let mut half = rect(0.0, 0.0, 400.0, 200.0, 0.5);
+        for p in &mut half {
+            p.even = true;
+        }
+        let c = corners(&half)[0];
+        assert!((c.s.dist(v(0.0, 0.0)) - c.e.dist(v(0.0, 0.0))).abs() < 1e-9);
+        let free = corners(&rect(0.0, 0.0, 400.0, 200.0, 0.5))[0];
+        assert!((free.s.dist(v(0.0, 0.0)) - free.e.dist(v(0.0, 0.0))).abs() > 10.0);
+        // An open curve: even handles are as long on both sides, by the shorter chord.
+        let mut open = vec![gpt(0.0, 0.0, 2.0, 1.0), gpt(100.0, 0.0, 2.0, 1.0), gpt(400.0, 100.0, 2.0, 1.0)];
+        open[1].even = true;
+        let segs = pieces(&open, false);
+        let (Piece::Cubic(_, _, h_in, p1), Piece::Cubic(_, h_out, _, _)) = (segs[0].piece, segs[1].piece) else { panic!() };
+        assert!(((h_in - p1).len() - (h_out - p1).len()).abs() < 1e-9);
+        assert!(((h_in - p1).len() - 100.0 / 3.0).abs() < 1e-9);
     }
 
     #[test]

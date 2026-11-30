@@ -211,6 +211,43 @@ pub fn key_text(vkc: u16, held: &std::collections::HashSet<u16>) -> Option<Strin
     }
 }
 
+/// `n` x `n` pixels of the screen as it is shown (layered windows such as Drawdoo's drawing
+/// included; its editing window, left out of captures, not), centred on (x, y): red, green, blue,
+/// rows top first. For the eyedropper.
+pub fn screen_pixels(x: i32, y: i32, n: i32) -> Option<Vec<[u8; 3]>> {
+    use windows_sys::Win32::Graphics::Gdi as G;
+    unsafe {
+        let screen = G::GetDC(std::ptr::null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let mem = G::CreateCompatibleDC(screen);
+        let mut info: G::BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<G::BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = n;
+        info.bmiHeader.biHeight = -n;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = G::BI_RGB;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = G::CreateDIBSection(mem, &info, G::DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let mut out = None;
+        if !dib.is_null() && !bits.is_null() {
+            let old = G::SelectObject(mem, dib);
+            let rop = if std::env::var_os("DRAWDOO_NO_CAPTUREBLT").is_some() { G::SRCCOPY } else { G::SRCCOPY | G::CAPTUREBLT };
+            if G::BitBlt(mem, 0, 0, n, n, screen, x - n / 2, y - n / 2, rop) != 0 {
+                let px = std::slice::from_raw_parts(bits as *const u8, (n * n * 4) as usize);
+                out = Some(px.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).collect());
+            }
+            G::SelectObject(mem, old);
+            G::DeleteObject(dib);
+        }
+        G::DeleteDC(mem);
+        G::ReleaseDC(std::ptr::null_mut(), screen);
+        out
+    }
+}
+
 pub fn message_box(text: &str) {
     let t = wide(text);
     let c = wide("Drawdoo");

@@ -46,8 +46,16 @@ pub fn looks_like(o: &Object) -> String {
             let tilt = ((tilt + 45.0).rem_euclid(90.0)) - 45.0;
             let turned = if tilt.abs() > 1.0 { format!(", turned {:.0}°", tilt) } else { String::new() };
             let size = if square { format!("{:.0} wide", w) } else { format!("{:.0} x {:.0}", w, h) };
+            // Even corners round both sides by the shorter one: a rectangle at full curvature is a stadium.
+            let even = o.points.iter().all(|p| p.even);
             let what = if curv_min >= 0.98 {
-                if square { format!("a circle {:.0} across", w) } else { format!("an ellipse {size}") }
+                if square {
+                    format!("a circle {:.0} across", w)
+                } else if even {
+                    format!("a stadium {size} (a rectangle with fully rounded ends)")
+                } else {
+                    format!("an ellipse {size}")
+                }
             } else if curv_max <= 0.02 && pinched {
                 let sq = if square { "square" } else { "rectangle" };
                 format!("a pinched {sq} {size} (a star: its corners spikes, its sides bowed in)")
@@ -97,8 +105,12 @@ pub fn looks_like(o: &Object) -> String {
 pub fn derived(o: &Object, targets: Option<&Value>) -> Value {
     let s = geom::samples(&o.gpts(), o.closed, 0.25);
     let b = if s.is_empty() { [0.0; 4] } else { geom::bounds(&s) };
+    let mut looks = looks_like(o);
+    if o.is_closed_shape() && o.fill.is_some_and(|f| f[3] > 0.0) {
+        looks.push_str(", filled");
+    }
     let mut d = json!({
-        "looks_like": looks_like(o),
+        "looks_like": looks,
         "bbox": [b[0].round(), b[1].round(), b[2].round(), b[3].round()],
         "center": [((b[0] + b[2]) / 2.0).round(), ((b[1] + b[3]) / 2.0).round()],
         "size": [(b[2] - b[0]).round(), (b[3] - b[1]).round()],
@@ -145,7 +157,7 @@ mod tests {
     fn shape(kind: Kind, closed: bool, pts: &[(f64, f64)], c: f64) -> Object {
         let mut o = Object::new(1, kind, 0);
         o.closed = closed;
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64, x, y, thickness: 2.0, curvature: c, created: 0, modified: 0 }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64, x, y, thickness: 2.0, curvature: c, created: 0, modified: 0, even: false }).collect();
         o
     }
 

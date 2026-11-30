@@ -1,11 +1,13 @@
 //! The scribbles look (F6): an object drawn as pencil strokes along its curve
-//! instead of a smooth stroke. Short, faint, wobbly tries (the "anxious
-//! siblings") wander about the curve; one confident line, darker and thicker,
-//! follows it closely and for long stretches at a time. Every stroke tapers at
-//! both of its ends and varies in width along its length. Thicker curves get
-//! more strokes, darker ones, and several confident passes side by side. An
-//! arrow's head is a V without a base, of the same kind of strokes, its corner
-//! one sharp, thick, pointed line.
+//! instead of a smooth stroke. Faint tries (the "anxious siblings"), smooth,
+//! each a long way along the curve, a little off it and off its direction; one
+//! confident line, darker and thick, follows it closely and for long stretches
+//! at a time. Every stroke tapers at both of its ends and varies in width along
+//! its length. Thicker curves get more strokes, darker ones, and several
+//! confident passes side by side; where the curve thins (a free-hand line's or
+//! an arrow's tail end), the bundle closes in and the strokes thin, down to a
+//! small point at thickness 1. An arrow's head is a V without a base, of the
+//! same kind of strokes, its corner one sharp, thick, pointed line.
 //!
 //! Everything is decided by the object's id and each stroke's number, and the
 //! strokes are placed by their share of the curve's length, so an object that
@@ -173,19 +175,27 @@ impl Base {
     }
 }
 
-/// One stroke along the base from `d0` to `d1`: `off(u)` pixels off the curve (along its normal),
-/// `width(u)` wide, `step` pixels between its points.
-fn along(base: &Base, d0: f64, d1: f64, step: f64, off: &dyn Fn(f64) -> f64, width: &dyn Fn(f64) -> f64, alpha: f64) -> Stroke {
+/// One stroke along the base from `d0` to `d1`: `off(u, wl)` pixels off the curve (along its
+/// normal), `width(u, wl)` wide, `step` pixels between its points; `wl` is the curve's own width
+/// there (the strokes close in and thin where it thins).
+fn along(base: &Base, d0: f64, d1: f64, step: f64, off: &dyn Fn(f64, f64) -> f64, width: &dyn Fn(f64, f64) -> f64, alpha: f64) -> Stroke {
     let k = (((d1 - d0).abs() / step).ceil() as usize).clamp(2, 4000);
     let mut pts = Vec::with_capacity(k + 1);
     let mut w = Vec::with_capacity(k + 1);
     for i in 0..=k {
         let u = i as f64 / k as f64;
-        let (p, nrm, _) = base.at(d0 + (d1 - d0) * u);
-        pts.push(p + nrm * off(u));
-        w.push(width(u).max(0.0));
+        let (p, nrm, wl) = base.at(d0 + (d1 - d0) * u);
+        pts.push(p + nrm * off(u, wl));
+        w.push(width(u, wl).max(0.0));
     }
     Stroke { pts, w, alpha, sharp: false }
+}
+
+/// How far a bundle of strokes spreads where the curve is `wl` pixels wide (`s`: the screen's
+/// scale): 1 from 4 px up, closing to 0.08 at 1 px (a small point), so thin ends draw to a point.
+fn closing(wl: f64, s: f64) -> f64 {
+    let t = ((wl / s - 1.0) / 3.0).clamp(0.0, 1.0);
+    0.08 + 0.92 * t * t * (3.0 - 2.0 * t)
 }
 
 /// Thick in the middle, thin at both ends: 0 at u = 0 and 1, `blunt` near 0 keeps it full longer.
@@ -206,7 +216,8 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
     // How thick the object is (full-HD pixels): more, darker, thicker strokes as it grows.
     let tb = (g.samples.iter().map(|x| x.w).sum::<f64>() / g.samples.len() as f64 / s).max(0.5);
     let heavy = ((tb - 1.5) / 10.0).clamp(0.0, 1.5);
-    let firm_w = (0.9 + 0.08 * tb).min(3.4) * s;
+    // The confident line: twice the faint tries' weight, and more.
+    let firm_w = 2.0 * (0.9 + 0.08 * tb).min(3.4) * s;
     let base = Base::new(&g.samples, closed, 2.0 * s);
     let len = base.len;
     let id = o.id;
@@ -239,25 +250,27 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
         return faint;
     }
 
-    // The anxious tries: short, faint, wobbly, a little off the curve and off its direction.
+    // The anxious tries: faint and smooth, each a long way along the curve, a little off it and off
+    // its direction.
     let density = (2.5 + 0.9 * tb).min(16.0);
     let count = ((density * len / (100.0 * s)).ceil() as u64).clamp(1, 300);
     for i in 0..count {
         let d = Dice::new(id, 1, i);
-        let l = ((22.0 + 70.0 * d.at(0)) * s).min(0.7 * len).max(4.0 * s);
+        let l = ((44.0 + 140.0 * d.at(0)) * s).min(0.85 * len).max(4.0 * s);
         let centre = d.at(1) * len;
         let (d0, d1) = if closed { (centre - l / 2.0, centre + l / 2.0) } else { ((centre - l / 2.0).max(0.0), (centre + l / 2.0).min(len)) };
         if d1 - d0 < 3.0 * s {
             continue;
         }
-        let lateral = d.pm(2) * (2.0 + 0.6 * tb) * s;
+        // Off the curve by about the curve's own half-width, less where it thins.
+        let side = d.pm(2);
         let drift = d.pm(3) * 3.5 * s;
-        let amp = (0.8 + 1.6 * d.at(4)) * s;
-        let waves = 1.0 + 2.0 * d.at(5);
+        // One gentle bow along the whole stroke (no wobble).
+        let bow = d.pm(4) * 1.2 * s;
         let w = (0.45 + 0.5 * d.at(6) + 0.04 * tb) * s;
         let alpha = (0.14 + 0.20 * d.at(7) + 0.10 * heavy).min(0.5);
-        let off = |u: f64| lateral + drift * (u - 0.5) + amp * wave(&d, 10, u, waves);
-        let width = |u: f64| w * taper(u, 0.8) * (0.8 + 0.4 * (0.5 + 0.5 * wave(&d, 20, u, 1.5)));
+        let off = |u: f64, wl: f64| closing(wl, s) * (side * (2.0 * s + 0.6 * wl) + drift * (u - 0.5) + bow * (std::f64::consts::PI * u).sin());
+        let width = |u: f64, wl: f64| w * taper(u, 0.8) * (0.8 + 0.4 * (0.5 + 0.5 * wave(&d, 20, u, 1.5))) * (0.5 + 0.5 * closing(wl, s));
         faint.push(along(&base, d0, d1, 2.0 * s, &off, &width, alpha));
     }
 
@@ -267,9 +280,9 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
     for j in 0..passes {
         let d = Dice::new(id, 2, j);
         let spread = if passes > 1 { (j as f64 / (passes - 1) as f64 - 0.5) * 2.0 } else { 0.0 };
-        let lateral = spread * (tb * s / 2.0) * 0.55 + d.pm(0) * 0.4 * s;
+        let jitter = d.pm(0) * 0.4 * s;
         let w = firm_w * (0.9 + 0.25 * d.at(1)) * if passes > 1 { 0.8 } else { 1.0 };
-        let alpha = (0.62 + 0.18 * d.at(2) + 0.12 * heavy).min(0.95);
+        let alpha = (0.72 + 0.16 * d.at(2) + 0.1 * heavy).min(0.97);
         // The stretches: one for a short curve; for a long one, several with the pencil lifted between.
         let total = if closed { len * 1.03 } else { len };
         let pieces = ((total / chunk).ceil() as u64).max(1);
@@ -291,8 +304,12 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
             }
             let drift = dk.pm(3) * 0.8 * s;
             let waves = ((d1 - d0) / (100.0 * s) * 1.5).max(1.0);
-            let off = |u: f64| lateral + drift * (u - 0.5) + 0.35 * s * wave(&dk, 10, u, waves);
-            let width = |u: f64| w * taper(u, 0.35) * (0.85 + 0.3 * (0.5 + 0.5 * wave(&dk, 20, u, waves * 0.6)));
+            // The passes side by side across the curve's own width there: they meet where it thins.
+            let off = |u: f64, wl: f64| closing(wl, s) * (spread * (wl / 2.0) * 0.55 + jitter + drift * (u - 0.5) + 0.35 * s * wave(&dk, 10, u, waves));
+            let width = |u: f64, wl: f64| {
+                let thin = (wl / (tb * s)).clamp(0.3, 1.0);
+                w * taper(u, 0.35) * (0.85 + 0.3 * (0.5 + 0.5 * wave(&dk, 20, u, waves * 0.6))) * thin
+            };
             firm.push(along(&base, d0, d1, 1.5 * s, &off, &width, alpha));
         }
     }
@@ -365,7 +382,7 @@ mod tests {
 
     fn line(id: u64, pts: &[(f64, f64)], thick: f64) -> Object {
         let mut o = Object::new(id, Kind::Line, 0);
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64 + 1, x, y, thickness: thick, curvature: 1.0, created: 0, modified: 0 }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64 + 1, x, y, thickness: thick, curvature: 1.0, created: 0, modified: 0, even: false }).collect();
         o
     }
 
@@ -402,6 +419,45 @@ mod tests {
         assert!(b.len() > a.len() * 2, "{} vs {}", b.len(), a.len());
         let mean = |x: &[Stroke]| x.iter().map(|s| s.alpha).sum::<f64>() / x.len() as f64;
         assert!(mean(&b) > mean(&a));
+    }
+
+    #[test]
+    fn where_the_curve_thins_to_1_px_the_strokes_close_to_a_point() {
+        // Thick in the middle (16 px), 1 px at both ends: several confident passes side by side.
+        let mut o = line(4, &[(100.0, 300.0), (400.0, 300.0), (700.0, 300.0)], 16.0);
+        o.points[0].thickness = 1.0;
+        o.points[2].thickness = 1.0;
+        let g = make_geo(&o, 1.0);
+        let st = strokes(&o, &g, 1.0);
+        let firm: Vec<&Stroke> = st.iter().filter(|s| s.alpha > 0.6 && !s.sharp).collect();
+        assert!(firm.len() >= 3, "{}", firm.len());
+        // Near the ends every stroke is within a pixel and a half of the curve; in the middle they spread.
+        let off = |p: &V| (p.y - 300.0).abs();
+        let near_ends = st.iter().flat_map(|s| s.pts.iter()).filter(|p| p.x < 112.0 || p.x > 688.0);
+        for p in near_ends {
+            assert!(off(p) < 1.5, "{p:?}");
+        }
+        let spread = firm.iter().flat_map(|s| s.pts.iter()).filter(|p| (p.x - 400.0).abs() < 20.0).map(off).fold(0.0, f64::max);
+        assert!(spread > 2.5, "{spread}");
+        // The faint tries are smooth: along this straight curve, each one's distance from it rises and
+        // falls at most twice (the curve's own swelling and one bow), never wobbling.
+        for s in st.iter().filter(|s| s.alpha < 0.5) {
+            let d: Vec<f64> = s.pts.iter().map(|p| p.y - 300.0).collect();
+            let mut dir = 0.0;
+            let mut changes = 0;
+            let mut last = d[0];
+            for &x in &d[1..] {
+                let step = x - last;
+                if step.abs() > 0.05 {
+                    if dir != 0.0 && step.signum() != dir {
+                        changes += 1;
+                    }
+                    dir = step.signum();
+                    last = x;
+                }
+            }
+            assert!(changes <= 2, "{changes}");
+        }
     }
 
     #[test]
