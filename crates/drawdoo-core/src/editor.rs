@@ -170,10 +170,10 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Config {
         Config {
-            select_radius: 16.0,
-            select_radius_end: 18.0,
-            extend_zone: 32.0,
-            curve_zone: 28.0,
+            select_radius: 18.0,
+            select_radius_end: 16.0,
+            extend_zone: 36.0,
+            curve_zone: 36.0,
             show_zone: 70.0,
             drag_start: 3.0,
             thickness: 2.0,
@@ -320,8 +320,8 @@ pub enum CursorShape {
 /// keys with what they do, in the plan's way of writing keys.
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Basics"),
-    ("", "Points 16 px, line ends 18 px: press on one to select it, drag to move it."),
-    ("", "Blue dot: extend the line from its end (32 px). Green dot: insert on the curve (28 px); its points show."),
+    ("", "Points 18 px, line ends 16 px: press on one to select it, drag to move it."),
+    ("", "Blue dot: extend the line from its end (36 px). Green dot: insert on the curve (36 px); its points show."),
     ("", "A press starts, letting go ends, Esc cancels. Leading keys can be let go once the main key is down."),
     ("", "Selected points are bright, the active one yellow. Unselected points show near the pointer."),
     ("", "Curvature runs from -1 to 1: 1 smooth, 0 sharp, below 0 pinched into a spike (a funnel)."),

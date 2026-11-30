@@ -152,10 +152,10 @@ impl Default for Settings {
 
 const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes in full-HD pixels, times the screen's scale).
 # dir: where the drawdoos are kept (drawdoo-#####.json + .ops.jsonl, events.jsonl)
-# select_radius: 16      # a point's selection zone (smaller between close points)
-# select_radius_end: 18  # an open object's end's selection zone
-# extend_zone: 32        # an end's insert zone (beyond its selection zone)
-# curve_zone: 28         # a curve's insert zone
+# select_radius: 18      # a point's selection zone (smaller between close points)
+# select_radius_end: 16  # an open object's end's selection zone
+# extend_zone: 36        # an end's insert zone (beyond its selection zone)
+# curve_zone: 36         # a curve's insert zone
 # show_zone: 70          # unselected points show within this distance of the pointer
 # thickness: 2           # new lines and shapes
 # arrow_thickness: 4     # an arrow's head (tail 5 %, middle 80 %)

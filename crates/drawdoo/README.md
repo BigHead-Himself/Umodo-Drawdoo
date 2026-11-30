@@ -41,7 +41,7 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 
 | Key | Does |
 | --- | --- |
-| A or LButton | By where the pointer is: on a point (16 px, 18 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 32 px): extend it from there. Near a curve (within 28 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New points, and the end a line grows from (a middle point now), get the most curvature (1) |
+| A or LButton | By where the pointer is: on a point (18 px, 16 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 36 px): extend it from there. Near a curve (within 36 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New points, and the end a line grows from (a middle point now), get the most curvature (1) |
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
 | wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
 | Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |

@@ -79,7 +79,7 @@ fn a_click_in_the_outer_zone_leaves_a_point_and_a_drag_a_line() {
 fn an_extremity_extends_and_the_wheel_bends_the_new_segment() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
-    // 25 px right of the end: its insert zone (18 to 32 px). Press, move on, wheel up twice, let go.
+    // 25 px right of the end: its insert zone (16 to 36 px). Press, move on, wheel up twice, let go.
     mv(&mut e, 725.0, 400.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 900.0, 400.0);
@@ -399,14 +399,14 @@ fn esc_with_nothing_under_way_deactivates_and_hides() {
 }
 
 #[test]
-fn line_ends_have_an_18_px_selection_zone_and_a_32_px_insert_zone() {
+fn line_ends_have_a_16_px_selection_zone_and_a_36_px_insert_zone() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
     key(&mut e, vk::ALT, true);
     tap(&mut e, vk::A);
     key(&mut e, vk::ALT, false);
-    // 17 px from the end: selects it.
-    mv(&mut e, 717.0, 400.0);
+    // 15 px from the end: selects it.
+    mv(&mut e, 715.0, 400.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
     assert_eq!(e.selected(), &[e.doc.objects[0].points[1].id]);
@@ -415,6 +415,19 @@ fn line_ends_have_an_18_px_selection_zone_and_a_32_px_insert_zone() {
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
     assert_eq!(e.doc.objects.len(), 2);
+    // A middle point selects from 18 px; 20 px from the curve is still its insert zone (36 px).
+    drag_btn(&mut e, Btn::L, (400.0, 800.0), (700.0, 800.0));
+    mv(&mut e, 725.0, 800.0);
+    key(&mut e, vk::A, true);
+    mv(&mut e, 1000.0, 800.0);
+    key(&mut e, vk::A, false);
+    let mid = e.doc.objects[2].points[1].id;
+    mv(&mut e, 717.0, 800.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(e.selected(), &[mid]);
+    mv(&mut e, 550.0, 835.0);
+    assert!(matches!(e.hint, Some(drawdoo_core::editor::Hint::Curve(_))));
 }
 
 #[test]
