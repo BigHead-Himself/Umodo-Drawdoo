@@ -41,15 +41,17 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 
 | Key | Does |
 | --- | --- |
-| A or LButton | By where the pointer is: on a point (18 px, 16 px at an open object's ends; less between close points): select it, drag to move. Near an open object's end (within 36 px): extend it from there. Near a curve (within 36 px): insert a point there. Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New points, and the end a line grows from (a middle point now), get the most curvature (1) |
+| A or LButton | By where the pointer is: on a point (18 px, 16 px at an open object's ends; less between close points): drag to move the selected points (a point not selected yet is selected alone first). Near an open object's end (within 36 px): extend it from there; the new point and the end it grows from (a middle point now) get the curvature of the point before that end, so the line goes on as it was; the selection stays, the new point joins it. Near a curve (within 36 px): insert a point there (curvature 1). Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New objects get their kind's defaults (F4) |
+| Ctrl+LButton / Shift+LButton in an insert zone | Extend or insert with a sharp point (curvature 0) / a smooth one (curvature 1); on a point they still select (below) |
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
 | wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
 | Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
 | Space (pressed while drawing a new line, arrow, rectangle, square or free-hand line) | The new object follows the pointer instead of growing (the wheel still rounds a rectangle); let Space go and it grows again from there |
+| 4 (while drawing a new line, arrow, rectangle or square) | Its corners switch between free and even (below) |
 | 1 / 2 / 3 / E / R (tapped while drawing a new line, arrow, rectangle or square) | The wheel does that key's job on the whole new object instead: curvature of all its points / thickness, in proportion (×1.1 a notch) / hue (10° a notch; the padlock locked: saturation and value 80) / size about its centre (×1.06) / turn about its centre (5°, wheel up counterclockwise). On a line or arrow the pointer goes to the tip's new place and drawing goes on from there. The same key again: the wheel's usual job; another key: that key's job. Held while the wheel turns (rather than tapped): only for as long as it is held |
 | Z | An arrow: press at the tail, let go at the head; the wheel bends it. Thickness: tail 5 %, middle 80 %, head 100 % of 4 px. The head's base curves in toward the tip (22 % of its length) and its three corners are a little rounded |
-| D | A rectangle growing from its centre (rounded corners); wheel: rounder, all the way to an ellipse |
-| S | A square growing from its centre, as round as the last square; wheel up to a circle |
+| D | A rectangle growing from its centre (rounded corners, even ones by default); wheel: rounder, all the way to a stadium (with free corners, 4: to an ellipse) |
+| S | A square growing from its centre, as round as the last square (even corners); wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
 | Q or RButton | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
 
@@ -60,28 +62,31 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Key | Does |
 | --- | --- |
 | 1 (hold) | Curvature, -1 to 1: 1 smooth, 0 sharp, below 0 pinched: the point becomes a spike with its sides bowed in (a funnel). A closed shape's corner becomes a spike too (a square at -1 is a four-pointed star); on a straight run there is nothing to pinch. The bar's middle is 0 |
-| 1 / 2 / 3 / E / R held with LButton (or A) down on points | The wheel changes the selected points instead: curvature / thickness / the hue of their objects / size / turn about their centre, for as long as the key is held (tapped: until tapped again). Pressed on a point and not dragged yet: it becomes a drag, so the change is one operation |
+| 1 / 2 / 3 / E / R held with LButton (or A) down on points, or while extending or inserting | The wheel changes the selected points instead: curvature / thickness / the hue of their objects / size / turn about their centre (the point being extended or inserted stays under the pointer), for as long as the key is held (tapped: until tapped again). Pressed on a point and not dragged yet: it becomes a drag, so the change is one operation |
+| 4 | Corners: the selected points switch between free and even (all even when one was free; one operation). Free: each side of a point rounds by its own length (a rectangle at curvature 1 is its ellipse). Even: both sides by the shorter one, so round corners look alike however long the sides are (a rectangle at curvature 1 is a stadium). New D and S shapes start even, everything else free (F4 can change that). With LButton held (points pressed, dragged, extended or inserted) or while drawing: the same, inside that operation |
 | 2 (hold) | Thickness (1 to 30) |
 | r (hold) / Tab+r | Rotate around their centre / around the active point (±180°, up = counterclockwise) |
 | e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3) |
 | vkC0+1 / vkC0+2 | The active point's curvature / thickness to all selected points |
-| 3 | The colour panel: H, S, V, A sliders and fields; S, V and A locked at 80, 80, 100 until the padlock is clicked (the padlock stays as you leave it, between panels and runs); DEFAULT (white). Changes at once, for the objects with a selected point |
+| 3 | The colour panel, for the objects with a selected point (changes at once): a Line column (H, S, V, A sliders and fields, an eyedropper, DEFAULT: the kind's default colour) and, when one of them is a closed shape, an Inside column to its right (the same for the colour inside closed shapes; it starts see-through, alpha 0; alpha 0 again: nothing). S, V and A locked at 80, 80, 100 until the padlock is clicked (the inside's alpha is never locked; a new inside hue from see-through makes it opaque); the padlock stays as you leave it. The inside is drawn under the line, in every look (F5, F6 too) |
+| Eyedropper (the pipette in a column) | The panel hides; a loupe beside the pointer shows the 15 x 15 pixels round it, the middle one framed, its colour written; a click takes that pixel's colour (the screen as you see it, drawings included); the arrow keys move the pointer one pixel; Esc or RButton: back to the panel |
 | vkC0+3 | The active object's colour to the objects with a selected point |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
-| n / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
+| n or F2 / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
 | Space+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
-| F4 | The colour of new objects: the default (white) -> the previous object's (the last one made, of any kind) -> the previous object's varied by 20 % (the hue a fifth of the way round; with the padlock open, saturation and value 20 up too, or down where up is past 100; locked: saturation and value 80) -> the default. Remembered between runs |
-| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. An arrow's head: finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
-| F6 | Scribbles on / off: the drawing becomes a pencil sketch: short, faint, wobbly tries round the curve and one confident line along it, every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
+| F4 | The defaults of new objects, a panel: Q the active point's object as the default for its kind (points and lines / arrows / rectangles and ellipses / squares and circles / free-hand lines): its colour, inside, thickness (an arrow's head, a free-hand line's thickest, else the average), curvature (the average) and corners (most of its points'); W the same for every kind, from its points' averages; a slider (the wheel over the panel: 5 % a notch) that varies each new object's colour from its kind's default by up to that much (hue up to 180° x the share either way, saturation and value up to 100 x it, bounced off 0 and 100 so white gets tinted; spread evenly by the object's number, not random); R twice: every default as Drawdoo came. A swatch per kind shows its colour (and, with the slider up, a few it gives). Remembered between runs (prefs.json) |
+| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
+| F6 | Scribbles on / off: the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
-**Selecting**: LButton a point (only it), Ctrl+LButton (in or out of the selection), Shift+LButton (the points from
-the active one to it, the short way round), Ctrl+A (all), Alt+A or Alt+LButton (none), Alt+Q (only the active
-object's), Tab+MButton (all of the objects with a selected point), Tab+LButton or Tab+A (every point of the object
-nearest the pointer, and nothing else), Tab+wheel (grow / shrink along the objects).
+**Selecting**: LButton a point (only it, unless it was selected already), Ctrl+LButton (in or out of the selection),
+Shift+LButton (the points from the active one to it, the short way round, added), Ctrl+A (all), Alt+A or Alt+LButton
+(on a point: that point only; elsewhere: none), Alt+Q (only the active object's selected points remain selected),
+Tab+MButton (all of the objects with a selected point), Tab+LButton or Tab+A (every point of the object nearest the
+pointer, and nothing else), Tab+wheel (grow / shrink along the objects).
 
 **Deleting**: X, MButton or Delete deletes the selected points, or only the unselected point under the pointer (the
 selection stays); keep it held and drag to delete every point the pointer crosses. With Space, the same for segments:
@@ -97,7 +102,12 @@ dissolve points, S delete segments, for everything the circle passes over. Only 
 Ctrl+Z and Ctrl+Shift+Z work besides.
 
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
-them become new objects, pasted centred on the pointer), F1 / F2 / F3 the previous / next / latest file.
+them become new objects, pasted centred on the pointer), F1 the recent files (the 100 changed last, newest first, with
+how long ago and how many objects; the wheel scrolls; a click, or Up / Down and Enter, opens one; F1 or Esc closes),
+F3 the latest file.
+
+The cheat sheet says what each key does without leaving room for two readings (for example Alt+Q: "Only the active
+object's selected points remain selected").
 
 Names: an object is named by what it was when made and its number in the file: point-1, line-2, arrow-3,
 rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stays "ellipse".
@@ -107,7 +117,9 @@ rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stay
 In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`):
 
 - `drawdoo-#####.json`: the drawing now. Objects in layer order, each an ordered list of points (x, y, thickness,
-  curvature, created, modified) with closed, arrow, colour (HSVA), and `derived`: looks_like ("a circle 120 across,
+  curvature, created, modified, `even_corners` when true) with closed, arrow, colour (HSVA), fill (the inside, HSVA, or
+  null), and `derived`: looks_like ("a circle 120 across", "a stadium 400 x 160 (a rectangle with fully rounded
+  ends)", ", filled",
   centred at (812, 440)"), bbox, center, size, length, and `targets`: the window and UI Automation element under a
   closed shape's centre, an arrow's head, a line's ends and middle (looked up right after it was drawn or moved).
 - `drawdoo-#####.ops.jsonl`: every operation, appended: what was done (drew, moved, deleted-points, colour, undo...),
@@ -121,10 +133,11 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
   its first operation is saved; leaving a file with nothing on it deletes it, or moves it to `.deleted\` if it has a
   history.
 
-`%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, defaults; read at start), `state.json`
-(on, shown, the file, the folder, art, names, recording, new_color), `prefs.json` (names, the artistic look, the
-colour of new objects and the padlock as last left), `drawdoo.log`. `events.jsonl` also gets `names`, `artistic`
-(with `look`: glitch, scribbles or none) and `new-colour` lines when they are switched.
+`%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, factory defaults; read at start),
+`state.json` (on, shown, the file, the folder, art, names, recording, vary), `prefs.json` (names, the artistic look,
+the padlock, and F4's `defaults`: per kind colour, fill, thickness, curvature, even, plus `vary`), `drawdoo.log`.
+`events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
+change.
 
 ## Mindoo
 
@@ -180,7 +193,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (64 tests)
+cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (74 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
@@ -190,7 +203,9 @@ target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-
 `scribbles` (switched), `recording on` / `recording off`, `shot name`, `cursorshot name 1.5`,
 `lookups`, `wait 300`) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
-`DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log.
+`DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log. The eyedropper copies the screen with
+BitBlt without CAPTUREBLT (layered windows come along on a composed desktop; CAPTUREBLT can make the pointer
+flicker); `DRAWDOO_CAPTUREBLT=1` adds it. Replay keys also take `up`, `down`, `left`, `right` and `4`.
 
 Not done yet: one pair of windows per screen (one pair covers the whole desktop now; sizes follow the scale of the
 screen under the pointer), taking the focus when a program run as administrator is in front

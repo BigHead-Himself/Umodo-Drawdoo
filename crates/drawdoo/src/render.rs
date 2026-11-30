@@ -768,7 +768,11 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
     panel(c, r, s);
     text(c, "Colour", r.left + 12.0 * s, r.top + 30.0 * s, 14.0 * s, TEXT, true);
     let lr = r4(p.lock);
-    let lock_text = if p.locked { "S, V, A locked" } else { "unlocked" };
+    let lock_text = match (p.locked, p.cols.len() > 1) {
+        (true, true) => "S, V locked (and the line's A)",
+        (true, false) => "S, V, A locked",
+        _ => "unlocked",
+    };
     let lw = text_w(lock_text, 11.5 * s, false);
     text(c, lock_text, lr.left - 8.0 * s - lw, r.top + 29.0 * s, 11.5 * s, DIM, false);
     padlock(c, lr, p.locked, s);

@@ -234,7 +234,9 @@ pub fn screen_pixels(x: i32, y: i32, n: i32) -> Option<Vec<[u8; 3]>> {
         let mut out = None;
         if !dib.is_null() && !bits.is_null() {
             let old = G::SelectObject(mem, dib);
-            let rop = if std::env::var_os("DRAWDOO_NO_CAPTUREBLT").is_some() { G::SRCCOPY } else { G::SRCCOPY | G::CAPTUREBLT };
+            // With the desktop composed (Windows 8 on), layered windows are in the copy without CAPTUREBLT
+            // (tested: Drawdoo's own fill came back), which makes the pointer flicker on some systems.
+            let rop = if std::env::var_os("DRAWDOO_CAPTUREBLT").is_some() { G::SRCCOPY | G::CAPTUREBLT } else { G::SRCCOPY };
             if G::BitBlt(mem, 0, 0, n, n, screen, x - n / 2, y - n / 2, rop) != 0 {
                 let px = std::slice::from_raw_parts(bits as *const u8, (n * n * 4) as usize);
                 out = Some(px.chunks_exact(4).map(|p| [p[2], p[1], p[0]]).collect());

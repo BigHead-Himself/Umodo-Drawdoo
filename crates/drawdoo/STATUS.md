@@ -200,22 +200,70 @@ Decisions taken without asking (the user should know):
 - 13: the user's "unselectable-points" ellipse (drawdoo-00004) had corners up to 224 px outside its curve; `hit()`
   skipped objects by the curve's box only. Fixed (the box now includes the points); a test clicks both far corners.
 
+## Fifth round (2026-11-30, persist-m): the user's 12 points + an unambiguous cheat sheet
+
+Request: 1 an extension takes the curvature of the point before the end it grows from (the user then withdrew
+"an inserted point gets the average of its neighbours": insertion stays at curvature 1); 2 1/2/3/4/E/R while
+extending or inserting, and the selection stays after an extension; 3 Ctrl+LButton / Shift+LButton in an insert
+zone: the new point at curvature 0 / 1; 4 F1 a recent files menu (100, scrolls); 5 F2 = N; 6 key 4: free / even
+corners (D and S start even); 7 F4 a defaults panel (the active object as its kind's default / every kind's, a
+"vary" slider, reset); 8 the colour panel: a Line column 60 % as wide, an Inside column for closed shapes (alpha 0
+at first), the inside drawn under the line in every look; 9 an eyedropper with a loupe; 10 glitch arrow heads with a
+base twice as long; 11 scribbles: smooth faint tries twice as long, confident lines twice as thick and more opaque,
+bundles closing to a point at thickness 1; 12 Alt+A / Alt+LButton on a point: only it. Mid-task: "Better describe
+ambiguous entries on the cheat sheet" (Alt+Q: "Only the active object's selected points remain selected").
+
+Done and tested:
+- Core: 74 tests (25 unit, 49 gestures). New: even corners (a stadium, circular corners, even open handles), the
+  wider glitch head, scribble bundles closing at 1 px and smooth tries, F4 (Q, W, the slider, R twice), extension
+  curvature and kept selection, Ctrl / Shift in insert zones, 2 + wheel and 4 while extending, R while inserting,
+  key 4 (D even, 4 while drawing gives the ellipse, 4 alone is one "corners" operation, arrows), Alt+click, F2, F1
+  (list, wheel, Down + Enter), the colour panel's inside (hue with the padlock, eyedropper from a loupe, alpha 0 =
+  none). Old tests changed where the behaviour changed on purpose: Alt+A pressed away from points, the D test
+  presses 4 for its ellipse, two tests deselect after an extension.
+- Replay shots (scratchpad dd5 shots1/shots3): stadium / ellipse / even and free rounded corners, the two-column
+  panel, the loupe, the F4 panel, the recent menu, the cheat sheet (no key overflows), glitch head, scribbles with a
+  fill under them, arrow tails and free-hand ends closing to points.
+- The eyedropper's screen copy read Drawdoo's own drawn fill back (H 200.6 S 79.9 V 80 for a fill of 200.8/80/80),
+  with and without CAPTUREBLT: without is the default.
+
+Not tested: any of it with the user's own keyboard and mouse; the eyedropper on a second screen or mixed scaling.
+
+Decisions taken without asking (the user should know):
+- 1: "the point before the one being extended" = the extremity's inner neighbour. Its curvature goes to the new
+  point AND to the end it grew from (that end becomes a middle point, where curvature shows); a lone point gives its
+  own. Ctrl / Shift override both (0 / 1). Insertion stays at curvature 1 (there is no refit on insertion today:
+  the inserted point does not keep the curve exactly as it was; ask if that is wanted). `extend_curvature` left the
+  settings (config.yaml ignores it now).
+- 2: the selection before an extension stays and the new point joins it (active), so the wheel's jobs and 4 act on
+  all selected points. E / R while extending or inserting turn / size the selected points about their centre and put
+  the pointer on the new point's new place (with only the new point selected they do nothing). Insertion still
+  selects only the new point (only the extension was asked).
+- 6: even = both sides of a point reach by the shorter side (closed corners: `corner_reach` with the shorter half on
+  both; open points: handles as long as a third of the shorter chord; pinches the same). Stored per point as
+  `even_corners` (omitted when false, so old files read as free). A rectangle with even corners at curvature 1 is
+  named a rectangle ("a stadium" in looks_like); a square is a circle either way. 4 with mixed points: all even.
+- 7: kinds: points and lines, arrows (a line made an arrow too), rectangles and ellipses, squares and circles,
+  free-hand lines. Q uses the head's thickness for arrows and the thickest for free-hand lines, averages otherwise;
+  W uses averages for everything (as the request said). Curvature: the average; corners: most points'. The arrow's
+  middle point and the wheel's bend points stay at curvature 1 (they are handles). Vary: deterministic (a
+  low-discrepancy sequence by object number), hue up to 180° x the share either way, saturation and value up to
+  100 x it, bounced at 0 / 100 so white gets tinted; the inside varies the same way. Reset needs two clicks (or R
+  twice). The previous F4 cycle (default / previous / varied 20 %) is gone; its `new-colour` events too (`defaults`
+  events instead; Mindoo never read them). DEFAULT in the colour panel = the kind's default now.
+- 8: the inside is stored in the object's `fill` (HSVA; null when alpha 0). With the padlock locked a new inside
+  hue sets S, V to 80 and makes a see-through inside opaque; the inside's alpha is never locked. Its column only
+  shows when a selected object is a closed shape, and only closed shapes take it. The inside is a flat fill of the
+  curve's outline under the line in every look (no pixel or pencil texture of its own).
+- 9: the panel hides while the eyedropper is out (its pixels would cover what you aim at); the loupe shows 15 x 15
+  pixels about 8.8 times as large; arrow keys move the pointer by one pixel; a click takes H, S, V (alpha kept, an
+  inside's 0 becomes 100); Esc or RButton puts it away.
+- 10: "base" = the back edge from barb to barb: twice as long = the head twice as wide (glitch look only).
+- 11: the faint tries have one gentle bow instead of waves; the bundle's spread and the strokes' width follow the
+  curve's own width at each place (closing to 8 % at 1 px).
+- F1's list is by the files' modified time; "N min / h / days ago" (no clock time: no time-zone code needed).
+
 ## Next
 
 - One window pair per screen; focus fallback for administrator windows.
 - Curator and Ideator hosting `drawdoo-core`.
-
-## Fifth round (2026-11-30, persist-m): the user's 12 points + clearer cheat sheet (IN PROGRESS)
-
-Request: 1 an extension takes the curvature of the point before the end it grows from (insertion: unchanged, the
-user withdrew "average of the neighbours"); 2 1/2/3/4/E/R while extending or inserting, the selection stays after an
-extension; 3 Ctrl+LButton / Shift+LButton in an insert zone: new point at curvature 0 / 1; 4 F1 recent files menu
-(100, scrolls); 5 F2 = N; 6 key 4: free / even corners (even = both sides by the shorter one; D and S default even);
-7 F4 defaults panel (active object as default for its kind / everywhere, vary slider, reset); 8 colour panel: line
-column (60 %) + inside (fill) column for closed shapes, alpha 0 by default, fills under every look; 9 eyedropper
-with a loupe; 10 glitch arrow heads twice as wide; 11 scribbles: smooth faint tries twice as long, confident lines
-twice as thick and more opaque, bundles close to a point where the stroke thins; 12 Alt+A / Alt+LButton on a point:
-only it. Mid-task: the cheat sheet's entries rewritten to be unambiguous (e.g. Alt+Q).
-
-Code state: all of it written (core + host build). Next: tests (old F4 test, new ones), replay shots, install,
-README, commit.
