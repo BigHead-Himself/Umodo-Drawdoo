@@ -1016,7 +1016,7 @@ impl Editor {
         let msg = match self.new_color {
             NewColor::Default => "New objects: the default colour".to_string(),
             NewColor::Previous => "New objects: the previous object's colour (F4: varied)".to_string(),
-            NewColor::Varied => format!("New objects: the previous object's colour varied 20 % ({}; F4: default)", if self.color_locked { "hue only: the padlock is locked" } else { "hue, saturation and value" }),
+            NewColor::Varied => format!("New objects: the previous object's colour varied 20 % ({}; F4: default)", if self.color_locked { "the hue; saturation and value 80 while the padlock is locked" } else { "hue, saturation and value" }),
         };
         self.toast(msg, 2200);
     }
