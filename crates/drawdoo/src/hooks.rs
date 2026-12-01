@@ -127,10 +127,10 @@ pub fn set_text(on: bool) {
 }
 
 /// The keys Drawdoo has a use for (`editor::vk`): Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space,
-/// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F N Q R S V W X Y Z (the align menu and the
-/// F4 panel take Q W E R A S D F), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0.
+/// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F K N O P Q R S T U V W X Y Z (the menus take
+/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0.
 pub fn used(vk: u16) -> bool {
-    matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x4E | 0x51..=0x53 | 0x56..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
+    matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x49 | 0x4B | 0x4E..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
 }
 
 /// While on (and active), pointer moves are swallowed and handed over as distances.

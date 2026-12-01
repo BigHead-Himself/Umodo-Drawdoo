@@ -22,7 +22,7 @@
 use crate::geom::{self, GPt, Sample, V, v};
 use crate::model::{self, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
 use crate::ops::{self, History, Op};
-use serde::{Deserialize, Serialize};
+use crate::stored;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -56,8 +56,10 @@ pub mod vk {
     pub const F: u16 = 0x46;
     pub const N: u16 = 0x4E;
     pub const Q: u16 = 0x51;
+    pub const P: u16 = 0x50;
     pub const R: u16 = 0x52;
     pub const S: u16 = 0x53;
+    pub const T: u16 = 0x54;
     pub const V: u16 = 0x56;
     pub const W: u16 = 0x57;
     pub const X: u16 = 0x58;
@@ -229,138 +231,8 @@ impl Art {
     }
 }
 
-/// Which defaults a new object takes (F4): points and lines, arrows, rectangles
-/// and ellipses (D), squares and circles (S), free-hand lines (Q).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Group {
-    Line,
-    Arrow,
-    Rect,
-    Square,
-    Free,
-}
-
-impl Group {
-    pub const ALL: [Group; 5] = [Group::Line, Group::Arrow, Group::Rect, Group::Square, Group::Free];
-
-    /// The defaults an object's kind takes (a line made an arrow with Space+Z: an arrow's).
-    pub fn of(o: &Object) -> Group {
-        if o.arrow {
-            return Group::Arrow;
-        }
-        match o.kind {
-            Kind::Arrow => Group::Arrow,
-            Kind::Rectangle | Kind::Ellipse => Group::Rect,
-            Kind::Square | Kind::Circle => Group::Square,
-            Kind::Free => Group::Free,
-            Kind::Point | Kind::Line | Kind::Shape => Group::Line,
-        }
-    }
-    pub fn words(self) -> &'static str {
-        match self {
-            Group::Line => "points and lines",
-            Group::Arrow => "arrows",
-            Group::Rect => "rectangles and ellipses",
-            Group::Square => "squares and circles",
-            Group::Free => "free-hand lines",
-        }
-    }
-    /// The short label under its swatch in the F4 panel.
-    pub fn short(self) -> &'static str {
-        match self {
-            Group::Line => "Line",
-            Group::Arrow => "Arrow",
-            Group::Rect => "Rect.",
-            Group::Square => "Square",
-            Group::Free => "Free",
-        }
-    }
-}
-
-/// What a new object of one kind gets (F4's defaults).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Style {
-    /// Hue 0-360, saturation, value, alpha 0-100.
-    pub color: [f64; 4],
-    /// Inside a closed shape (None: see-through).
-    #[serde(default)]
-    pub fill: Option<[f64; 4]>,
-    /// Full-HD pixels (times the screen's scale): a line's or a shape's; an arrow's head (its tail
-    /// 5 %, its middle 80 %); a free-hand line's middle (its ends 1).
-    pub thickness: f64,
-    /// Every new point's (a free-hand line's points are fitted: they keep their own).
-    pub curvature: f64,
-    /// Even corners (key 4).
-    #[serde(default)]
-    pub even: bool,
-}
-
-/// F4: the defaults of each kind of new object, and how far the colour of each new object strays
-/// from its kind's.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Defaults {
-    pub line: Style,
-    pub arrow: Style,
-    pub rect: Style,
-    pub square: Style,
-    pub free: Style,
-    /// 0 to 1 (the slider's 0 to 100 %).
-    #[serde(default)]
-    pub vary: f64,
-}
-
-impl Defaults {
-    /// As Drawdoo comes: white, thickness 2 (arrows 4, free-hand lines 4), the most curvature (D and
-    /// S: 0.15, with even corners, so D at full curvature is a stadium: 4 gives the ellipse).
-    pub fn factory(cfg: &Config) -> Defaults {
-        let st = |thickness: f64, curvature: f64, even: bool| Style { color: DEFAULT_COLOR, fill: None, thickness, curvature, even };
-        Defaults {
-            line: st(cfg.thickness, 1.0, false),
-            arrow: st(cfg.arrow_thickness, 1.0, false),
-            rect: st(cfg.thickness, cfg.rect_curvature, true),
-            square: st(cfg.thickness, cfg.rect_curvature, true),
-            free: st(cfg.free_thickness, 1.0, false),
-            vary: 0.0,
-        }
-    }
-    pub fn get(&self, g: Group) -> &Style {
-        match g {
-            Group::Line => &self.line,
-            Group::Arrow => &self.arrow,
-            Group::Rect => &self.rect,
-            Group::Square => &self.square,
-            Group::Free => &self.free,
-        }
-    }
-    pub fn get_mut(&mut self, g: Group) -> &mut Style {
-        match g {
-            Group::Line => &mut self.line,
-            Group::Arrow => &mut self.arrow,
-            Group::Rect => &mut self.rect,
-            Group::Square => &mut self.square,
-            Group::Free => &mut self.free,
-        }
-    }
-}
-
-/// A new object's colour: its kind's default `c` varied by `amount` (0 to 1), differently for each
-/// object (`n`, its number in the file): the hue up to `amount` x 180 degrees either way, saturation
-/// and value up to `amount` x 100 either way, bounced back off 0 and 100 (so white gets tinted and
-/// stays light). Spread evenly (a low-discrepancy sequence), not random: the same object number
-/// always gets the same colour.
-pub fn vary_color(c: [f64; 4], amount: f64, n: u64) -> [f64; 4] {
-    let a = amount.clamp(0.0, 1.0);
-    if a <= 0.0 {
-        return c;
-    }
-    let r = |k: f64| 2.0 * (n as f64 * k).fract() - 1.0;
-    let (s1, s2, s3) = (r(0.819_172_513_4), r(0.671_043_606_7), r(0.549_700_477_9));
-    let bounce = |x: f64| {
-        let x = if x < 0.0 { -x } else { x };
-        (if x > 100.0 { 200.0 - x } else { x }).clamp(0.0, 100.0)
-    };
-    [(c[0] + 180.0 * a * s1).rem_euclid(360.0), bounce(c[1] + 100.0 * a * s2), bounce(c[2] + 100.0 * a * s3), c[3]]
-}
+/// The settings of new objects (F4): kinds, what each stores, the copying rules.
+pub use crate::stored::{Defaults, Group, Stored, stored_of, vary_color};
 
 /// What the wheel does while 1, 2, 3, E or R is switched on during a gesture
 /// (a new object being drawn: all of it; points pressed or dragged: those
@@ -627,8 +499,10 @@ pub struct DefaultsPanel {
     pub items: Vec<MenuItem>,
     pub track: [f64; 4],
     pub vary: f64,
-    /// Each kind's default colour and its swatch.
+    /// Each kind's last colour (what a new one gets before the slider varies it) and its swatch.
     pub swatches: Vec<(Group, [f64; 4], [f64; 4])>,
+    /// A note shown while the pointer is over an item (by the items' order).
+    pub tips: Vec<Option<String>>,
     /// Reset was clicked once: the next click resets.
     pub armed: bool,
     pub scale: f64,
@@ -690,10 +564,22 @@ pub struct TextField {
     pub target: RenameTarget,
 }
 
+/// RButton's menu (a quick click): what can be done with the object under the pointer, or, on the empty
+/// screen, the general things.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextMenu {
+    pub menu: Menu,
+    /// The object it is about (None: the empty screen).
+    pub target: Option<Id>,
+    /// Where it was asked for.
+    pub at: V,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
     None,
     Align(Menu),
+    Context(ContextMenu),
     Color(ColorPanel),
     Text(TextField),
     Defaults(DefaultsPanel),
@@ -732,6 +618,8 @@ enum L {
     N,
     R,
     E,
+    T,
+    P,
     K1,
     K2,
     K3,
@@ -818,6 +706,8 @@ enum Gesture {
     Slider { main: Main, col: usize, which: usize },
     /// F4's "vary" slider.
     VarySlider { main: Main },
+    /// RButton down: let go soon and near where it went down, the context menu.
+    RClick { main: Main, start: V, t0: i64 },
     /// Shift+X held: the wheel down dissolves the least useful point of `obj`, up brings the last one
     /// back (`undo`: the object before each, and whether its point was selected); `acc`: wheel notches
     /// not used yet.
@@ -841,6 +731,7 @@ impl Gesture {
             | Gesture::Batch { main, .. }
             | Gesture::Slider { main, .. }
             | Gesture::VarySlider { main }
+            | Gesture::RClick { main, .. }
             | Gesture::Simplify { main, .. } => *main,
         })
     }
@@ -872,7 +763,8 @@ fn is_leading(k: u16) -> bool {
 fn logical(m: Main) -> (L, bool) {
     match m {
         Main::Btn(Btn::L) => (L::A, true),
-        Main::Btn(Btn::R) => (L::Q, true),
+        // RButton: the context menu (Q alone draws free-hand lines).
+        Main::Btn(Btn::R) => (L::Other, true),
         Main::Btn(Btn::M) => (L::X, true),
         Main::Btn(_) => (L::Other, true),
         Main::Key(k) => (
@@ -888,6 +780,8 @@ fn logical(m: Main) -> (L, bool) {
                 vk::N => L::N,
                 vk::R => L::R,
                 vk::E => L::E,
+                vk::T => L::T,
+                vk::P => L::P,
                 vk::K1 => L::K1,
                 vk::K2 => L::K2,
                 vk::K3 => L::K3,
@@ -954,7 +848,11 @@ pub struct Editor {
     pub toast: Option<(String, i64)>,
     pub hint: Option<Hint>,
     clipboard: Vec<Object>,
-    last_square_curv: f64,
+    /// Where the pointer was when Ctrl went down during a gesture (S and D: the scaling held to an axis from there).
+    ctrl_at: Option<V>,
+    /// A gesture's moves may not take whole objects more than half off the screen: the range its
+    /// translation may take (left, right, up, down), from the objects that were on it when it began.
+    move_range: Option<[f64; 4]>,
     /// What each object points at, found by the host after it was drawn.
     pub targets: HashMap<Id, Value>,
     /// Something changed on screen.
@@ -1003,12 +901,15 @@ pub struct Editor {
     hover_curve: Option<Id>,
     /// Space pressed while drawing a new object: the object follows the pointer (from here) until Space goes up.
     space_move: Option<V>,
+    /// Tab+T: the dotted lines between children and their parents show (the editing layer only).
+    pub parent_lines: bool,
+    /// Objects the gesture under way moved because their parent moved (not edited themselves).
+    followers: HashSet<Id>,
 }
 
 impl Editor {
     pub fn new(doc: Doc, ops: Vec<Op>, cfg: Config) -> Editor {
-        let rect = cfg.rect_curvature;
-        let defaults = Defaults::factory(&cfg);
+        let defaults = Defaults::factory(cfg.thickness, cfg.arrow_thickness, cfg.free_thickness, cfg.free_end_thickness, cfg.rect_curvature);
         let mut e = Editor {
             doc,
             history: History::from_ops(ops),
@@ -1037,7 +938,8 @@ impl Editor {
             toast: None,
             hint: None,
             clipboard: Vec::new(),
-            last_square_curv: rect,
+            ctrl_at: None,
+            move_range: None,
             targets: HashMap::new(),
             dirty: true,
             hover_pt: None,
@@ -1062,6 +964,8 @@ impl Editor {
             draw_version: 1,
             hover_curve: None,
             space_move: None,
+            parent_lines: true,
+            followers: HashSet::new(),
         };
         e.load_targets();
         e
@@ -1117,6 +1021,7 @@ impl Editor {
     pub fn cursor_shape(&self) -> CursorShape {
         let ui_rect = match &self.ui {
             Ui::Align(m) => Some(m.rect),
+            Ui::Context(c) => Some(c.menu.rect),
             // The eyedropper: the panel is hidden, the pointer a cross.
             Ui::Color(p) => p.sampling.is_none().then_some(p.rect),
             Ui::Text(t) => Some(t.rect),
@@ -1241,25 +1146,43 @@ impl Editor {
         }
     }
 
-    /// The defaults of new objects of one kind (F4).
-    pub fn style(&self, g: Group) -> Style {
-        self.defaults.get(g).clone()
+    /// A kind's settings as Drawdoo comes (from the settings file's sizes).
+    pub fn factory_of(&self, g: Group) -> Stored {
+        stored::factory(g, self.cfg.thickness, self.cfg.arrow_thickness, self.cfg.free_thickness, self.cfg.free_end_thickness, self.cfg.rect_curvature)
+    }
+
+    /// A kind's stored defaults (F4's 1 and 2 set them).
+    pub fn defaults_of(&self, g: Group) -> Stored {
+        self.defaults.get(g, &|k| self.factory_of(k))
+    }
+
+    /// The settings a new object (`id`) of kind `g` gets now: its kind's defaults, then what the copying
+    /// rules (F4's 3 and 4) take from the last altered or created objects.
+    pub fn settings_for(&self, g: Group, id: Id) -> Stored {
+        stored::for_new(&self.defaults, g, &self.doc.objects, id, self.scale, &|k| self.factory_of(k))
     }
 
     /// Defaults kept from an earlier run (the host, at start).
     pub fn set_defaults(&mut self, d: Defaults) {
-        self.last_square_curv = d.square.curvature;
         self.defaults = d;
     }
 
-    /// The colour a new object (`id`: its number) of kind `g` gets: its kind's default, varied (F4).
-    fn new_object_color(&self, g: Group, id: Id) -> [f64; 4] {
-        vary_color(self.defaults.get(g).color, self.defaults.vary, id)
+    /// A new object's colour from its settings, varied by F4's slider.
+    fn new_color_of(&self, st: &Stored, id: Id) -> [f64; 4] {
+        vary_color(st.color.unwrap_or(DEFAULT_COLOR), self.defaults.vary, id)
     }
 
-    /// The inside a new closed shape gets: its kind's default, varied as its colour is.
-    fn new_object_fill(&self, g: Group, id: Id) -> Option<[f64; 4]> {
-        self.defaults.get(g).fill.filter(|f| f[3] > 0.0).map(|f| vary_color(f, self.defaults.vary, id))
+    /// A new closed shape's inside from its settings, varied as its colour is.
+    fn new_fill_of(&self, st: &Stored, id: Id) -> Option<[f64; 4]> {
+        st.fill.filter(|f| f[3] > 0.0).map(|f| vary_color(f, self.defaults.vary, id))
+    }
+
+    /// An object's centre: the middle of its curve's box.
+    pub fn centre_of(&self, id: Id) -> Option<V> {
+        let o = self.doc.get(id)?;
+        let g = make_geo(o, self.scale);
+        let b = if g.samples.is_empty() { o.point_bounds() } else { geom::bounds(&g.samples) };
+        Some(v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))
     }
 
     /// The eyedropper is picking a colour off the screen (the host captures `loupe`).
@@ -1340,13 +1263,15 @@ impl Editor {
 
     /// The colour the free-hand stroke being drawn will get (F4).
     pub fn preview_color(&self) -> [f64; 4] {
-        self.new_object_color(Group::Free, self.doc.ids.next_object)
+        let id = self.doc.ids.next_object;
+        let st = self.settings_for(Group::Free, id);
+        self.new_color_of(&st, id)
     }
 
     /// The free-hand stroke being drawn (Q), as the pointer went.
     pub fn preview(&self) -> Option<(&[V], f64)> {
         match &self.gesture {
-            Gesture::Free { raw, .. } => Some((raw.as_slice(), self.defaults.free.thickness * self.scale)),
+            Gesture::Free { raw, .. } => Some((raw.as_slice(), self.settings_for(Group::Free, self.doc.ids.next_object).thick_mid.unwrap_or(self.cfg.free_thickness) * self.scale)),
             _ => None,
         }
     }
@@ -1610,6 +1535,7 @@ impl Editor {
 
     fn begin_edit(&mut self) {
         self.snap = Some(self.doc.objects.clone());
+        self.followers.clear();
     }
 
     /// Puts everything back as it was when the gesture began.
@@ -1622,6 +1548,13 @@ impl Editor {
 
     /// Ends the gesture's edit as one operation (nothing when nothing changed).
     fn commit(&mut self, action: &str, note: String, path: Vec<[f64; 3]>) -> bool {
+        // Children of an object that is gone have no parent any more (in the same operation).
+        let live: HashSet<Id> = self.doc.objects.iter().map(|o| o.id).collect();
+        for o in &mut self.doc.objects {
+            if o.parent.is_some_and(|p| !live.contains(&p) || p == o.id) {
+                o.parent = None;
+            }
+        }
         let Some(before) = self.snap.take() else { return false };
         let (changes, order) = ops::diff(&before, &self.doc.objects);
         if changes.is_empty() && order.is_none() {
@@ -1651,6 +1584,8 @@ impl Editor {
         self.mode_key = None;
         self.wheel_used.clear();
         self.even_used = false;
+        self.ctrl_at = None;
+        self.move_range = None;
         self.set_dynamic(Vec::new());
         self.base_changed();
     }
@@ -1826,6 +1761,9 @@ impl Editor {
             Input::Wheel { notches } => self.on_wheel(notches),
             Input::Char(c) => self.on_char(c),
         }
+        if self.busy() && self.snap.is_some() {
+            self.follow_parents();
+        }
         self.sync_relative();
     }
 
@@ -1885,6 +1823,9 @@ impl Editor {
         }
         if is_leading(k) {
             if is_ctrl(k) && self.busy() {
+                if self.ctrl_at.is_none() {
+                    self.ctrl_at = Some(self.cursor);
+                }
                 let c = self.cursor;
                 self.gesture_move(c);
             }
@@ -1926,6 +1867,7 @@ impl Editor {
             // Ctrl that was part of the press (Ctrl+LButton) is let go: from now on Ctrl holds the axis.
             if !self.ctrl() {
                 self.combo.ctrl = false;
+                self.ctrl_at = None;
             }
             let c = self.cursor;
             self.gesture_move(c);
@@ -2078,10 +2020,8 @@ impl Editor {
             return;
         }
         if let Gesture::Press { main, start, pt, .. } = self.gesture.clone() {
-            // A press on an open object's end, the wheel turned before it moved: a drag from now on.
-            if self.end_of_open(pt) {
-                self.begin_move(main, start, Some(pt));
-            }
+            // A press on a point, the wheel turned before it moved: a drag from now on (one operation).
+            self.begin_move(main, start, Some(pt));
         }
         if let Gesture::Insert { pt, .. } = &self.gesture {
             // The point just inserted: the wheel sets its curvature.
@@ -2099,15 +2039,34 @@ impl Editor {
             }
             return;
         }
-        if let Gesture::Move { from_pt: Some(pt), .. } = &self.gesture {
-            // Dragging an open object's end: the wheel bends its segment.
-            let pt = *pt;
-            if self.end_of_open(pt) {
-                if let Gesture::Move { notches: n, .. } = &mut self.gesture {
-                    *n += notches;
+        if let Gesture::Move { from_pt: Some(pt), pts, main, .. } = &self.gesture {
+            let (pt, main) = (*pt, *main);
+            let ids: Vec<Id> = pts.iter().map(|p| p.0).collect();
+            if matches!(main, Main::Btn(Btn::L) | Main::Key(vk::A)) {
+                if ids.len() == 1 && self.end_of_open(pt) {
+                    // One open object's end dragged: the wheel bends its segment.
+                    if let Gesture::Move { notches: n, .. } = &mut self.gesture {
+                        *n += notches;
+                    }
+                    let c = self.cursor;
+                    self.gesture_move(c);
+                    return;
                 }
-                let c = self.cursor;
-                self.gesture_move(c);
+                // Several points dragged (or one that is not an end): the wheel sets their curvature.
+                let (now, step) = (self.now, self.cfg.curvature_step);
+                for id in &ids {
+                    if let Some(p) = self.point_mut(*id) {
+                        p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
+                        p.modified = now;
+                    }
+                }
+                if !self.wheel_used.contains(&WheelMode::Curvature) {
+                    self.wheel_used.push(WheelMode::Curvature);
+                }
+                for o in self.owners_of(&ids) {
+                    self.touched(o);
+                }
+                self.dirty = true;
                 return;
             }
         }
@@ -2348,6 +2307,10 @@ impl Editor {
                 self.transform_gesture(1.0, a);
             }
         }
+        if matches!(m, WheelMode::Scale | WheelMode::Rotate) {
+            let ids = objs.clone();
+            self.nudge_on_screen(&ids);
+        }
         for id in objs {
             self.touched(id);
             self.add_dynamic(id);
@@ -2577,6 +2540,7 @@ impl Editor {
         }
         match &self.ui {
             Ui::Align(_) => return self.align_menu_down(m),
+            Ui::Context(_) => return self.context_down(m),
             Ui::Color(_) => return self.color_down(m),
             Ui::Defaults(_) => return self.defaults_down(m),
             Ui::Recent(_) => return self.recent_down(m),
@@ -2596,6 +2560,11 @@ impl Editor {
             return self.batch_down(m, l, c);
         }
         let p = self.cursor;
+        if m == Main::Btn(Btn::R) {
+            // RButton: a quick click brings the context menu (a drag: nothing yet; later, the canvas pans).
+            self.gesture = Gesture::RClick { main: m, start: p, t0: self.now };
+            return;
+        }
         if c.ctrl {
             match (l, mouse) {
                 (L::A, false) => self.select_all(),
@@ -2616,12 +2585,16 @@ impl Editor {
                 (L::V, false) => self.paste(),
                 // Ctrl+F: close keeping the points where they are (the curve moves in).
                 (L::F, false) => self.close_or_join(true),
+                // Ctrl+S / Ctrl+D: a square / rectangle (Ctrl let go and pressed again holds its scaling to an axis).
+                (L::S, false) => self.begin_rect(m, true, !c.space),
+                (L::D, false) => self.begin_rect(m, false, !c.space),
                 _ => {}
             }
             return;
         }
         if c.alt {
             match l {
+                L::T => self.cut_links(),
                 // Alt+A / Alt+LButton: on a point, only it; elsewhere, nothing.
                 L::A => match self.hit(p, false) {
                     Hit::Point { pt, .. } => self.select_only(&[pt], Some(pt)),
@@ -2651,6 +2624,11 @@ impl Editor {
                 (L::X, Main::Btn(Btn::M)) => self.select_whole_objects(),
                 (L::A, _) => self.select_nearest_object(p),
                 (L::N, _) => self.toggle_names(),
+                (L::T, _) => {
+                    self.parent_lines = !self.parent_lines;
+                    self.edit_changed();
+                    self.toast(if self.parent_lines { "Parent links show (Tab+T: hide)" } else { "Parent links hidden (Tab+T: show)" }, 1400);
+                }
                 _ => {}
             }
             return;
@@ -2686,7 +2664,8 @@ impl Editor {
             L::Q => self.begin_free(m),
             L::Z => {
                 self.begin_edit();
-                let even = self.defaults.arrow.even;
+                // Arrows store no corner setting: free corners (4 while drawing switches them).
+                let even = false;
                 self.gesture = Gesture::Arrow { main: m, start: p, obj: None, notches: 0.0, even };
             }
             L::D => self.begin_rect(m, false, true),
@@ -2696,6 +2675,7 @@ impl Editor {
             L::K2 => self.begin_popup(m, BarKind::Thickness, false),
             L::K3 => self.open_color_panel(),
             L::K4 => self.toggle_even_selected(),
+            L::T => self.parent_to_active(),
             L::R => self.begin_popup(m, BarKind::Rotate, false),
             L::E => self.begin_popup(m, BarKind::Scale, false),
             L::C => {
@@ -2766,6 +2746,7 @@ impl Editor {
             o
         };
         self.set_dynamic(objs);
+        self.move_range = self.range_for(&pts);
         self.gesture = Gesture::Move { main: m, start, pts, t0: self.now, path: vec![[start.x, start.y, 0.0]], from_pt, whole: None, notches: 0.0, mid: None };
     }
 
@@ -2776,6 +2757,7 @@ impl Editor {
         self.begin_edit();
         let pts: Vec<(Id, V)> = self.doc.get(id).map(|o| o.points.iter().map(|p| (p.id, p.p())).collect()).unwrap_or_default();
         self.set_dynamic(vec![id]);
+        self.move_range = self.range_for(&pts);
         self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id), notches: 0.0, mid: None };
     }
 
@@ -2910,10 +2892,11 @@ impl Editor {
         self.begin_edit();
         let id = self.doc.ids.object();
         let mut o = Object::new(id, Kind::Point, self.now);
-        let st = self.style(Group::Line);
-        o.color = self.new_object_color(Group::Line, id);
-        let t = self.sz(st.thickness);
-        let pt = self.new_point(p, t, st.curvature, st.even);
+        // A point becomes a line when dragged: a line's settings.
+        let st = self.settings_for(Group::Line, id);
+        o.color = self.new_color_of(&st, id);
+        let t = self.sz(st.thick_ends.unwrap_or(self.cfg.thickness));
+        let pt = self.new_point(p, t, 1.0, false);
         let pid = pt.id;
         o.points.push(pt);
         self.doc.objects.push(o);
@@ -2932,9 +2915,9 @@ impl Editor {
 
     fn begin_rect(&mut self, m: Main, square: bool, from_centre: bool) {
         self.begin_edit();
-        let st = self.style(if square { Group::Square } else { Group::Rect });
-        let curv = if square { self.last_square_curv } else { st.curvature };
-        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None, k: 1.0, angle: 0.0, even: st.even };
+        let st = self.settings_for(if square { Group::Square } else { Group::Rect }, self.doc.ids.next_object);
+        let curv = st.curv_mid.unwrap_or(self.cfg.rect_curvature);
+        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true) };
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -3146,7 +3129,11 @@ impl Editor {
                 let pts = std::mem::take(pts);
                 let (from_pt, notches, mid) = (*from_pt, *notches, *mid);
                 let q = self.locked(start, p);
-                let d = q - start;
+                let mut d = q - start;
+                // Whole objects may not go more than half off the screen.
+                if let Some(r) = self.move_range {
+                    d = v(d.x.clamp(r[0], r[1].max(r[0])), d.y.clamp(r[2], r[3].max(r[2])));
+                }
                 for (id, p0) in &pts {
                     self.set_point(*id, *p0 + d);
                 }
@@ -3274,7 +3261,11 @@ impl Editor {
                     let q = self.locked(start, p);
                     self.set_point(e, q);
                     if notches.abs() > 1e-9 && mid.is_none() {
-                        let (t, ev) = self.point(e).map(|x| (x.thickness, x.even)).unwrap_or((self.sz(self.cfg.thickness), false));
+                        // The bend's middle point: a line's middle thickness (in proportion, if the ends were changed).
+                        let st = self.settings_for(Group::Line, obj);
+                        let (te, tm) = (self.sz(st.thick_ends.unwrap_or(self.cfg.thickness)), self.sz(st.thick_mid.unwrap_or(self.cfg.thickness)));
+                        let (t0, ev) = self.point(e).map(|x| (x.thickness, x.even)).unwrap_or((te, false));
+                        let t = if te > 0.0 { tm * t0 / te } else { tm };
                         let np = self.new_point(handle_mid(start, q, notches, step), t, 1.0, ev);
                         let id = np.id;
                         if let Some(o) = self.doc.get_mut(obj) {
@@ -3300,14 +3291,14 @@ impl Editor {
                 if obj.is_none() && p.dist(start) > drag {
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, Kind::Arrow, now);
-                    let st = self.style(Group::Arrow);
-                    o.color = self.new_object_color(Group::Arrow, id);
-                    let base = self.sz(st.thickness);
-                    let tail = (0.05 * base).max(self.sz(self.cfg.min_thickness));
-                    // The middle point is the bend's handle: always smooth.
-                    let t = self.new_point(start, tail, st.curvature, even);
-                    let m = self.new_point(start, 0.8 * base, 1.0, even);
-                    let h = self.new_point(p, base, st.curvature, even);
+                    let st = self.settings_for(Group::Arrow, id);
+                    o.color = self.new_color_of(&st, id);
+                    let head = self.sz(st.thick_head.unwrap_or(self.cfg.arrow_thickness));
+                    let tail = self.sz(st.thick_start.unwrap_or(1.0)).max(self.sz(self.cfg.min_thickness));
+                    let middle = self.sz(st.thick_mid.unwrap_or(0.8 * self.cfg.arrow_thickness));
+                    let t = self.new_point(start, tail, st.curv_start.unwrap_or(1.0), even);
+                    let m = self.new_point(start, middle, st.curv_mid.unwrap_or(1.0), even);
+                    let h = self.new_point(p, head, st.curv_head.unwrap_or(1.0), even);
                     let hid = h.id;
                     o.points = vec![t, m, h];
                     self.doc.objects.push(o);
@@ -3326,15 +3317,24 @@ impl Editor {
                 self.gesture = Gesture::Arrow { main, start, obj, notches, even };
             }
             Gesture::Rect { main, square, from_centre, start, curv, obj, k, angle, even } => {
+                // Ctrl pressed while drawing: the scaling held to the X or Y axis through where it went down.
+                let p = match self.ctrl_at {
+                    Some(a) if self.ctrl() && !self.combo.ctrl => {
+                        let d = p - a;
+                        if d.x.abs() >= d.y.abs() { v(p.x, a.y) } else { v(a.x, p.y) }
+                    }
+                    _ => p,
+                };
                 let mut obj = obj;
                 if obj.is_none() && p.dist(start) > drag {
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, if square { Kind::Square } else { Kind::Rectangle }, now);
                     let g = if square { Group::Square } else { Group::Rect };
-                    o.color = self.new_object_color(g, id);
-                    o.fill = self.new_object_fill(g, id);
+                    let st = self.settings_for(g, id);
+                    o.color = self.new_color_of(&st, id);
+                    o.fill = self.new_fill_of(&st, id);
                     o.closed = true;
-                    let t = self.sz(self.style(g).thickness);
+                    let t = self.sz(st.thick_mid.unwrap_or(self.cfg.thickness));
                     for _ in 0..4 {
                         let pt = self.new_point(start, t, curv, even);
                         o.points.push(pt);
@@ -3486,9 +3486,6 @@ impl Editor {
                         o.kind = kind;
                         o.name = model::auto_name(kind, id);
                     }
-                    if square {
-                        self.last_square_curv = curv;
-                    }
                     let note = format!("drew {}{}", self.names(&[id]), self.wheel_note());
                     self.commit("drew", note, Vec::new());
                 }
@@ -3501,9 +3498,9 @@ impl Editor {
                 if len < self.sz(3.0) {
                     self.snap = None;
                 } else {
-                    let st = self.style(Group::Free);
-                    let mid_t = self.sz(st.thickness);
-                    let end_t = self.sz(self.cfg.free_end_thickness).min(mid_t);
+                    let st = self.settings_for(Group::Free, self.doc.ids.next_object);
+                    let mid_t = self.sz(st.thick_mid.unwrap_or(self.cfg.free_thickness));
+                    let end_t = self.sz(st.thick_ends.unwrap_or(self.cfg.free_end_thickness));
                     let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, mid_t, self.sz(self.cfg.free_smoothing));
                     if pts.len() == 2 {
                         // A short stroke still gets a middle point (thick), not a thin straight line.
@@ -3518,9 +3515,9 @@ impl Editor {
                     }
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, Kind::Free, self.now);
-                    o.color = self.new_object_color(Group::Free, id);
+                    o.color = self.new_color_of(&st, id);
                     for g in pts {
-                        let pt = self.new_point(g.p, g.thick, g.curv, st.even);
+                        let pt = self.new_point(g.p, g.thick, g.curv, false);
                         o.points.push(pt);
                     }
                     let last = o.points.last().map(|p| p.id);
@@ -3591,6 +3588,11 @@ impl Editor {
                 let fill = matches!(&self.ui, Ui::Color(p) if p.cols.get(col).is_some_and(|c| c.fill));
                 let note = format!("{} {}", if fill { "filled" } else { "coloured" }, self.names(&objs));
                 self.commit("colour", note, Vec::new());
+            }
+            Gesture::RClick { start, t0, .. } => {
+                if self.cursor.dist(start) <= self.sz(6.0) && self.now - t0 <= 700 {
+                    self.open_context_menu(start);
+                }
             }
             Gesture::VarySlider { .. } => {
                 let pc = (self.defaults.vary * 100.0).round();
@@ -3891,6 +3893,9 @@ impl Editor {
             }
             self.touched(id);
         }
+        // Turned or spread: no object more than half off the screen.
+        let ids = self.dynamic.clone();
+        self.nudge_on_screen(&ids);
     }
 
     // ------------------------------------------------------------------ selection
@@ -3977,6 +3982,7 @@ impl Editor {
         self.begin_edit();
         match f(self) {
             Some((action, note)) => {
+                self.follow_parents();
                 let changed: Vec<Id> = self.doc.objects.iter().map(|o| o.id).collect();
                 for id in changed {
                     self.touched(id);
@@ -4276,6 +4282,7 @@ impl Editor {
                 let id = e.doc.ids.object();
                 let mut o = c.clone();
                 o.id = id;
+                o.parent = None;
                 o.name = if c.renamed { format!("{} copy", c.name) } else { model::auto_name(c.kind, id) };
                 o.created = now;
                 o.modified = now;
@@ -4295,6 +4302,403 @@ impl Editor {
         self.select_only(&new_pts, None);
     }
 
+    // ------------------------------------------------------------------ parenting (T)
+
+    /// The objects above `id` (its parent, the parent's parent...).
+    fn ancestors(&self, id: Id) -> Vec<Id> {
+        let mut out = Vec::new();
+        let mut cur = self.doc.get(id).and_then(|o| o.parent);
+        while let Some(p) = cur {
+            if out.contains(&p) || p == id {
+                break;
+            }
+            out.push(p);
+            cur = self.doc.get(p).and_then(|o| o.parent);
+        }
+        out
+    }
+
+    /// T: the objects with a selected point (but the active point's own) become children of the active
+    /// point's object, centre to centre: they move, turn and scale with it. Not an object's own ancestor.
+    fn parent_to_active(&mut self) {
+        let Some(pa) = self.active.and_then(|a| self.owner(a)) else {
+            self.toast("No active point: T parents the objects with a selected point to the active point's object", 2000);
+            return;
+        };
+        let kids: Vec<Id> = self.selected_objects().into_iter().filter(|id| *id != pa).collect();
+        if kids.is_empty() {
+            self.toast("Select points of the objects to parent, and make a point of the parent active", 1800);
+            return;
+        }
+        let up = self.ancestors(pa);
+        self.edit(|e| {
+            let now = e.now;
+            let mut done = Vec::new();
+            for k in &kids {
+                if up.contains(k) {
+                    continue;
+                }
+                if let Some(o) = e.doc.get_mut(*k) {
+                    if o.parent != Some(pa) {
+                        o.parent = Some(pa);
+                        o.modified = now;
+                        done.push(*k);
+                    }
+                }
+            }
+            if done.is_empty() {
+                return None;
+            }
+            let skipped = kids.len() - done.len();
+            let pname = e.doc.get(pa).map(|o| o.name.clone()).unwrap_or_default();
+            let more = if skipped > 0 { format!(" ({skipped} already its child or its parent)") } else { String::new() };
+            Some(("parented".into(), format!("parented {} to {pname}{more}", e.names(&done))))
+        });
+        self.edit_changed();
+    }
+
+    /// Alt+T: the objects with a selected point lose their parent and their children.
+    fn cut_links(&mut self) {
+        let objs: HashSet<Id> = self.selected_objects().into_iter().collect();
+        if objs.is_empty() {
+            self.toast("Select points of the objects whose parent links go", 1400);
+            return;
+        }
+        self.edit(|e| {
+            let now = e.now;
+            let mut cut = Vec::new();
+            for o in &mut e.doc.objects {
+                if o.parent.is_some_and(|p| objs.contains(&o.id) || objs.contains(&p)) {
+                    o.parent = None;
+                    o.modified = now;
+                    cut.push(o.id);
+                }
+            }
+            if cut.is_empty() {
+                return None;
+            }
+            Some(("unparented".into(), format!("cut the parent links of {}", e.names(&cut))))
+        });
+        self.edit_changed();
+    }
+
+    /// The links to draw (Tab+T): each child's centre, its parent's centre, and whether the parent has the
+    /// active point.
+    pub fn parent_links(&self) -> Vec<(Id, V, Id, V, bool)> {
+        if !self.parent_lines {
+            return Vec::new();
+        }
+        let act = self.active.and_then(|a| self.owner(a));
+        let centre = |o: &Object| -> V {
+            let b = match self.geo.get(&o.id) {
+                Some(g) if o.points.len() >= 2 => g.bbox,
+                _ => o.point_bounds(),
+            };
+            v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+        };
+        self.doc
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let p = self.doc.get(o.parent?)?;
+                Some((o.id, centre(o), p.id, centre(p), act == Some(p.id)))
+            })
+            .collect()
+    }
+
+    /// Children follow their parents through the gesture (or the edit) under way: a parent moved, turned or
+    /// scaled as a whole takes its children along exactly (the same move, turn and scale); a parent whose
+    /// shape changed takes them along by its centre. A child edited itself in the same gesture goes its own
+    /// way (and takes its own children).
+    fn follow_parents(&mut self) {
+        if !self.doc.objects.iter().any(|o| o.parent.is_some()) {
+            return;
+        }
+        let Some(snap) = self.snap.as_ref() else { return };
+        let before: HashMap<Id, &Object> = snap.iter().map(|o| (o.id, o)).collect();
+        let changed: HashSet<Id> = self
+            .doc
+            .objects
+            .iter()
+            .filter(|o| !self.followers.contains(&o.id) && before.get(&o.id).is_none_or(|b| b.points != o.points))
+            .map(|o| o.id)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let parent_of: HashMap<Id, Id> = self.doc.objects.iter().filter_map(|o| o.parent.map(|p| (o.id, p))).collect();
+        // Each follower and the changed ancestor it follows.
+        let mut follow: Vec<(Id, Id)> = Vec::new();
+        for o in &self.doc.objects {
+            if changed.contains(&o.id) || !before.contains_key(&o.id) {
+                continue;
+            }
+            let mut cur = parent_of.get(&o.id).copied();
+            let mut guard = 0;
+            while let Some(p) = cur {
+                if changed.contains(&p) {
+                    follow.push((o.id, p));
+                    break;
+                }
+                cur = parent_of.get(&p).copied();
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+            }
+        }
+        if follow.is_empty() {
+            return;
+        }
+        // Each moved parent's change, as a function of a place.
+        let mut moves: HashMap<Id, Similarity> = HashMap::new();
+        for &(_, p) in &follow {
+            if moves.contains_key(&p) {
+                continue;
+            }
+            let (Some(b), Some(a)) = (before.get(&p), self.doc.get(p)) else { continue };
+            moves.insert(p, Similarity::between(b, a, self.scale));
+        }
+        let now = self.now;
+        let mut moved = Vec::new();
+        for (kid, p) in follow {
+            let (Some(t), Some(b)) = (moves.get(&p), before.get(&kid)) else { continue };
+            let pts: Vec<V> = b.points.iter().map(|q| t.apply(q.p())).collect();
+            if let Some(o) = self.doc.get_mut(kid) {
+                let mut any = false;
+                for (q, np) in o.points.iter_mut().zip(&pts) {
+                    if q.p().dist(*np) > 1e-9 {
+                        q.set(*np);
+                        q.modified = now;
+                        any = true;
+                    }
+                }
+                if any || o.points.iter().zip(&b.points).any(|(x, y)| x.p() != y.p()) {
+                    o.modified = now;
+                    moved.push(kid);
+                }
+            }
+        }
+        for id in moved {
+            self.followers.insert(id);
+            self.touched(id);
+            self.add_dynamic(id);
+        }
+    }
+
+    // ------------------------------------------------------------------ the context menu (RButton)
+
+    /// The object at a place: a point's, an end's or a curve's within their zones, else the topmost
+    /// closed shape it is inside.
+    fn object_at(&mut self, p: V) -> Option<Id> {
+        match self.hit(p, true) {
+            Hit::Point { obj, .. } | Hit::Extend { obj, .. } | Hit::Curve { obj, .. } => Some(obj),
+            Hit::Outer => {
+                self.prepare();
+                self.doc.objects.iter().rev().find(|o| o.is_closed_shape() && self.geo.get(&o.id).is_some_and(|g| geom::inside(&g.samples, p))).map(|o| o.id)
+            }
+        }
+    }
+
+    /// RButton clicked: a menu of what can be done with the object there, or on the empty screen.
+    fn open_context_menu(&mut self, p: V) {
+        let target = self.object_at(p);
+        let mut labels: Vec<(char, String, bool)> = Vec::new();
+        let title;
+        match target.and_then(|id| self.doc.get(id)) {
+            Some(o) => {
+                title = o.name.clone();
+                let open = !o.is_closed_shape();
+                labels.push(('n', "Rename it (N)".into(), true));
+                labels.push(('c', "Its colour (3)".into(), true));
+                labels.push(('a', "Select all of it (Tab+A)".into(), true));
+                if open && o.points.len() >= 3 {
+                    labels.push(('f', "Close it (F)".into(), true));
+                }
+                if open && o.points.len() >= 2 {
+                    labels.push(('z', if o.arrow { "Make it a line (Space+Z)".into() } else { "Make it an arrow (Space+Z)".into() }, true));
+                }
+                labels.push(('1', "One layer up (Tab+1)".into(), true));
+                labels.push(('2', "One layer down (Tab+2)".into(), true));
+                labels.push(('x', "Delete it".into(), true));
+            }
+            None => {
+                title = "Drawdoo".into();
+                labels.push(('v', "Paste the copied points (Ctrl+V)".into(), !self.clipboard.is_empty()));
+                labels.push(('a', "Select everything (Ctrl+A)".into(), !self.doc.objects.is_empty()));
+                labels.push(('e', "Select nothing (Alt+A)".into(), !self.sel.is_empty()));
+                labels.push(('d', "Defaults of new objects (F4)".into(), true));
+                labels.push(('r', "Recent idexes (F1)".into(), true));
+                labels.push(('k', "Keys (CapsLock)".into(), true));
+            }
+        }
+        let s = self.scale;
+        let (w, ih, head) = (360.0 * s, 28.0 * s, 34.0 * s);
+        let h = head + ih * labels.len() as f64 + 8.0 * s;
+        let x = (p.x + 4.0 * s).min(self.screen[2] - w).max(self.screen[0]);
+        let y = (p.y + 4.0 * s).min(self.screen[3] - h).max(self.screen[1]);
+        let items = labels.into_iter().enumerate().map(|(i, (key, label, enabled))| MenuItem { key, label, enabled, rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih] }).collect();
+        self.ui = Ui::Context(ContextMenu { menu: Menu { title, rect: [x, y, w, h], items }, target, at: p });
+        self.hint = None;
+        self.hover_pt = None;
+        self.hover_curve = None;
+        self.dirty = true;
+    }
+
+    fn context_down(&mut self, m: Main) {
+        let Ui::Context(cm) = &self.ui else { return };
+        let cm = cm.clone();
+        let c = self.cursor;
+        let choice = match m {
+            Main::Btn(_) => {
+                if !in_rect(cm.menu.rect, c) {
+                    self.ui = Ui::None;
+                    self.dirty = true;
+                    return;
+                }
+                cm.menu.items.iter().position(|it| in_rect(it.rect, c))
+            }
+            Main::Key(k) => cm.menu.items.iter().position(|it| it.key.to_ascii_uppercase() as u16 == k),
+        };
+        let Some(i) = choice else { return };
+        if !cm.menu.items[i].enabled {
+            return;
+        }
+        self.ui = Ui::None;
+        self.dirty = true;
+        self.context_action(cm.menu.items[i].key, cm.target, cm.at);
+    }
+
+    /// Makes `t` the object things are done to: its point nearest `at` active (its points all selected
+    /// when none was).
+    fn focus_object(&mut self, t: Id, at: V) {
+        let Some(o) = self.doc.get(t) else { return };
+        let near = o.points.iter().min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+        if o.points.iter().any(|p| self.sel_set.contains(&p.id)) {
+            let sel_near = o.points.iter().filter(|p| self.sel_set.contains(&p.id)).min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+            if let Some(a) = sel_near {
+                self.active = Some(a);
+                self.sel_changed();
+            }
+        } else {
+            let pts: Vec<Id> = o.points.iter().map(|p| p.id).collect();
+            self.select_only(&pts, near);
+        }
+    }
+
+    fn context_action(&mut self, key: char, target: Option<Id>, at: V) {
+        match (target, key) {
+            (Some(t), 'n') => {
+                self.focus_object(t, at);
+                self.open_rename(false);
+            }
+            (Some(t), 'c') => {
+                self.focus_object(t, at);
+                self.open_color_panel();
+            }
+            (Some(t), 'a') => {
+                let Some(o) = self.doc.get(t) else { return };
+                let pts: Vec<Id> = o.points.iter().map(|p| p.id).collect();
+                let near = o.points.iter().min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+                self.select_only(&pts, near);
+            }
+            (Some(t), 'f') => {
+                self.focus_object(t, at);
+                self.close_or_join(false);
+            }
+            (Some(t), 'z') => {
+                self.focus_object(t, at);
+                self.toggle_arrow();
+            }
+            (Some(t), '1') | (Some(t), '2') => self.layer_move(key == '1', &HashSet::from([t])),
+            (Some(t), 'x') => {
+                self.edit(|e| {
+                    let name = e.doc.get(t)?.name.clone();
+                    e.doc.objects.retain(|o| o.id != t);
+                    Some(("deleted-object".into(), format!("deleted {name}")))
+                });
+            }
+            (None, 'v') => self.paste(),
+            (None, 'a') => self.select_all(),
+            (None, 'e') => self.deselect_all(),
+            (None, 'd') => self.open_defaults_panel(None),
+            (None, 'r') => self.effects.push(Effect::ListRecent),
+            (None, 'k') => self.toggle_cheat(),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ keeping objects on the screen
+
+    /// The box an object's curve takes (its stroke and an arrow's head included).
+    fn object_box(&self, o: &Object) -> [f64; 4] {
+        if o.points.len() < 2 {
+            return o.point_bounds();
+        }
+        make_geo(o, self.scale).bbox
+    }
+
+    /// Whether at least half of a box is on the desktop each way: its centre is on it.
+    fn half_on(&self, b: [f64; 4]) -> bool {
+        let dk = self.desktop;
+        let c = v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        c.x >= dk[0] - 1e-6 && c.x <= dk[2] + 1e-6 && c.y >= dk[1] - 1e-6 && c.y <= dk[3] + 1e-6
+    }
+
+    /// How far the points `pts` may move (left, right, up, down) without taking any object all of whose
+    /// points are among them more than half off the screen (those already further out are let be).
+    fn range_for(&self, pts: &[(Id, V)]) -> Option<[f64; 4]> {
+        let ids: HashSet<Id> = pts.iter().map(|p| p.0).collect();
+        let dk = self.desktop;
+        let mut r = [f64::MIN, f64::MAX, f64::MIN, f64::MAX];
+        let mut any = false;
+        for o in &self.doc.objects {
+            if o.points.is_empty() || !o.points.iter().all(|p| ids.contains(&p.id)) {
+                continue;
+            }
+            let b = self.object_box(o);
+            if !self.half_on(b) {
+                continue;
+            }
+            let c = v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            r[0] = r[0].max(dk[0] - c.x);
+            r[1] = r[1].min(dk[2] - c.x);
+            r[2] = r[2].max(dk[1] - c.y);
+            r[3] = r[3].min(dk[3] - c.y);
+            any = true;
+        }
+        any.then_some(r)
+    }
+
+    /// Objects among `ids` that a turn, a spread or an alignment took more than half off the screen
+    /// (and that were not, before) are moved back just enough.
+    fn nudge_on_screen(&mut self, ids: &[Id]) {
+        let Some(snap) = self.snap.clone() else { return };
+        let dk = self.desktop;
+        let now = self.now;
+        for id in ids {
+            let Some(before) = snap.iter().find(|o| o.id == *id) else { continue };
+            if !self.half_on(self.object_box(before)) {
+                continue;
+            }
+            let Some(o) = self.doc.get(*id) else { continue };
+            let b = self.object_box(o);
+            let c = v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            let d = v(c.x.clamp(dk[0], dk[2]) - c.x, c.y.clamp(dk[1], dk[3]) - c.y);
+            if d.x == 0.0 && d.y == 0.0 {
+                continue;
+            }
+            if let Some(o) = self.doc.get_mut(*id) {
+                for p in &mut o.points {
+                    p.x += d.x;
+                    p.y += d.y;
+                    p.modified = now;
+                }
+            }
+            self.touched(*id);
+        }
+    }
+
     // ------------------------------------------------------------------ the align menu (vkC0)
 
     fn open_align_menu(&mut self) {
@@ -4308,6 +4712,8 @@ impl Editor {
             ('s', "Align selected objects with right of active"),
             ('d', "Align selected objects with top of active"),
             ('f', "Align selected objects with bottom of active"),
+            ('z', "Align centre of selected objects with active point"),
+            ('x', "Align centre of selected objects with centre of active object"),
         ];
         let (w, ih, head) = (400.0 * s, 28.0 * s, 34.0 * s);
         let h = head + ih * labels.len() as f64 + 8.0 * s;
@@ -4359,7 +4765,7 @@ impl Editor {
     }
 
     fn align(&mut self, i: usize) {
-        let label = ["aligned points on X", "aligned points on Y", "averaged points on X", "averaged points on Y", "aligned objects left", "aligned objects right", "aligned objects top", "aligned objects bottom"][i];
+        let label = ["aligned points on X", "aligned points on Y", "averaged points on X", "averaged points on Y", "aligned objects left", "aligned objects right", "aligned objects top", "aligned objects bottom", "centred objects on the active point", "centred objects on the active object's centre"][i];
         let active = self.active;
         self.edit(|e| {
             let now = e.now;
@@ -4377,6 +4783,26 @@ impl Editor {
                         if let Some(p) = e.point_mut(*id) {
                             if i % 2 == 0 { p.x = target.x } else { p.y = target.y }
                             p.modified = now;
+                        }
+                    }
+                }
+                8 | 9 => {
+                    // Centres: on the active point, or on the active object's centre.
+                    let aobj = active.and_then(|a| e.owner(a))?;
+                    let target = if i == 8 { ap? } else { e.centre_of(aobj)? };
+                    for id in e.selected_objects() {
+                        if id == aobj {
+                            continue;
+                        }
+                        let Some(c) = e.centre_of(id) else { continue };
+                        let d = target - c;
+                        if let Some(o) = e.doc.get_mut(id) {
+                            for p in &mut o.points {
+                                p.x += d.x;
+                                p.y += d.y;
+                                p.modified = now;
+                            }
+                            o.modified = now;
                         }
                     }
                 }
@@ -4422,7 +4848,7 @@ impl Editor {
         let closed: Vec<Id> = objs.iter().copied().filter(|id| self.doc.get(*id).is_some_and(|o| o.is_closed_shape())).collect();
         let fill_src = if closed.contains(&src) { Some(src) } else { closed.first().copied() };
         let fill = fill_src.and_then(|id| self.doc.get(id)).map(|o| {
-            o.fill.unwrap_or_else(|| match self.defaults.get(Group::of(o)).fill {
+            o.fill.unwrap_or_else(|| match self.defaults_of(Group::of(o)).fill.filter(|f| f[3] > 0.0) {
                 Some(f) => [f[0], f[1], f[2], 0.0],
                 None => [0.0, 0.0, 100.0, 0.0],
             })
@@ -4626,7 +5052,7 @@ impl Editor {
         let mut shown = None;
         for id in self.selected_objects() {
             let Some(g) = self.doc.get(id).map(Group::of) else { continue };
-            let st = self.style(g);
+            let st = self.defaults_of(g);
             if let Some(o) = self.doc.get_mut(id) {
                 if fill {
                     if !o.is_closed_shape() {
@@ -4637,9 +5063,9 @@ impl Editor {
                         shown = Some(st.fill.unwrap_or([0.0, 0.0, 100.0, 0.0]));
                     }
                 } else {
-                    o.color = st.color;
+                    o.color = st.color.unwrap_or(DEFAULT_COLOR);
                     if shown.is_none() || src == Some(id) {
-                        shown = Some(st.color);
+                        shown = Some(o.color);
                     }
                 }
                 o.modified = now;
@@ -4683,28 +5109,51 @@ impl Editor {
     /// F4: the defaults panel, near the pointer (`at`: where it was, when it is laid out again).
     fn open_defaults_panel(&mut self, at: Option<(f64, f64)>) {
         let s = self.scale;
-        let (w, pad, ih, head) = (440.0 * s, 12.0 * s, 30.0 * s, 34.0 * s);
+        let (w, pad, ih, head) = (540.0 * s, 12.0 * s, 30.0 * s, 34.0 * s);
         let slider_h = 46.0 * s;
         let sw_h = 48.0 * s;
-        let h = head + 3.0 * ih + slider_h + sw_h + pad;
+        let h = head + 5.0 * ih + slider_h + sw_h + pad;
         let (x, y) = at.unwrap_or_else(|| ((self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]), (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1])));
         let act = self.active.and_then(|a| self.owner(a)).and_then(|id| self.doc.get(id));
         let kind = act.map(Group::of);
+        let stores = kind.is_some_and(|g| g != Group::Point);
         let armed = matches!(&self.ui, Ui::Defaults(p) if p.armed);
         let y0 = y + head;
+        let onoff = |b: bool| if b { "On" } else { "Off" };
         let item = |key: char, label: String, enabled: bool, top: f64| MenuItem { key, label, enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, ih] };
+        let one = match kind {
+            Some(Group::Point) => "Active object as the default for its kind (points keep no settings)".to_string(),
+            Some(g) => format!("Active object as the default for {}", g.words()),
+            None => "Active object as the default for its kind (no active point)".to_string(),
+        };
+        let two = if stores { "Active object as the default for every kind".to_string() } else { "Active object as the default for every kind (no active object with settings)".to_string() };
+        let three = match kind {
+            Some(g) if g != Group::Point => format!("New {} copies settings of previous {}: {}", g.one(), g.one(), onoff(self.defaults.copies_kind(g))),
+            _ => {
+                let on = Group::ALL.iter().filter(|g| self.defaults.copies_kind(**g)).count();
+                let state = if on == Group::ALL.len() { "On" } else if on == 0 { "Off" } else { "some kinds" };
+                format!("New objects copy settings of the previous of their kind (every kind): {state}")
+            }
+        };
+        let four = format!("New objects of any kind copy settings of previous of any kind: {}", onoff(self.defaults.copy_any));
         let items = vec![
-            item('q', match kind { Some(g) => format!("Active object as the default for {}", g.words()), None => "Active object as the default for its kind (no active point)".into() }, kind.is_some(), y0),
-            item('w', if kind.is_some() { "Active object as the default for every kind (its points' averages)".into() } else { "Active object as the default for every kind (no active point)".into() }, kind.is_some(), y0 + ih),
-            item('r', if armed { "Click again (or R) to reset every default to how Drawdoo came".into() } else { "Reset all defaults".into() }, true, y0 + 2.0 * ih + slider_h),
+            item('1', one, stores, y0),
+            item('2', two, stores, y0 + ih),
+            item('3', three, true, y0 + 2.0 * ih),
+            item('4', four, true, y0 + 3.0 * ih),
+            item('r', if armed { "Click again (or R) to reset every default to how Drawdoo came".into() } else { "Reset all defaults".into() }, true, y0 + 4.0 * ih + slider_h),
         ];
-        let track = [x + pad, y0 + 2.0 * ih + 28.0 * s, w - 2.0 * pad - 64.0 * s, 10.0 * s];
+        // Defaults that copying would overwrite at once say so.
+        let tip = kind.filter(|g| *g != Group::Point && self.defaults.copies_kind(*g)).map(|_| "Since copying of previous setting is on, this default will get overwritten.".to_string());
+        let tips = vec![tip.clone(), tip, None, None, None];
+        let track = [x + pad, y0 + 4.0 * ih + 28.0 * s, w - 2.0 * pad - 64.0 * s, 10.0 * s];
         let n = Group::ALL.len() as f64;
         let sgap = 10.0 * s;
         let sw = (w - 2.0 * pad - (n - 1.0) * sgap) / n;
-        let sy = y0 + 3.0 * ih + slider_h + 6.0 * s;
-        let swatches = Group::ALL.iter().enumerate().map(|(k, g)| (*g, self.defaults.get(*g).color, [x + pad + k as f64 * (sw + sgap), sy, sw, 20.0 * s])).collect();
-        self.ui = Ui::Defaults(DefaultsPanel { rect: [x, y, w, h], items, track, vary: self.defaults.vary, swatches, armed, scale: s });
+        let sy = y0 + 5.0 * ih + slider_h + 6.0 * s;
+        let next = self.doc.ids.next_object;
+        let swatches = Group::ALL.iter().enumerate().map(|(k, g)| (*g, self.settings_for(*g, next).color.unwrap_or(DEFAULT_COLOR), [x + pad + k as f64 * (sw + sgap), sy, sw, 20.0 * s])).collect();
+        self.ui = Ui::Defaults(DefaultsPanel { rect: [x, y, w, h], items, track, vary: self.defaults.vary, swatches, tips, armed, scale: s });
         self.dirty = true;
     }
 
@@ -4742,13 +5191,34 @@ impl Editor {
         }
         let at = Some((p.rect[0], p.rect[1]));
         match p.items[i].key {
-            'q' => self.set_default_from_active(false),
-            'w' => self.set_default_from_active(true),
+            '1' => self.set_default_from_active(false),
+            '2' => self.set_default_from_active(true),
+            '3' => {
+                let kind = self.active.and_then(|a| self.owner(a)).and_then(|id| self.doc.get(id)).map(Group::of).filter(|g| *g != Group::Point);
+                match kind {
+                    Some(g) => {
+                        let on = !self.defaults.copies_kind(g);
+                        self.defaults.set_copies_kind(g, on);
+                        self.toast(format!("New {} {}", g.words(), if on { format!("copy the settings of the previous {}", g.one()) } else { "start from their defaults".to_string() }), 2000);
+                    }
+                    None => {
+                        let on = !Group::ALL.iter().all(|g| self.defaults.copies_kind(*g));
+                        for g in Group::ALL {
+                            self.defaults.set_copies_kind(g, on);
+                        }
+                        self.toast(if on { "New objects copy the settings of the previous of their kind" } else { "New objects start from their kind's defaults" }, 2000);
+                    }
+                }
+            }
+            '4' => {
+                self.defaults.copy_any = !self.defaults.copy_any;
+                let on = self.defaults.copy_any;
+                self.toast(if on { "New objects copy what they share with the last altered or created object of any kind" } else { "New objects copy nothing from objects of other kinds" }, 2200);
+            }
             _ => {
                 if p.armed {
-                    self.defaults = Defaults::factory(&self.cfg);
-                    self.last_square_curv = self.defaults.square.curvature;
-                    self.toast("Every default is as Drawdoo came: white, thickness 2 (arrows and free-hand lines 4), D and S with even corners", 2600);
+                    self.defaults = Defaults::factory(self.cfg.thickness, self.cfg.arrow_thickness, self.cfg.free_thickness, self.cfg.free_end_thickness, self.cfg.rect_curvature);
+                    self.toast("Every default is as Drawdoo came, copying on, colours not varied", 2400);
                     if let Ui::Defaults(p) = &mut self.ui {
                         p.armed = false;
                     }
@@ -4776,39 +5246,32 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// What an object would give as a default: its colour and inside; thickness (an arrow's head, a
-    /// free-hand line's thickest; else, and for every kind at once, its points' average); curvature
-    /// (the average); even corners (most of its points).
-    fn style_of(&self, o: &Object, average: bool) -> Style {
-        let n = o.points.len().max(1) as f64;
-        let s = self.scale.max(0.1);
-        let avg_t = o.points.iter().map(|p| p.thickness).sum::<f64>() / n / s;
-        let max_t = o.points.iter().map(|p| p.thickness).fold(0.0, f64::max) / s;
-        let thickness = if !average && matches!(Group::of(o), Group::Arrow | Group::Free) { max_t } else { avg_t };
-        let curvature = o.points.iter().map(|p| p.curvature).sum::<f64>() / n;
-        let even = 2 * o.points.iter().filter(|p| p.even).count() >= o.points.len().max(1);
-        Style { color: o.color, fill: o.fill, thickness: thickness.clamp(self.cfg.min_thickness, self.cfg.max_thickness), curvature: (curvature * 100.0).round() / 100.0, even }
-    }
-
-    /// F4's Q (its kind only) and W (every kind): the active point's object's settings as the defaults.
+    /// F4's 1 (its kind only) and 2 (every kind): the settings the active point's object stores become
+    /// the defaults, as far as each kind stores them too (what it does not store stays).
     fn set_default_from_active(&mut self, everywhere: bool) {
         let Some(o) = self.active.and_then(|a| self.owner(a)).and_then(|id| self.doc.get(id)).cloned() else {
             self.toast("No active point: its object gives the defaults", 1500);
             return;
         };
-        let st = self.style_of(&o, everywhere);
-        let what = format!("thickness {:.1}, curvature {:.2}, {} corners{}", st.thickness, st.curvature, if st.even { "even" } else { "free" }, if st.fill.is_some() { ", its inside" } else { "" });
-        if everywhere {
-            for g in Group::ALL {
-                *self.defaults.get_mut(g) = st.clone();
-            }
-            self.toast(format!("New objects of every kind: {}'s colour, {what}", o.name), 2600);
-        } else {
-            let g = Group::of(&o);
-            *self.defaults.get_mut(g) = st;
-            self.toast(format!("New {}: {}'s colour, {what}", g.words(), o.name), 2600);
+        let st = stored_of(&o, self.scale);
+        if st.is_empty() {
+            self.toast(format!("{} keeps no settings (points have none)", o.name), 1600);
+            return;
         }
-        self.last_square_curv = self.defaults.square.curvature;
+        let kinds: Vec<Group> = if everywhere { Group::ALL.to_vec() } else { vec![Group::of(&o)] };
+        let mut changed = Vec::new();
+        for g in kinds {
+            let part = st.only(g);
+            if part.is_empty() {
+                continue;
+            }
+            let mut d = self.defaults_of(g);
+            d.overlay(&part);
+            self.defaults.set(g, d);
+            changed.push(g.words());
+        }
+        let what = describe_stored(&st);
+        self.toast(format!("Defaults of {} from {}: {what}", if everywhere { "every kind".to_string() } else { changed.join(", ") }, o.name), 2800);
     }
 
     // ------------------------------------------------------------------ recent files (F1)
@@ -4930,6 +5393,78 @@ impl Editor {
             }
         }
     }
+}
+
+/// How a parent changed during a gesture, to move its children the same way: a move, turn and scale
+/// (when its points all moved so), else the move of its centre.
+#[derive(Clone, Copy, Debug)]
+struct Similarity {
+    /// Where the old centre went, the turn (radians), the scale.
+    from: V,
+    to: V,
+    angle: f64,
+    k: f64,
+}
+
+impl Similarity {
+    fn apply(&self, p: V) -> V {
+        self.to + (p - self.from).rotate(self.angle) * self.k
+    }
+
+    /// From the object as it was to as it is: its points fitted by a move, turn and scale (least squares);
+    /// if they do not fit within half a pixel (its shape changed), the move of its curve's centre.
+    fn between(before: &Object, after: &Object, scale: f64) -> Similarity {
+        let centre = |o: &Object| -> V {
+            let b = if o.points.len() >= 2 { make_geo(o, scale).bbox } else { o.point_bounds() };
+            v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+        };
+        let n = before.points.len();
+        if n >= 1 && n == after.points.len() {
+            let s: Vec<V> = before.points.iter().map(|p| p.p()).collect();
+            let c: Vec<V> = after.points.iter().map(|p| p.p()).collect();
+            let cs = s.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+            let cc = c.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+            let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
+            for (a, b) in s.iter().zip(&c) {
+                let (a, b) = (*a - cs, *b - cc);
+                dot += a.dot(b);
+                cross += a.cross(b);
+                norm += a.dot(a);
+            }
+            let (angle, k) = if norm > 1e-9 { (cross.atan2(dot), (dot * dot + cross * cross).sqrt() / norm) } else { (0.0, 1.0) };
+            let t = Similarity { from: cs, to: cc, angle, k };
+            let worst = s.iter().zip(&c).map(|(a, b)| t.apply(*a).dist(*b)).fold(0.0, f64::max);
+            if worst <= 0.5 {
+                return t;
+            }
+        }
+        let (a, b) = (centre(before), centre(after));
+        Similarity { from: a, to: b, angle: 0.0, k: 1.0 }
+    }
+}
+
+/// Stored settings in words, for notes ("colour, thickness 2.0 (ends 1.0), curvature 0.15, even corners").
+fn describe_stored(s: &Stored) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if s.color.is_some() {
+        parts.push("colour".into());
+    }
+    if let Some(t) = s.thick_mid {
+        parts.push(format!("thickness {t:.1}"));
+    }
+    if let Some(t) = s.thick_ends {
+        parts.push(format!("ends {t:.1}"));
+    }
+    if let (Some(a), Some(b)) = (s.thick_start, s.thick_head) {
+        parts.push(format!("tail {a:.1}, head {b:.1}"));
+    }
+    if let Some(c) = s.curv_mid {
+        parts.push(format!("curvature {c:.2}"));
+    }
+    if let Some(e) = s.even {
+        parts.push(if e { "even corners".into() } else { "free corners".into() });
+    }
+    parts.join(", ")
 }
 
 /// Whether the colour panel's column `col` is the inside (fill) one.

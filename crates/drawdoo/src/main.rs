@@ -371,8 +371,8 @@ struct App {
     sel_check_at: Instant,
     /// The cheat sheet laid out for (screen, side, scale).
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
-    /// The settings last saved (names, the artistic look, the padlock, F4's defaults): prefs.json.
-    views: (bool, Art, bool, ed::Defaults),
+    /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines): prefs.json.
+    views: (bool, Art, bool, ed::Defaults, bool),
     /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
     rec_shown: bool,
 }
@@ -423,7 +423,8 @@ impl App {
         if let Ok(d) = serde_json::from_value::<ed::Defaults>(prefs["defaults"].clone()) {
             editor.set_defaults(d);
         }
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone());
+        editor.parent_lines = prefs["parent_lines"].as_bool().unwrap_or(true);
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines);
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
         let (w, h) = (draw.w, draw.h);
@@ -481,7 +482,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone());
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines);
         if now == self.views {
             return;
         }
@@ -494,7 +495,7 @@ impl App {
         if now.3 != self.views.3 {
             self.event("defaults", json!({"defaults": now.3}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3});
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -1300,6 +1301,7 @@ impl App {
         }
         let ui_rect = match &e.ui {
             Ui::Align(m) => Some(m.rect),
+            Ui::Context(cm) => Some(cm.menu.rect),
             // The eyedropper: the panel is hidden, the loupe follows the pointer.
             Ui::Color(p) if p.sampling.is_some() => None,
             Ui::Color(p) => Some(p.rect),
@@ -1310,6 +1312,16 @@ impl App {
         };
         if let Some(r) = ui_rect {
             dyn_rect = rect_union(dyn_rect, [r[0] - 16.0 * s, r[1] - 16.0 * s, r[0] + r[2] + 16.0 * s, r[1] + r[3] + 18.0 * s]);
+        }
+        if let Ui::Defaults(p) = &e.ui {
+            dyn_rect = rect_union(dyn_rect, render::defaults_tip_rect(p));
+        }
+        // Parent links: those of the objects the gesture moves are drawn on top, the others in the base.
+        let links = e.parent_links();
+        for &(kid, a, parent, b, _) in &links {
+            if dynamic.contains(&kid) || dynamic.contains(&parent) {
+                dyn_rect = rect_union(dyn_rect, render::link_rect(a, b, s));
+            }
         }
         let loupe = if e.sampling() { e.loupe.clone() } else { None };
         if loupe.is_some() {
@@ -1324,6 +1336,8 @@ impl App {
         let draw_base = |c: &Canvas| {
             c.save();
             c.translate((-lx, -ly));
+            let still: Vec<(u64, drawdoo_core::geom::V, u64, drawdoo_core::geom::V, bool)> = links.iter().copied().filter(|l| !dynamic.contains(&l.0) && !dynamic.contains(&l.2)).collect();
+            render::parent_links(c, &still, None, s);
             for o in &e.doc.objects {
                 if !dynamic.contains(&o.id) {
                     render::marks(c, o, e, false, s);
@@ -1338,6 +1352,7 @@ impl App {
         let draw_dyn = |c: &Canvas| {
             c.save();
             c.translate((-lx, -ly));
+            render::parent_links(c, &links, Some(&dynamic), s);
             render::near_marks(c, &near, e, s);
             for id in &dynamic {
                 if let Some(o) = e.doc.get(*id) {
@@ -1355,6 +1370,7 @@ impl App {
             }
             match &e.ui {
                 Ui::Align(m) => render::menu(c, m, cursor, s),
+                Ui::Context(cm) => render::menu(c, &cm.menu, cursor, s),
                 Ui::Color(p) if p.sampling.is_some() => {
                     if let Some(l) = &loupe {
                         render::loupe(c, l, cursor, e.screen, s);

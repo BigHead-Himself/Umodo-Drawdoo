@@ -50,6 +50,8 @@ pub enum Kind {
     Circle,
     Free,
     Shape,
+    /// A picture (P, CapsLock+P): a rectangle filled with an image file of the idex.
+    Picture,
 }
 
 impl Kind {
@@ -64,6 +66,7 @@ impl Kind {
             Kind::Circle => "circle",
             Kind::Free => "free",
             Kind::Shape => "shape",
+            Kind::Picture => "picture",
         }
     }
 }
@@ -91,6 +94,62 @@ pub struct Object {
     pub created: i64,
     pub modified: i64,
     pub points: Vec<Point>,
+    /// The object this one is parented to (T): it moves, turns and scales with it, centre to centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Id>,
+    /// A picture's image and its settings (pictures only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+}
+
+fn yes() -> bool {
+    true
+}
+fn neutral_hsv() -> [f64; 3] {
+    [0.5, 1.0, 1.0]
+}
+fn hundred() -> f64 {
+    100.0
+}
+
+/// A picture object's image and settings. Its four points are the corners of its rectangle, in order
+/// from the image's top left, clockwise.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Picture {
+    /// The image file, relative to the idex's folder.
+    pub file: String,
+    /// The image's size in pixels.
+    pub w: u32,
+    pub h: u32,
+    /// Padlocks (RButton menu): the aspect ratio, the size, the place and the turn cannot change.
+    #[serde(default = "yes")]
+    pub lock_aspect: bool,
+    #[serde(default)]
+    pub lock_scale: bool,
+    #[serde(default)]
+    pub lock_position: bool,
+    #[serde(default = "yes")]
+    pub lock_rotation: bool,
+    /// New objects drawn are parented to it.
+    #[serde(default)]
+    pub parent_here: bool,
+    /// Off: Drawdoo acts as if it were not there (clicks pass it; its points show only within their zone,
+    /// where RButton brings its menu back).
+    #[serde(default = "yes")]
+    pub selectable: bool,
+    /// As Blender's Hue/Saturation/Value node: hue 0 to 1 (0.5 unchanged), saturation and value 0 to 2
+    /// (1 unchanged).
+    #[serde(default = "neutral_hsv")]
+    pub hsv: [f64; 3],
+    /// 0 to 100.
+    #[serde(default = "hundred")]
+    pub opacity: f64,
+}
+
+impl Picture {
+    pub fn new(file: String, w: u32, h: u32) -> Picture {
+        Picture { file, w, h, lock_aspect: true, lock_scale: false, lock_position: false, lock_rotation: true, parent_here: false, selectable: true, hsv: neutral_hsv(), opacity: 100.0 }
+    }
 }
 
 pub fn auto_name(kind: Kind, id: Id) -> String {
@@ -99,7 +158,7 @@ pub fn auto_name(kind: Kind, id: Id) -> String {
 
 impl Object {
     pub fn new(id: Id, kind: Kind, now: i64) -> Object {
-        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new() }
+        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new(), parent: None, picture: None }
     }
 
     /// Closed with at least 3 corners (fewer are drawn as an open object).

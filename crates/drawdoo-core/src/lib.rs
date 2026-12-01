@@ -23,3 +23,4 @@ pub mod glitch;
 pub mod model;
 pub mod ops;
 pub mod scribble;
+pub mod stored;

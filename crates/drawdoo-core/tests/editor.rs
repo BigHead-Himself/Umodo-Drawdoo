@@ -834,73 +834,83 @@ fn f5_and_f6_switch_the_art_and_f4_the_colour_of_new_objects() {
 }
 
 #[test]
-fn f4_makes_the_active_object_the_default_and_varies_new_colours() {
+fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     let mut e = ed();
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    let line = Group::Line;
+    let fac = |e: &Editor, g: Group| e.factory_of(g);
+    // Copying is on: a new line copies the last line's colour and thickness (ends and middle).
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
     {
         let o = &mut e.doc.objects[0];
         o.color = [200.0, 80.0, 80.0, 100.0];
         for p in &mut o.points {
             p.thickness = 6.0;
-            p.curvature = 0.5;
         }
+        o.modified = e.now;
     }
-    mv(&mut e, 600.0, 600.0);
-    tap(&mut e, vk::F4);
-    assert!(matches!(e.ui, Ui::Defaults(_)));
-    // Q: the active point's object (the line) for points and lines only.
-    tap(&mut e, vk::Q);
-    assert_eq!(e.defaults.line.color, [200.0, 80.0, 80.0, 100.0]);
-    assert_eq!(e.defaults.line.thickness, 6.0);
-    assert_eq!(e.defaults.line.curvature, 0.5);
-    assert_eq!(e.defaults.arrow.color, drawdoo_core::model::DEFAULT_COLOR);
-    tap(&mut e, vk::F4);
-    assert!(matches!(e.ui, Ui::None));
     drag_btn(&mut e, Btn::L, (100.0, 300.0), (300.0, 300.0));
     let o = &e.doc.objects[1];
     assert_eq!(o.color, [200.0, 80.0, 80.0, 100.0]);
-    // (A straight new line gets sharp ends whatever the default curvature.)
-    assert!(o.points.iter().all(|p| p.thickness == 6.0 && p.curvature == 0.0));
-    // A rectangle still gets its own (factory) defaults: white, even corners.
+    assert!(o.points.iter().all(|p| p.thickness == 6.0));
+    // A rectangle copies what it shares with the last object (a line): the colour only; its thickness and
+    // curvature are its kind's (no rectangle yet).
     drag_key(&mut e, vk::D, (800.0, 500.0), (900.0, 560.0));
     let r = &e.doc.objects[2];
-    assert_eq!(r.color, drawdoo_core::model::DEFAULT_COLOR);
-    assert!(r.points.iter().all(|p| p.even));
-    // W: every kind, from the points' averages.
-    let a = e.doc.objects[1].points[1].id;
-    e.doc.objects[1].points[0].thickness = 2.0;
-    mv(&mut e, 300.0, 300.0);
-    btn(&mut e, Btn::L, true);
-    btn(&mut e, Btn::L, false);
-    assert_eq!(e.active(), Some(a));
+    assert_eq!(r.color, [200.0, 80.0, 80.0, 100.0]);
+    assert!(r.points.iter().all(|p| p.even && p.thickness == 2.0 && p.curvature == 0.15));
+    // F4: 3 (the active object is the rectangle) and 4 off: new rectangles start from their defaults.
     mv(&mut e, 600.0, 600.0);
     tap(&mut e, vk::F4);
-    tap(&mut e, vk::W);
-    for g in Group::ALL {
-        assert_eq!(e.defaults.get(g).color, [200.0, 80.0, 80.0, 100.0], "{g:?}");
-        assert_eq!(e.defaults.get(g).thickness, 4.0, "{g:?}");
+    assert!(matches!(e.ui, Ui::Defaults(_)));
+    tap(&mut e, vk::K3);
+    assert!(!e.defaults.copies_kind(Group::Rect));
+    assert!(e.defaults.copies_kind(line), "only the active object's kind");
+    tap(&mut e, vk::K4);
+    assert!(!e.defaults.copy_any);
+    tap(&mut e, vk::F4);
+    drag_key(&mut e, vk::D, (800.0, 800.0), (900.0, 860.0));
+    assert_eq!(e.doc.objects[3].color, drawdoo_core::model::DEFAULT_COLOR);
+    // 1: the active object (the new rectangle, made thicker) as its kind's default; only its kind's.
+    for p in &mut e.doc.objects[3].points {
+        p.thickness = 5.0;
     }
-    // The slider: the wheel over the panel, 5 % a notch.
-    mv(&mut e, 700.0, 700.0);
+    tap(&mut e, vk::F4);
+    if let Ui::Defaults(p) = &e.ui {
+        // Copying of its kind is off now: no warning on 1 and 2.
+        assert!(p.tips[0].is_none());
+    }
+    tap(&mut e, vk::K1);
+    assert_eq!(e.defaults_of(Group::Rect).thick_mid, Some(5.0));
+    assert_eq!(e.defaults_of(Group::Square).thick_mid, fac(&e, Group::Square).thick_mid);
+    // 2: every kind, as far as each stores the setting: a line's middle thickness, not its ends'.
+    tap(&mut e, vk::K2);
+    assert_eq!(e.defaults_of(line).thick_mid, Some(5.0));
+    assert_eq!(e.defaults_of(line).thick_ends, fac(&e, line).thick_ends);
+    assert_eq!(e.defaults_of(Group::Arrow).thick_mid, Some(5.0));
+    assert_eq!(e.defaults_of(Group::Arrow).thick_head, fac(&e, Group::Arrow).thick_head);
+    // The slider: the wheel over the panel, 5 % a notch; colours vary from the kind's last.
+    let r = match &e.ui {
+        Ui::Defaults(p) => p.rect,
+        _ => panic!("the panel"),
+    };
+    mv(&mut e, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     e.input(Input::Wheel { notches: 6.0 });
     assert!((e.defaults.vary - 0.3).abs() < 1e-9);
     tap(&mut e, vk::F4);
     drag_key(&mut e, vk::Z, (100.0, 700.0), (300.0, 700.0));
-    drag_key(&mut e, vk::Z, (100.0, 800.0), (300.0, 800.0));
-    let (c1, c2) = (e.doc.objects[3].color, e.doc.objects[4].color);
-    assert_ne!(c1, [200.0, 80.0, 80.0, 100.0]);
-    assert_ne!(c1, c2);
-    assert_eq!(c1, vary_color([200.0, 80.0, 80.0, 100.0], 0.3, e.doc.objects[3].id));
-    // Within 30 %: the hue at most 54 degrees away.
-    let dh = ((c1[0] - 200.0 + 540.0) % 360.0 - 180.0).abs();
-    assert!(dh <= 54.0 + 1e-9, "{dh}");
-    // R twice: as Drawdoo came.
+    let c1 = e.doc.objects[4].color;
+    assert_eq!(c1, vary_color(drawdoo_core::model::DEFAULT_COLOR, 0.3, e.doc.objects[4].id));
+    // R twice: as Drawdoo came, copying on again.
     tap(&mut e, vk::F4);
     tap(&mut e, vk::R);
     assert_eq!(e.defaults.vary, 0.3, "the first R only arms it");
     tap(&mut e, vk::R);
-    assert_eq!(e.defaults, Defaults::factory(&Config::default()));
+    assert_eq!(e.defaults, Defaults::factory(2.0, 4.0, 4.0, 1.0, 0.15));
+    if let Ui::Defaults(p) = &e.ui {
+        // Copying is on for the active object's kind again: 1 and 2 warn.
+        assert!(p.tips[0].as_deref().is_some_and(|t| t.contains("will get overwritten")));
+    }
 }
 
 #[test]
@@ -1471,4 +1481,186 @@ fn a_point_inserted_on_a_circle_keeps_it_a_circle() {
         btn(&mut e, Btn::L, false);
     }
     assert_eq!(e.doc.objects[0].points.len(), 6);
+}
+
+#[test]
+fn the_wheel_while_dragging_several_points_sets_their_curvature() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_key(&mut e, vk::D, (500.0, 500.0), (600.0, 560.0));
+    // All four corners are selected: press on one, the wheel down twice.
+    let c0 = e.doc.objects[0].points[0].curvature;
+    let p = e.doc.objects[0].points[2].p();
+    mv(&mut e, p.x, p.y);
+    btn(&mut e, Btn::L, true);
+    e.input(Input::Wheel { notches: -2.0 });
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points.iter().all(|q| (q.curvature - (c0 - 0.2).max(-1.0)).abs() < 1e-9));
+    assert!(e.history.ops.last().unwrap().note.contains("wheel: curvature"));
+}
+
+#[test]
+fn ctrl_while_drawing_a_rectangle_holds_its_scaling_to_an_axis() {
+    let mut e = ed();
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 560.0, 540.0);
+    mv(&mut e, 600.0, 560.0);
+    key(&mut e, vk::CTRL, true);
+    // Mostly sideways from where Ctrl went down: only the width changes.
+    mv(&mut e, 650.0, 575.0);
+    let b = e.doc.objects[0].point_bounds();
+    assert_eq!((b[0].round(), b[1].round(), b[2].round(), b[3].round()), (350.0, 440.0, 650.0, 560.0));
+    key(&mut e, vk::CTRL, false);
+    mv(&mut e, 650.0, 600.0);
+    let b = e.doc.objects[0].point_bounds();
+    assert_eq!((b[1].round(), b[3].round()), (400.0, 600.0), "free again");
+    key(&mut e, vk::D, false);
+}
+
+#[test]
+fn align_centres_on_the_active_point_and_on_the_active_objects_centre() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    drag_key(&mut e, vk::D, (300.0, 300.0), (350.0, 330.0));
+    drag_key(&mut e, vk::D, (800.0, 600.0), (900.0, 640.0));
+    // Select both, the active point on the second (its top-left corner, (700, 560)).
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::CTRL, false);
+    mv(&mut e, 700.0, 560.0);
+    key(&mut e, vk::CTRL, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::CTRL, false);
+    let act = e.active().unwrap();
+    assert_eq!(e.doc.locate(act).unwrap().0, 1);
+    mv(&mut e, 1200.0, 200.0);
+    tap(&mut e, vk::OEM3);
+    tap(&mut e, vk::Z);
+    let c = e.centre_of(e.doc.objects[0].id).unwrap();
+    assert!((c.x - 700.0).abs() < 0.5 && (c.y - 560.0).abs() < 0.5, "{c:?}");
+    mv(&mut e, 1200.0, 200.0);
+    tap(&mut e, vk::OEM3);
+    tap(&mut e, vk::X);
+    let c = e.centre_of(e.doc.objects[0].id).unwrap();
+    assert!((c.x - 800.0).abs() < 0.5 && (c.y - 600.0).abs() < 0.5, "{c:?}");
+}
+
+#[test]
+fn a_moved_object_keeps_at_least_half_on_the_screen() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_key(&mut e, vk::D, (300.0, 300.0), (400.0, 360.0));
+    // Space-drag it far to the left: its centre stops at the screen's edge.
+    mv(&mut e, 300.0, 240.0);
+    key(&mut e, vk::SPACE, true);
+    for k in 1..=20 {
+        mv(&mut e, 300.0 - 40.0 * k as f64, 240.0);
+    }
+    key(&mut e, vk::SPACE, false);
+    let c = e.centre_of(e.doc.objects[0].id).unwrap();
+    assert!(c.x >= -0.5 && c.x < 1.0, "{c:?}");
+}
+
+#[test]
+fn rbutton_clicked_brings_a_context_menu_and_free_hand_is_q_only() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    // RButton dragged: nothing drawn.
+    drag_btn(&mut e, Btn::R, (100.0, 100.0), (300.0, 200.0));
+    assert!(e.doc.objects.is_empty());
+    assert!(matches!(e.ui, Ui::None));
+    // Clicked on the empty screen: the general menu.
+    mv(&mut e, 500.0, 500.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    let Ui::Context(m) = &e.ui else { panic!("a menu") };
+    assert!(m.target.is_none());
+    tap(&mut e, vk::ESC);
+    // On a line: its menu; X deletes it.
+    drag_btn(&mut e, Btn::L, (100.0, 300.0), (400.0, 300.0));
+    mv(&mut e, 250.0, 305.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    let Ui::Context(m) = &e.ui else { panic!("a menu") };
+    assert_eq!(m.target, Some(e.doc.objects[0].id));
+    tap(&mut e, vk::X);
+    assert!(e.doc.objects.is_empty());
+    assert_eq!(e.history.ops.last().unwrap().action, "deleted-object");
+}
+
+#[test]
+fn parented_objects_move_and_turn_with_their_parent() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    // A parent rectangle round (500, 500) and a line beside it.
+    drag_key(&mut e, vk::D, (500.0, 500.0), (600.0, 560.0));
+    drag_btn(&mut e, Btn::L, (700.0, 500.0), (800.0, 500.0));
+    let (pid, kid) = (e.doc.objects[0].id, e.doc.objects[1].id);
+    // The line's end is selected; Ctrl+LButton a corner of the rectangle: it is active. T.
+    let corner = e.doc.objects[0].points[0].p();
+    mv(&mut e, corner.x, corner.y);
+    key(&mut e, vk::CTRL, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::CTRL, false);
+    tap(&mut e, vk::T);
+    assert_eq!(e.doc.get(kid).unwrap().parent, Some(pid));
+    assert_eq!(e.history.ops.last().unwrap().action, "parented");
+    assert_eq!(e.parent_links().len(), 1);
+    assert!(e.parent_links()[0].4, "the parent has the active point");
+    // The parent can't become its child's child.
+    key(&mut e, vk::CTRL, true);
+    let lp = e.doc.get(kid).unwrap().points[0].p();
+    mv(&mut e, lp.x, lp.y);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::CTRL, false);
+    // Space-drag the parent by (0, 100): the child too.
+    let before: Vec<(f64, f64)> = xy(&e, 1);
+    mv(&mut e, 400.0, 470.0);
+    key(&mut e, vk::SPACE, true);
+    for k in 1..=10 {
+        mv(&mut e, 400.0, 470.0 + 10.0 * k as f64);
+    }
+    key(&mut e, vk::SPACE, false);
+    let after: Vec<(f64, f64)> = xy(&e, 1);
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!((b.0 - a.0, b.1 - a.1), (0.0, 100.0));
+    }
+    let op = e.history.ops.last().unwrap();
+    assert_eq!(op.changes.len(), 2, "one operation moves both");
+    // Turn the parent by its R bar: the child turns about the same centre.
+    let all: Vec<_> = e.doc.objects[0].points.iter().map(|p| p.id).collect();
+    let _ = all;
+    mv(&mut e, 500.0, 600.0);
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::TAB, false);
+    let ctr = e.centre_of(pid).unwrap();
+    let kid_before = e.doc.get(kid).unwrap().points[0].p();
+    key(&mut e, vk::R, true);
+    e.input(Input::Delta { dx: 0.0, dy: -75.0 });
+    key(&mut e, vk::R, false);
+    let kid_after = e.doc.get(kid).unwrap().points[0].p();
+    assert!(((kid_after - ctr).len() - (kid_before - ctr).len()).abs() < 0.01, "turned about the parent's centre");
+    assert!(kid_after.dist(kid_before) > 10.0);
+    // Alt+T on the child: no parent; deleting a parent frees its children.
+    let lp = e.doc.get(kid).unwrap().points[0].p();
+    mv(&mut e, lp.x, lp.y);
+    key(&mut e, vk::ALT, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    tap(&mut e, vk::T);
+    key(&mut e, vk::ALT, false);
+    assert_eq!(e.doc.get(kid).unwrap().parent, None);
+    // Tab+T: the lines hidden.
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::T);
+    key(&mut e, vk::TAB, false);
+    assert!(!e.parent_lines);
 }

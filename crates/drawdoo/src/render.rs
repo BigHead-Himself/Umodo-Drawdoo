@@ -968,7 +968,7 @@ pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, curso
     }
     // The vary slider.
     let t = r4(p.track);
-    text(c, "Vary each new object's colour from its kind's default", t.left, t.top - 8.0 * s, 12.5 * s, TEXT, false);
+    text(c, "Vary each object's colour from its kind's last colour", t.left, t.top - 8.0 * s, 12.5 * s, TEXT, false);
     c.draw_round_rect(t, 4.0 * s, 4.0 * s, &paint(rgba(0.25, 0.26, 0.28, 1.0)));
     let kx = t.left + p.vary as f32 * t.width();
     c.draw_round_rect(Rect::from_ltrb(t.left, t.top, kx.max(t.left + 0.1), t.bottom), 4.0 * s, 4.0 * s, &paint(rgba(0.98, 0.92, 0.55, 0.65)));
@@ -997,6 +997,64 @@ pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, curso
         let lw = text_w(label, 11.0 * s, false);
         text(c, label, b.center_x() - lw / 2.0, b.bottom + 14.0 * s, 11.0 * s, DIM, false);
     }
+    // The note of the item under the pointer.
+    for (it, tip) in p.items.iter().zip(&p.tips) {
+        if let Some(tip) = tip {
+            if hovering(it.rect, cursor) {
+                let size = 12.0 * s;
+                let w = text_w(tip, size, false) + 20.0 * s;
+                let x = (cursor.x as f32 + 14.0 * s).min(r.right + 200.0 * s);
+                let y = cursor.y as f32 + 18.0 * s;
+                let bx = Rect::from_xywh(x, y, w, 26.0 * s);
+                c.draw_round_rect(bx, 5.0 * s, 5.0 * s, &paint(rgba(0.20, 0.17, 0.08, 0.97)));
+                let mut b = paint(ACCENT);
+                b.set_style(PaintStyle::Stroke);
+                b.set_stroke_width(s);
+                c.draw_round_rect(bx, 5.0 * s, 5.0 * s, &b);
+                text(c, tip, x + 10.0 * s, y + 17.5 * s, size, TEXT, false);
+            }
+        }
+    }
+}
+
+/// Where the defaults panel's notes may reach (beyond its box).
+pub fn defaults_tip_rect(p: &drawdoo_core::editor::DefaultsPanel) -> [f64; 4] {
+    let s = p.scale;
+    [p.rect[0] - 16.0 * s, p.rect[1] - 16.0 * s, p.rect[0] + p.rect[2] + 700.0 * s, p.rect[1] + p.rect[3] + 60.0 * s]
+}
+
+/// The dotted lines from children to their parents (Tab+T): grey; grey-green with bigger dots when the
+/// parent has the active point.
+pub fn parent_links(c: &Canvas, links: &[(Id, V, Id, V, bool)], only: Option<&[Id]>, s: f64) {
+    let s32 = s as f32;
+    for &(kid, a, parent, b, hot) in links {
+        if let Some(ids) = only {
+            if !ids.contains(&kid) && !ids.contains(&parent) {
+                continue;
+            }
+        }
+        let (r, gap, col) = if hot { (2.1 * s32, 7.0 * s32, rgba(0.55, 0.72, 0.50, 0.95)) } else { (1.4 * s32, 6.0 * s32, rgba(0.62, 0.63, 0.65, 0.85)) };
+        let len = a.dist(b) as f32;
+        let k = (len / gap).floor().max(1.0) as usize;
+        let dark = paint(rgba(0.05, 0.05, 0.06, 0.55));
+        let p = paint(col);
+        for i in 0..=k {
+            let q = a.lerp(b, i as f64 / k as f64);
+            c.draw_circle(pt(q), r + 0.8 * s32, &dark);
+            c.draw_circle(pt(q), r, &p);
+        }
+        // The parent's end: a small ring.
+        let mut ring = paint(col);
+        ring.set_style(PaintStyle::Stroke);
+        ring.set_stroke_width(1.5 * s32);
+        c.draw_circle(pt(b), 5.0 * s32, &ring);
+    }
+}
+
+/// The box of a parent link (to draw it again when it moves).
+pub fn link_rect(a: V, b: V, s: f64) -> [f64; 4] {
+    let m = 8.0 * s;
+    [a.x.min(b.x) - m, a.y.min(b.y) - m, a.x.max(b.x) + m, a.y.max(b.y) + m]
 }
 
 /// F1: the recent files, newest first.

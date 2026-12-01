@@ -319,6 +319,40 @@ Decisions taken without asking:
   half way between the end and its neighbour, as for a new line; wheel back to 0 removes it. The note says "its end
   segment bent".
 
+## Seventh round (2026-12-01, persist-m): the user's 17 points (IN PROGRESS)
+
+The request, in short: 1 wheel while dragging several points = their curvature; 2 F4: Q -> 1, W -> 2; 3 F4 key 3:
+"New <kind> copies settings of previous <kind>" (per kind, default on; tooltip on 1/2 when on); 4 F4 key 4: "New
+objects of any kind copy settings of previous of any kind" (default on; compatible settings only); 5 Ctrl during
+S/D/Space+S/Space+D holds the scaling to the X or Y axis; 6 "last" = last altered or created; a kind = what an object
+was created as; stored settings per kind (rect/square/picture: thickness and curvature of all points, colour, corner;
+line/free: thickness of ends and of middle points, colour; arrow: start/head/middle thickness and curvature, colour;
+point: nothing; "all points" = "middle points" for compatibility; a reference without a setting leaves it); the vary
+slider varies from "its kind's last colour"; 7 parenting: T (to the active point's object, centre to centre; children
+follow moves and turns; dotted line, grey-green when the parent has the active point), Alt+T cuts, Tab+T shows/hides
+the lines; 8 recodoos log the active window's position and size (not Drawdoo's windows); 9 RButton: no free-hand, a
+context menu on a quick click (later: pan); 10 idex = a folder of files (drawdoos, pictures); F3 menu: Open, Save
+As..., Import (idex / drawdoos / pictures); CapsLock & g: a new idex with a new drawdoo; 11 F1 recent idexes; n/F2
+rename the object; Space+N/Insert: menu to rename the drawdoo or the idex; 12 drawdoo files never locked; 13 naming:
+Drawdoo the app/service, drawdoo a file; 14 (later, not now: Ideator/Curator; Mindoo must keep working without
+Drawdoo); 15 pictures: P pastes images (clipboard bitmap or files) as rectangles filled with the picture (pixel size,
+clamped; even corners, small curvature; aspect and rotation locked; copied into the idex); border HSVA, fill opacity,
+HSV like Blender's node; RButton on a picture: aspect/scale/position/rotation padlocks, parent new objects here,
+fit to screen, selectable (off: muted, clicks pass, points hidden until in their zone; on again: all padlocks lock);
+CapsLock+P: a screenshot (without the drawdoo) as a picture covering the screen, bottom layer, not selectable, new
+objects parented to it (Drawdoo off: a new idex first); 16 align: centre of the selected objects to the active point
+/ to the active object's centre; 17 objects may not leave the screen by more than half (unless already out).
+
+Plan (phases, each one committed when it builds and its tests pass):
+A. core small items: 1, 2, 5, 3/4/6 (stored settings), 9 (menu), 11 keys, 13 wording, 16, 17.
+B. 7 parenting (model field `parent`, follow in gestures, lines on the editing layer, describe).
+C. 10/11/12 idex store (folders, migration of the old root files, recent idexes, F3 menu with Windows dialogs,
+   import, rename menu), 8 + Mindoo's session lookup in idex folders (backup first).
+D. 15 pictures (object kind, paste P, drawing, constraints, context menu, HSV), CapsLock+P (+ AutoHotkey).
+Then README, cheat sheet, install, push, memory.
+
+Progress: (updated as phases land)
+
 ## Next
 
 
