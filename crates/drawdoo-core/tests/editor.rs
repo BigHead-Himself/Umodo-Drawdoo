@@ -1445,3 +1445,30 @@ fn dragging_an_end_the_wheel_bends_its_segment() {
     assert_eq!(e.doc.objects[0].points.len(), 3);
     assert_eq!(xy(&e, 0)[1], (250.0, 112.0));
 }
+
+#[test]
+fn a_point_inserted_on_a_circle_keeps_it_a_circle() {
+    let mut e = ed();
+    // S with the wheel all the way: a circle of radius 100 round (500, 500).
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::S, true);
+    mv(&mut e, 560.0, 560.0);
+    mv(&mut e, 600.0, 600.0);
+    e.input(Input::Wheel { notches: 10.0 });
+    key(&mut e, vk::S, false);
+    assert_eq!(e.doc.objects[0].kind, drawdoo_core::model::Kind::Circle);
+    let round = |e: &Editor| {
+        let g = drawdoo_core::editor::make_geo(&e.doc.objects[0], 1.0);
+        g.samples.iter().map(|s| (s.p.dist(drawdoo_core::geom::v(500.0, 500.0)) - 100.0).abs()).fold(0.0, f64::max)
+    };
+    assert!(round(&e) < 1e-6);
+    // A press on the middle of an arc (up and right), a little outside the curve, and one on the right.
+    for at in [(500.0 + 74.0, 500.0 - 74.0), (604.0, 500.0)] {
+        mv(&mut e, at.0, at.1);
+        btn(&mut e, Btn::L, true);
+        let n = e.doc.objects[0].points.len();
+        assert!(round(&e) < 2.0, "{} points: off the circle by {}", n, round(&e));
+        btn(&mut e, Btn::L, false);
+    }
+    assert_eq!(e.doc.objects[0].points.len(), 6);
+}

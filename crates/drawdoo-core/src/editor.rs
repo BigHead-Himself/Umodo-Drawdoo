@@ -2873,16 +2873,28 @@ impl Editor {
         }
         let move_by = if closed { (0.25 * edge_len).min(self.sz(60.0)) } else { 0.0 };
         geom::fit_inserted(&old, closed, edge, &mut g, k, &vars, move_by, if curv.is_some() { min_c.min(curv.unwrap_or(1.0)) } else { min_c });
+        if closed {
+            // A closed shape may keep its shape better with its corners moved too (a circle's become a
+            // regular polygon): the way that changes the curve least wins.
+            let round = a.curvature >= 0.95 && b.curvature >= 0.95;
+            let c_new = curv.unwrap_or(if round { 1.0 } else { (a.curvature + b.curvature) / 2.0 });
+            if let Some(alt) = geom::insert_on_closed(&old, edge, at, c_new, thick, even) {
+                if geom::curve_gap(&old, &alt, true) < geom::curve_gap(&old, &g, true) {
+                    g = alt;
+                }
+            }
+        }
         let place = g[k].p;
         let np = self.new_point(place, thick, g[k].curv, even);
         let id = np.id;
         let now = self.now;
         if let Some(o) = self.doc.get_mut(obj) {
             o.points.insert(k, np);
-            for j in [prev, next] {
-                if (o.points[j].curvature - g[j].curv).abs() > 1e-12 {
-                    o.points[j].curvature = g[j].curv;
-                    o.points[j].modified = now;
+            for (p, gp) in o.points.iter_mut().zip(&g) {
+                if (p.curvature - gp.curv).abs() > 1e-12 || p.p().dist(gp.p) > 1e-9 {
+                    p.curvature = gp.curv;
+                    p.set(gp.p);
+                    p.modified = now;
                 }
             }
         }

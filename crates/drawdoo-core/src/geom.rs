@@ -774,6 +774,41 @@ fn mean_sq(from: &[V], polys: &[Vec<V>]) -> f64 {
     sum / from.len() as f64
 }
 
+/// The mean and the largest squared distance from the points to the polylines.
+fn sq_dists(from: &[V], polys: &[Vec<V>]) -> (f64, f64) {
+    if from.is_empty() {
+        return (0.0, 0.0);
+    }
+    let (mut sum, mut worst) = (0.0, 0.0f64);
+    for &p in from {
+        let mut best = f64::MAX;
+        for poly in polys {
+            if poly.len() == 1 {
+                best = best.min((p - poly[0]).dot(p - poly[0]));
+            }
+            for w in poly.windows(2) {
+                let d = dist_to_seg(p, w[0], w[1]).0;
+                best = best.min(d * d);
+            }
+        }
+        if best < f64::MAX {
+            sum += best;
+            worst = worst.max(best);
+        }
+    }
+    (sum / from.len() as f64, worst)
+}
+
+/// How far a curve is from a target curve, minding the worst place too: the mean squared distance
+/// both ways plus a third of the largest squared distance (an even error and a local dent both count).
+fn shape_cost(target: &[V], target_polys: &[Vec<V>], pts: &[GPt], closed: bool) -> f64 {
+    let polys = polys_on(pts, closed, &|_| true, 0.5);
+    let mine: Vec<V> = polys.iter().flatten().copied().collect();
+    let (a, wa) = sq_dists(target, &polys);
+    let (b, wb) = sq_dists(&mine, target_polys);
+    a + b + (wa.max(wb)) / 3.0
+}
+
 /// How far a curve's edges `keep` are from a target curve (its points and polylines): the mean
 /// squared distance both ways, so neither a gap nor an extra bulge goes unseen.
 fn mismatch(target: &[V], target_polys: &[Vec<V>], pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> bool) -> f64 {
@@ -848,6 +883,228 @@ pub fn fit_inserted(old: &[GPt], closed: bool, e: usize, pts: &mut [GPt], k: usi
         }
     }
     best.sqrt()
+}
+
+/// The root mean square distance between two closed or open curves, both ways (how much an edit
+/// changed a shape).
+pub fn curve_gap(a: &[GPt], b: &[GPt], closed: bool) -> f64 {
+    let pa = polys_on(a, closed, &|_| true, 0.5);
+    let ta: Vec<V> = pa.iter().flatten().copied().collect();
+    mismatch(&ta, &pa, b, closed, &|_| true).sqrt()
+}
+
+/// A closed curve as a polyline with the length along it at each point.
+struct Loop {
+    p: Vec<V>,
+    at: Vec<f64>,
+    len: f64,
+}
+
+impl Loop {
+    fn new(pts: &[GPt]) -> Loop {
+        let mut p: Vec<V> = flatten(&pieces(pts, true), 0.5).into_iter().map(|s| s.p).collect();
+        if let Some(&f) = p.first() {
+            p.push(f);
+        }
+        let mut at = vec![0.0];
+        for w in p.windows(2) {
+            at.push(at.last().unwrap() + w[0].dist(w[1]));
+        }
+        let len = *at.last().unwrap_or(&0.0);
+        Loop { p, at, len }
+    }
+    /// How far along the loop the place nearest `q` is.
+    fn pos(&self, q: V) -> f64 {
+        let mut best = (f64::MAX, 0.0);
+        for (j, w) in self.p.windows(2).enumerate() {
+            let (d, t) = dist_to_seg(q, w[0], w[1]);
+            if d < best.0 {
+                best = (d, self.at[j] + t * (self.at[j + 1] - self.at[j]));
+            }
+        }
+        best.1
+    }
+    /// The place `s` along the loop (wrapping round).
+    fn point(&self, s: f64) -> V {
+        let s = s.rem_euclid(self.len.max(1e-9));
+        let j = match self.at.binary_search_by(|x| x.total_cmp(&s)) {
+            Ok(j) => j.min(self.p.len() - 2),
+            Err(j) => j.saturating_sub(1).min(self.p.len() - 2),
+        };
+        let span = (self.at[j + 1] - self.at[j]).max(1e-12);
+        self.p[j].lerp(self.p[j + 1], (s - self.at[j]) / span)
+    }
+}
+
+/// A point inserted on a closed curve, keeping its shape by moving corners too: the places where each
+/// corner's arc is at its middle (the curve's own points, one per corner) get the clicked place
+/// (`at`, on edge `e`) among them; every corner is then put where its arc's middle passes its place
+/// (`fit_closed`). Where corners are fully rounded (curvature 0.95 or more) their places may slide
+/// along the curve: tried spread evenly (a circle's corners become a regular polygon: still exactly
+/// the circle) and as they were, then moved a little at a time while the curve gets closer to the old
+/// one. A sharper new corner's place stays between a quarter and three quarters of the way between its
+/// neighbours'. The new points (the inserted one at `e + 1`), or None.
+pub fn insert_on_closed(old: &[GPt], e: usize, at: V, curv: f64, thick: f64, even: bool) -> Option<Vec<GPt>> {
+    let n = old.len();
+    if n < 3 || e >= n {
+        return None;
+    }
+    let lp = Loop::new(old);
+    if lp.len <= 0.0 {
+        return None;
+    }
+    let cs = corners(old);
+    let k = e + 1;
+    let mut pts: Vec<GPt> = old.to_vec();
+    pts.insert(k, GPt { p: at, thick, curv, even });
+    let m = pts.len();
+    let mut s: Vec<f64> = (0..n).map(|j| lp.pos(cs[j].at(0.5))).collect();
+    let s_at = lp.pos(at);
+    s.insert(k, s_at);
+    // Unwrapped from the new place: every place's distance forward along the loop from it.
+    let fwd: Vec<f64> = s.iter().map(|x| (x - s_at).rem_euclid(lp.len)).collect();
+    let round = |j: usize| pts[j].curv >= 0.95;
+    let mut out = fwd.clone();
+    if (0..m).all(round) {
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = lp.len * ((i + m - k) % m) as f64 / m as f64;
+        }
+    } else if round(k) {
+        // The run of fully rounded corners round the new one, between two fixed ones.
+        let mut a = (k + m - 1) % m;
+        while round(a) {
+            a = (a + m - 1) % m;
+        }
+        let mut b = (k + 1) % m;
+        while round(b) {
+            b = (b + 1) % m;
+        }
+        let (sa, sb) = (fwd[a] - lp.len, fwd[b]);
+        let before = (k + m - a) % m;
+        for i in 1..before {
+            out[(a + i) % m] = sa + (0.0 - sa) * i as f64 / before as f64;
+        }
+        let after = (b + m - k) % m;
+        for i in 1..after {
+            out[(k + i) % m] = sb * i as f64 / after as f64;
+        }
+    } else {
+        let (sa, sb) = (fwd[(k + m - 1) % m] - lp.len, fwd[(k + 1) % m]);
+        out[k] = 0.0f64.clamp(sa + 0.25 * (sb - sa), sa + 0.75 * (sb - sa));
+    }
+    // The old curve, to measure against.
+    let target_polys = polys_on(old, true, &|_| true, 0.5);
+    let target: Vec<V> = target_polys.iter().flatten().copied().collect();
+    let build = |o: &[f64]| -> Option<Vec<GPt>> {
+        let anchors: Vec<GPt> = (0..m).map(|j| GPt { p: lp.point(s_at + o[j]), ..pts[j] }).collect();
+        fit_closed(&anchors)
+    };
+    let cost = |o: &[f64]| build(o).map(|g| shape_cost(&target, &target_polys, &g, true)).unwrap_or(f64::MAX);
+    // The places that may slide: fully rounded corners' (and a sharper new one's, within its range).
+    let (sa, sb) = (fwd[(k + m - 1) % m] - lp.len, fwd[(k + 1) % m]);
+    let range = |j: usize| -> Option<(f64, f64)> {
+        if j == k {
+            return (!round(k)).then_some((sa + 0.25 * (sb - sa), sa + 0.75 * (sb - sa)));
+        }
+        round(j).then_some((f64::MIN, f64::MAX))
+    };
+    // Starting places: as worked out above; the old places with the new one among them; and, when every
+    // corner is round, spread evenly by corner rather than by length (each old corner's stretch of curve,
+    // from the middle of one edge to the next, counts the same: for an ellipse that is its own angle).
+    let mut kept = fwd.clone();
+    kept[k] = out[k];
+    let mut starts = vec![out, kept];
+    if (0..m).all(round) {
+        // The old places (arc middles), as lengths along the loop from the new place, in order.
+        let s_m: Vec<f64> = (0..n).map(|j| (lp.pos(cs[j].at(0.5)) - s_at).rem_euclid(lp.len)).collect();
+        let mut marks: Vec<f64> = s_m.clone();
+        marks.sort_by(|a, b| a.total_cmp(b));
+        // Stretch boundaries (old arc middles) going round from the new place, with the wrap.
+        let first = marks[0];
+        let mut bounds: Vec<f64> = marks.clone();
+        bounds.push(first + lp.len);
+        // Where the new place sits in its stretch (it is before `first`, in the last stretch).
+        let last = marks[n - 1] - lp.len;
+        let frac0 = (0.0 - last) / (first - last).max(1e-9);
+        let to_len = |u: f64| -> f64 {
+            // u counts stretches from the new place: 0 at it, n at it again.
+            let x = (u + frac0).rem_euclid(n as f64);
+            let i = (x.floor() as usize).min(n - 1);
+            let t = x - i as f64;
+            let (a, b) = if i == 0 { (last, first) } else { (bounds[i - 1], bounds[i]) };
+            (a + (b - a) * t).rem_euclid(lp.len)
+        };
+        let mut by_corner = vec![0.0; m];
+        for (i, o) in by_corner.iter_mut().enumerate() {
+            let q = (i + m - k) % m;
+            *o = if q == 0 { 0.0 } else { to_len(n as f64 * q as f64 / m as f64) };
+        }
+        starts.push(by_corner);
+        // An ellipse (D, S: four free round corners on a parallelogram): evenly by its own angle, the
+        // stretched image of a circle's regular polygon.
+        let q: Vec<V> = old.iter().map(|p| p.p).collect();
+        if n == 4 && old.iter().all(|p| !p.even) && (q[0] + q[2] - q[1] - q[3]).len() < 1e-6 * (1.0 + q[0].dist(q[2])) {
+            let c = (q[0] + q[2]) * 0.5;
+            let (u, w) = ((q[1] + q[2]) * 0.5 - c, (q[2] + q[3]) * 0.5 - c);
+            let det = u.cross(w);
+            if det.abs() > 1e-9 {
+                // (cos, sin) of the clicked place: at - c = u cos + w sin.
+                let d = at - c;
+                let (co, si) = (d.cross(w) / det, u.cross(d) / det);
+                let phi = si.atan2(co);
+                let mut by_angle = vec![0.0; m];
+                for (i, o) in by_angle.iter_mut().enumerate() {
+                    let qn = (i + m - k) % m;
+                    let a = phi + std::f64::consts::TAU * qn as f64 / m as f64;
+                    *o = (lp.pos(c + u * a.cos() + w * a.sin()) - s_at).rem_euclid(lp.len);
+                }
+                starts.push(by_angle);
+            }
+        }
+    }
+    let mut best: Option<(f64, Vec<f64>)> = None;
+    for start in starts {
+        let mut o = start;
+        let mut f = cost(&o);
+        if f == f64::MAX {
+            continue;
+        }
+        let mut step = lp.len / (8.0 * m as f64);
+        for _ in 0..40 {
+            let mut improved = false;
+            for j in 0..m {
+                let Some((lo, hi)) = range(j) else { continue };
+                for dir in [1.0, -1.0] {
+                    let keep = o[j];
+                    let x = (keep + dir * step).clamp(lo, hi);
+                    // Places keep their order round the loop.
+                    let (prev, next) = (o[(j + m - 1) % m], o[(j + 1) % m]);
+                    let ordered = |a: f64, b: f64| b >= a;
+                    if !(ordered(prev, x) && ordered(x, next)) || (x - keep).abs() < 1e-9 {
+                        continue;
+                    }
+                    o[j] = x;
+                    let g = cost(&o);
+                    if g < f - 1e-9 {
+                        f = g;
+                        improved = true;
+                    } else {
+                        o[j] = keep;
+                    }
+                }
+            }
+            if !improved {
+                step /= 2.0;
+                if step < 0.25 {
+                    break;
+                }
+            }
+        }
+        if best.as_ref().is_none_or(|b| f < b.0) {
+            best = Some((f, o));
+        }
+    }
+    best.and_then(|(_, o)| build(&o))
 }
 
 /// An open curve made closed: its points become corners, which lie outside a closed curve, so each

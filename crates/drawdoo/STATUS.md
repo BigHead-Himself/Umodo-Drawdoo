@@ -298,6 +298,16 @@ Decisions taken without asking:
   and both neighbours' curvature; a closed shape's new corner may move up to a quarter of the edge or 60 px. Tests:
   a strongly bent 400 px line keeps within 3.1 px; a rounded rectangle's edge improves ~60 %. Free-hand lines keep
   their sharp corners and 0.5 or more elsewhere. Insertion now always puts the pointer on the new point.
+- 7, refined the same evening (the user: a point inserted on a perfect circle tucked the curve in, a "D"): a
+  closed shape now has a second way, `geom::insert_on_closed`: every corner's arc middle (a place on the curve) plus
+  the clicked place; fully rounded corners' places may slide along the curve (starts: spread evenly by length, as
+  they were, evenly by corner, and for a D/S ellipse evenly by its own angle), searched against the old curve (mean
+  squared distance both ways plus a third of the worst), and every corner put where its arc's middle passes its
+  place (`fit_closed`). Whichever way changes the curve less (`curve_gap`) wins, so irregular shapes keep the local
+  fit. This moves the shape's other corners too (a circle's 4 become a regular pentagon): the only way, in this model,
+  to keep a circle a circle. Measured: a circle within 0.13 px (was 12 px off), a 2:1 ellipse within 3 px, 3:1 within
+  6 px (was 9-11); 6-17 ms a click. An ellipse cannot be exact with 5 corners: a corner's arc weight follows its
+  angle, which stretching changes. Test: two insertions on an S circle stay within 2 px of it.
 - 8: points moved so each corner's arc middle passes where the open curve went through that point (curvature kept);
   the closing edge is whatever results. Ctrl+F also joins two selected ends, like F.
 - 9: the keys taken: Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space, End, Home, the arrows, Insert, Delete,
