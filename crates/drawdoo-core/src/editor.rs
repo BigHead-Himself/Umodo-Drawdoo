@@ -122,12 +122,34 @@ pub enum Effect {
     Deactivate { hide: bool },
     /// F3 (the latest file).
     OpenFile(FileNav),
-    /// F1: list the most recent files and hand them to `show_recent`.
+    /// F1: list the most recent idexes and hand them to `show_recent`.
     ListRecent,
-    /// A file chosen in the recent files menu (F1): open it.
+    /// An idex (a folder) or a drawdoo chosen in the recent idexes menu (F1): open it.
     OpenPath(String),
+    /// F3's menu: a Windows dialog to choose what to open, save as or import.
+    Dialog(Dialog),
+    /// P: a picture from the clipboard (an image, or picture files copied): the host reads it, copies it into
+    /// the idex and calls `add_picture`.
+    PastePicture,
+    /// Space+N / Insert, then I: the idex gets this name (the host renames its folder, then calls `idex_renamed`).
+    RenameIdex(String),
     /// Insert: the file gets this name (the host renames it, then calls `file_renamed`).
     RenameFile(String),
+}
+
+/// What F3's menu asks the host to do through a Windows dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    /// Open another idex (a folder).
+    OpenIdex,
+    /// Save the idex as a new one (a new folder, copied).
+    SaveIdexAs,
+    /// Import another idex: its drawdoos' objects and its pictures added to this one.
+    ImportIdex,
+    /// Import drawdoo files: their objects added.
+    ImportDrawdoos,
+    /// Import picture files: each a picture object.
+    ImportPictures,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,12 +460,17 @@ pub struct Menu {
     pub items: Vec<MenuItem>,
 }
 
-/// One column of the colour panel: the line's colour, or (closed shapes only) the colour inside.
+/// One column of the colour panel: the line's colour, or (closed shapes only) the colour inside, or a
+/// picture's hue, saturation, value (as Blender's Hue/Saturation/Value node) and opacity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorColumn {
     pub title: String,
     /// The colour inside (fill) rather than the line's.
     pub fill: bool,
+    /// A picture's: hue 0 to 1 (0.5 unchanged), saturation and value 0 to 2 (1 unchanged), opacity 0 to 100.
+    pub picture: bool,
+    /// Each slider's largest value.
+    pub maxs: [f64; 4],
     pub hsva: [f64; 4],
     pub swatch: [f64; 4],
     /// The eyedropper's button: pick a colour off the screen.
@@ -457,7 +484,7 @@ impl ColorColumn {
     /// Whether slider i (H, S, V, A) can be moved: the hue always; saturation and value while the
     /// padlock is open; alpha too for the line, always for the inside (it starts see-through).
     pub fn enabled(&self, i: usize, locked: bool) -> bool {
-        i == 0 || !locked || (self.fill && i == 3)
+        self.picture || i == 0 || !locked || (self.fill && i == 3)
     }
 }
 
@@ -519,9 +546,10 @@ pub struct RecentFile {
     pub current: bool,
 }
 
-/// F1: the most recent files, newest first, in a list the wheel scrolls.
+/// F1: the most recent idexes, newest first, in a list the wheel scrolls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentMenu {
+    pub title: String,
     pub rect: [f64; 4],
     /// The list's own box (rows scroll inside it).
     pub list: [f64; 4],
@@ -550,7 +578,10 @@ pub const HSVA_MAX: [f64; 4] = [360.0, 100.0, 100.0, 100.0];
 #[derive(Clone, Debug, PartialEq)]
 pub enum RenameTarget {
     Object(Id),
+    /// The drawdoo (its file).
     File,
+    /// The idex (its folder).
+    Idex,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -564,10 +595,24 @@ pub struct TextField {
     pub target: RenameTarget,
 }
 
+/// Which of the small menus it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// RButton's.
+    Context,
+    /// F3's: open, save as, import.
+    File,
+    /// Space+N / Insert: rename the drawdoo or the idex.
+    Rename,
+    /// RButton on a picture: its padlocks and switches.
+    Picture,
+}
+
 /// RButton's menu (a quick click): what can be done with the object under the pointer, or, on the empty
-/// screen, the general things.
+/// screen, the general things; F3's and Space+N's menus are the same kind of thing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenu {
+    pub kind: MenuKind,
     pub menu: Menu,
     /// The object it is about (None: the empty screen).
     pub target: Option<Id>,
@@ -903,6 +948,8 @@ pub struct Editor {
     space_move: Option<V>,
     /// Tab+T: the dotted lines between children and their parents show (the editing layer only).
     pub parent_lines: bool,
+    /// The open idex's name (the host keeps it up to date), for renaming it.
+    pub idex_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
     followers: HashSet<Id>,
 }
@@ -965,6 +1012,7 @@ impl Editor {
             hover_curve: None,
             space_move: None,
             parent_lines: true,
+            idex_name: String::new(),
             followers: HashSet::new(),
         };
         e.load_targets();
@@ -1052,6 +1100,10 @@ impl Editor {
         let p = &o.points[i];
         if self.sel_set.contains(&p.id) {
             return self.sz(16.0);
+        }
+        if self.muted(o) {
+            // A picture that is not selectable: its points show only within their own zone.
+            return if p.p().dist(self.cursor) <= self.sel_radius(o, i) { self.sz(10.0) } else { 0.0 };
         }
         // In a curve's insert zone (the green dot): that object's points all show (6 px at least), no other's.
         let curve = self.hover_curve;
@@ -1362,7 +1414,44 @@ impl Editor {
         let op = Op { seq: 0, t: self.now, action: "file".into(), note: format!("renamed the file {from} to {to}"), changes: Vec::new(), order: None, path: Vec::new(), of: None, data: Some(json!({"renamed": {"from": from, "to": to}})) };
         self.history.push(&mut self.doc, op);
         self.effects.push(Effect::Saved);
-        self.toast(format!("File: {to}"), 1800);
+        self.toast(format!("The drawdoo is {to} now"), 1800);
+    }
+
+    /// Objects from elsewhere (another idex's drawdoos, drawdoo files) added on top, as one operation:
+    /// new numbers (their names follow, unless given by the user), their parent links kept among them.
+    pub fn import_objects(&mut self, objs: Vec<Object>, what: &str) -> usize {
+        if objs.is_empty() {
+            return 0;
+        }
+        let what = what.to_string();
+        let mut count = 0;
+        self.edit(|e| {
+            let now = e.now;
+            let mut new_id: HashMap<Id, Id> = HashMap::new();
+            let mut added: Vec<Object> = Vec::new();
+            for o in &objs {
+                let id = e.doc.ids.object();
+                new_id.insert(o.id, id);
+                let mut c = o.clone();
+                c.id = id;
+                if !c.renamed {
+                    c.name = model::auto_name(c.kind, id);
+                }
+                c.created = now;
+                c.modified = now;
+                for p in &mut c.points {
+                    p.id = e.doc.ids.point();
+                }
+                added.push(c);
+            }
+            for c in &mut added {
+                c.parent = c.parent.and_then(|p| new_id.get(&p).copied());
+            }
+            count = added.len();
+            e.doc.objects.extend(added);
+            Some(("imported".into(), format!("imported {count} object{} from {what}", if count == 1 { "" } else { "s" })))
+        });
+        count
     }
 
     // ------------------------------------------------------------------ bookkeeping
@@ -1548,6 +1637,23 @@ impl Editor {
 
     /// Ends the gesture's edit as one operation (nothing when nothing changed).
     fn commit(&mut self, action: &str, note: String, path: Vec<[f64; 3]>) -> bool {
+        // New objects drawn go to a picture with "Parent new objects here" on.
+        if action == "drew" {
+            let fresh: Vec<(Id, V)> = self
+                .doc
+                .objects
+                .iter()
+                .filter(|o| o.parent.is_none() && o.picture.is_none() && self.snap.as_ref().is_some_and(|s| !s.iter().any(|x| x.id == o.id)))
+                .filter_map(|o| o.points.first().map(|p| (o.id, p.p())))
+                .collect();
+            for (id, at) in fresh {
+                if let Some(pic) = self.picture_parent_at(at) {
+                    if let Some(o) = self.doc.get_mut(id) {
+                        o.parent = Some(pic);
+                    }
+                }
+            }
+        }
         // Children of an object that is gone have no parent any more (in the same operation).
         let live: HashSet<Id> = self.doc.objects.iter().map(|o| o.id).collect();
         for o in &mut self.doc.objects {
@@ -1658,6 +1764,9 @@ impl Editor {
         let ext = self.sz(self.cfg.extend_zone);
         let cz = self.sz(self.cfg.curve_zone);
         for o in self.doc.objects.iter().rev() {
+            if self.muted(o) {
+                continue;
+            }
             let Some(g) = self.geo.get(&o.id) else { continue };
             let pad = ext.max(cz) + self.sz(self.cfg.select_radius_end);
             // The curve's box and the points' box: a closed shape's corners lie outside its curve, sometimes far.
@@ -1698,7 +1807,8 @@ impl Editor {
             return h;
         }
         for o in self.doc.objects.iter().rev() {
-            if o.points.len() < 2 {
+            // Pictures keep their four corners: no point goes on their edges.
+            if o.points.len() < 2 || o.picture.is_some() {
                 continue;
             }
             let Some(g) = self.geo.get(&o.id) else { continue };
@@ -1720,7 +1830,7 @@ impl Editor {
     fn inside_selected(&mut self, p: V) -> Option<Id> {
         self.prepare();
         for o in self.doc.objects.iter().rev() {
-            if o.is_closed_shape() && o.points.iter().all(|q| self.sel_set.contains(&q.id)) {
+            if o.is_closed_shape() && !self.muted(o) && o.points.iter().all(|q| self.sel_set.contains(&q.id)) {
                 if let Some(g) = self.geo.get(&o.id) {
                     if geom::inside(&g.samples, p) {
                         return Some(o.id);
@@ -1762,6 +1872,7 @@ impl Editor {
             Input::Char(c) => self.on_char(c),
         }
         if self.busy() && self.snap.is_some() {
+            self.fix_pictures();
             self.follow_parents();
         }
         self.sync_relative();
@@ -2640,7 +2751,7 @@ impl Editor {
                 L::X => self.begin_delete(m, DelMode::Segments),
                 L::S => self.begin_rect(m, true, false),
                 L::D => self.begin_rect(m, false, false),
-                L::N => self.open_rename(true),
+                L::N => self.open_menu(MenuKind::Rename, None, self.cursor),
                 _ => {}
             }
             return;
@@ -2676,6 +2787,7 @@ impl Editor {
             L::K3 => self.open_color_panel(),
             L::K4 => self.toggle_even_selected(),
             L::T => self.parent_to_active(),
+            L::P => self.effects.push(Effect::PastePicture),
             L::R => self.begin_popup(m, BarKind::Rotate, false),
             L::E => self.begin_popup(m, BarKind::Scale, false),
             L::C => {
@@ -2686,10 +2798,10 @@ impl Editor {
             }
             L::F => self.close_or_join(false),
             L::N => self.open_rename(false),
-            L::Ins => self.open_rename(true),
+            L::Ins => self.open_menu(MenuKind::Rename, None, self.cursor),
             L::F1 => self.effects.push(Effect::ListRecent),
             L::F2 => self.open_rename(false),
-            L::F3 => self.effects.push(Effect::OpenFile(FileNav::Latest)),
+            L::F3 => self.open_menu(MenuKind::File, None, self.cursor),
             L::F4 => self.open_defaults_panel(None),
             L::F5 => {
                 let a = if self.art == Art::Glitch { Art::None } else { Art::Glitch };
@@ -2766,6 +2878,9 @@ impl Editor {
         self.prepare();
         let mut best: Option<(f64, Id)> = None;
         for o in self.doc.objects.iter().rev() {
+            if self.muted(o) {
+                continue;
+            }
             // Its box first: an object whose box is further than the best distance so far cannot win.
             if let (Some(g), Some((bd, _))) = (self.geo.get(&o.id), best) {
                 let b = g.bbox;
@@ -3609,6 +3724,9 @@ impl Editor {
         let snap = self.snap.clone().unwrap_or_default();
         let mut out = Vec::new();
         for o in &snap {
+            if self.muted(o) {
+                continue;
+            }
             for (i, p) in o.points.iter().enumerate() {
                 if geom::dist_to_seg(p.p(), a, b).0 <= self.sel_radius(o, i) {
                     out.push(p.id);
@@ -3666,6 +3784,15 @@ impl Editor {
             let del_e: HashSet<usize> = edges.iter().filter(|(id, _)| *id == o.id).map(|(_, e)| *e).collect();
             if del_p.is_empty() && del_e.is_empty() {
                 out.push(o.clone());
+                continue;
+            }
+            if o.picture.is_some() {
+                // A picture goes whole (all its corners deleted) or stays whole.
+                if mode != DelMode::Segments && del_p.len() == o.points.len() {
+                    dynamic.push(o.id);
+                } else {
+                    out.push(o.clone());
+                }
                 continue;
             }
             dynamic.push(o.id);
@@ -3734,7 +3861,7 @@ impl Editor {
         let c = self.cursor;
         match act {
             BatchAct::Select | BatchAct::Deselect => {
-                let under: Vec<Id> = self.doc.objects.iter().flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
+                let under: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
                 for id in under {
                     if act == BatchAct::Select {
                         if !self.sel_set.contains(&id) {
@@ -3747,7 +3874,7 @@ impl Editor {
             }
             BatchAct::DeletePoints | BatchAct::Dissolve => {
                 let snap = self.snap.clone().unwrap_or_default();
-                let under: Vec<Id> = snap.iter().flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
+                let under: Vec<Id> = snap.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
                 let mut grew = false;
                 if let Gesture::Batch { pts, .. } = &mut self.gesture {
                     for id in under {
@@ -3901,7 +4028,7 @@ impl Editor {
     // ------------------------------------------------------------------ selection
 
     fn select_all(&mut self) {
-        let all: Vec<Id> = self.doc.objects.iter().flat_map(|o| o.points.iter().map(|p| p.id)).collect();
+        let all: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter().map(|p| p.id)).collect();
         let act = self.active.filter(|a| all.contains(a)).or(all.last().copied());
         self.select_only(&all, act);
     }
@@ -3982,6 +4109,7 @@ impl Editor {
         self.begin_edit();
         match f(self) {
             Some((action, note)) => {
+                self.fix_pictures();
                 self.follow_parents();
                 let changed: Vec<Id> = self.doc.objects.iter().map(|o| o.id).collect();
                 for id in changed {
@@ -4302,6 +4430,270 @@ impl Editor {
         self.select_only(&new_pts, None);
     }
 
+    // ------------------------------------------------------------------ pictures (P, CapsLock+P)
+
+    /// A picture that is not selectable: Drawdoo acts as if it were not there (its points show only within
+    /// their zone, where RButton brings its menu back).
+    pub fn muted(&self, o: &Object) -> bool {
+        o.picture.as_ref().is_some_and(|p| !p.selectable)
+    }
+
+    /// A new picture object: `file` (relative to the idex) `w` x `h` pixels, `source` where it came from (a
+    /// file's path, or the place a copied image came from). `cover`: the whole desktop, the bottom layer,
+    /// not selectable, new objects parented to it (CapsLock+P); else at its own size on the screen (smaller
+    /// if it does not fit), centred on the pointer (P).
+    pub fn add_picture(&mut self, file: String, w: u32, h: u32, source: Option<String>, cover: bool) -> Option<Id> {
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut pic = model::Picture::new(file.clone(), w, h);
+        pic.source = source.clone();
+        let (lt, rb) = if cover {
+            pic.selectable = false;
+            pic.parent_here = true;
+            pic.lock_aspect = true;
+            pic.lock_scale = true;
+            pic.lock_position = true;
+            pic.lock_rotation = true;
+            let d = self.desktop;
+            (v(d[0], d[1]), v(d[2], d[3]))
+        } else {
+            let sc = self.screen;
+            let (mw, mh) = (0.9 * (sc[2] - sc[0]), 0.9 * (sc[3] - sc[1]));
+            let k = (mw / w as f64).min(mh / h as f64).min(1.0);
+            let (pw, ph) = (w as f64 * k, h as f64 * k);
+            let c = self.cursor;
+            let x = (c.x - pw / 2.0).clamp(sc[0], (sc[2] - pw).max(sc[0]));
+            let y = (c.y - ph / 2.0).clamp(sc[1], (sc[3] - ph).max(sc[1]));
+            (v(x, y), v(x + pw, y + ph))
+        };
+        let mut new_id = None;
+        let name_of = std::path::Path::new(&file).file_name().and_then(|n| n.to_str()).unwrap_or("picture").to_string();
+        self.edit(|e| {
+            let id = e.doc.ids.object();
+            let st = e.settings_for(Group::Picture, id);
+            let mut o = Object::new(id, Kind::Picture, e.now);
+            o.color = e.new_color_of(&st, id);
+            o.closed = true;
+            let t = e.sz(st.thick_mid.unwrap_or(1.0));
+            let c = st.curv_mid.unwrap_or(0.08);
+            let even = st.even.unwrap_or(true);
+            for q in [lt, v(rb.x, lt.y), rb, v(lt.x, rb.y)] {
+                let pt = e.new_point(q, t, c, even);
+                o.points.push(pt);
+            }
+            o.picture = Some(pic);
+            if cover {
+                e.doc.objects.insert(0, o);
+            } else {
+                e.doc.objects.push(o);
+            }
+            new_id = Some(id);
+            Some(("picture".into(), format!("added the picture {name_of}{}", if cover { " (the screen, under everything)" } else { "" })))
+        });
+        if let Some(id) = new_id {
+            if !cover {
+                let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|p| p.id).collect()).unwrap_or_default();
+                let last = pts.last().copied();
+                self.select_only(&pts, last);
+            }
+            let from = source.map(|s| format!(" (from {s})")).unwrap_or_default();
+            self.toast(format!("Picture {name_of}{from}"), 2200);
+        }
+        new_id
+    }
+
+    /// The picture new objects go to (its "Parent new objects here" on): the topmost one the place is on,
+    /// else the topmost with it on.
+    fn picture_parent_at(&self, p: V) -> Option<Id> {
+        let here: Vec<&Object> = self.doc.objects.iter().rev().filter(|o| o.picture.as_ref().is_some_and(|x| x.parent_here)).collect();
+        here.iter().find(|o| geom::in_polygon(&o.points.iter().map(|q| q.p()).collect::<Vec<_>>(), p)).or(here.first()).map(|o| o.id)
+    }
+
+    /// A picture's frame from its corners (top left, top right, bottom right, bottom left): centre, the
+    /// width and height vectors.
+    fn frame_of(o: &Object) -> Option<(V, V, V)> {
+        if o.points.len() != 4 {
+            return None;
+        }
+        let q: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+        let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+        let u = ((q[1] - q[0]) + (q[2] - q[3])) * 0.5;
+        let w = ((q[3] - q[0]) + (q[2] - q[1])) * 0.5;
+        Some((c, u, w))
+    }
+
+    /// The corners of a frame.
+    fn corners_of(c: V, u: V, w: V) -> [V; 4] {
+        [c - u * 0.5 - w * 0.5, c + u * 0.5 - w * 0.5, c + u * 0.5 + w * 0.5, c - u * 0.5 + w * 0.5]
+    }
+
+    /// Pictures stay rectangles, as their padlocks allow: what a gesture did to a picture's corners is
+    /// turned into a move, a turn, a resize (from the opposite corner when one corner was dragged; keeping
+    /// the aspect ratio when that is locked), and what a padlock forbids is taken back.
+    fn fix_pictures(&mut self) {
+        let Some(snap) = self.snap.as_ref() else { return };
+        let mut fixes: Vec<(Id, [V; 4])> = Vec::new();
+        for o in &self.doc.objects {
+            let Some(pic) = &o.picture else { continue };
+            let Some(b) = snap.iter().find(|x| x.id == o.id) else { continue };
+            if b.points.len() != 4 || o.points.len() != 4 || b.points.iter().zip(&o.points).all(|(x, y)| x.p() == y.p()) {
+                continue;
+            }
+            let Some((c0, u0, w0)) = Editor::frame_of(b) else { continue };
+            let old: Vec<V> = b.points.iter().map(|p| p.p()).collect();
+            let new: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+            let moved: Vec<usize> = (0..4).filter(|&i| old[i].dist(new[i]) > 1e-6).collect();
+            let t = Similarity::between(b, o, 1.0);
+            let similar = old.iter().zip(&new).all(|(a, n)| t.apply(*a).dist(*n) <= 0.5);
+            let (mut c, mut u, mut w);
+            if similar {
+                // Moved, turned or scaled whole.
+                let angle = if pic.lock_rotation { 0.0 } else { t.angle };
+                let k = if pic.lock_scale { 1.0 } else { t.k };
+                if (pic.lock_rotation && t.angle.abs() > 1e-6) || (pic.lock_scale && (t.k - 1.0).abs() > 1e-6) {
+                    // A turn or a resize it may not take: the gesture leaves it be.
+                    c = c0;
+                    u = u0;
+                    w = w0;
+                } else {
+                    c = if pic.lock_position { c0 } else { t.apply(c0) };
+                    u = u0.rotate(angle) * k;
+                    w = w0.rotate(angle) * k;
+                }
+            } else {
+                // Corners dragged: a resize, from the opposite corner (from its centre if its place is
+                // locked), in the picture's own directions.
+                let (ux, wx) = (u0.norm(), w0.norm());
+                let (lu, lw) = (u0.len(), w0.len());
+                c = c0;
+                u = u0;
+                w = w0;
+                if !pic.lock_scale && moved.len() == 1 {
+                    let i = moved[0];
+                    let anchor = if pic.lock_position { c0 } else { old[(i + 2) % 4] };
+                    let d = new[i] - anchor;
+                    let half = if pic.lock_position { 2.0 } else { 1.0 };
+                    let (mut nu, mut nw) = ((d.dot(ux)).abs() * half, (d.dot(wx)).abs() * half);
+                    if pic.lock_aspect {
+                        let k = (nu / lu.max(1e-9)).max(nw / lw.max(1e-9)).max(8.0 / lu.max(lw).max(1e-9));
+                        nu = lu * k;
+                        nw = lw * k;
+                    }
+                    let (nu, nw) = (nu.max(4.0), nw.max(4.0));
+                    u = ux * nu;
+                    w = wx * nw;
+                    c = if pic.lock_position {
+                        c0
+                    } else {
+                        // The opposite corner stays where it was.
+                        let sign = |x: f64| if x < 0.0 { -1.0 } else { 1.0 };
+                        let (su, sw) = (sign((old[i] - anchor).dot(ux)), sign((old[i] - anchor).dot(wx)));
+                        anchor + ux * (su * nu / 2.0) + wx * (sw * nw / 2.0)
+                    };
+                }
+            }
+            let fixed = Editor::corners_of(c, u, w);
+            if fixed.iter().zip(&new).any(|(a, b)| a.dist(*b) > 1e-9) {
+                fixes.push((o.id, fixed));
+            }
+        }
+        for (id, pts) in fixes {
+            let now = self.now;
+            if let Some(o) = self.doc.get_mut(id) {
+                for (p, q) in o.points.iter_mut().zip(pts) {
+                    p.set(q);
+                    p.modified = now;
+                }
+            }
+            self.touched(id);
+        }
+    }
+
+    /// A picture's menu (RButton on it).
+    fn picture_action(&mut self, key: char, target: Option<Id>, at: V) {
+        let Some(t) = target else { return };
+        let toggle = |e: &mut Editor, f: &dyn Fn(&mut model::Picture) -> String| {
+            let mut note = String::new();
+            e.edit(|e| {
+                let o = e.doc.get_mut(t)?;
+                let pic = o.picture.as_mut()?;
+                note = f(pic);
+                o.modified = e.now;
+                Some(("picture".into(), note.clone()))
+            });
+        };
+        match key {
+            'a' => toggle(self, &|p| {
+                p.lock_aspect = !p.lock_aspect;
+                format!("the aspect ratio {}", if p.lock_aspect { "locked" } else { "free" })
+            }),
+            's' => toggle(self, &|p| {
+                p.lock_scale = !p.lock_scale;
+                format!("the scale {}", if p.lock_scale { "locked" } else { "free" })
+            }),
+            'p' => toggle(self, &|p| {
+                p.lock_position = !p.lock_position;
+                format!("the position {}", if p.lock_position { "locked" } else { "free" })
+            }),
+            'r' => toggle(self, &|p| {
+                p.lock_rotation = !p.lock_rotation;
+                format!("the rotation {}", if p.lock_rotation { "locked" } else { "free" })
+            }),
+            'h' => toggle(self, &|p| {
+                p.parent_here = !p.parent_here;
+                if p.parent_here { "new objects parented to it".into() } else { "new objects not parented to it".into() }
+            }),
+            'e' => {
+                toggle(self, &|p| {
+                    p.selectable = !p.selectable;
+                    if p.selectable {
+                        // Selectable again: every padlock locked.
+                        p.lock_aspect = true;
+                        p.lock_scale = true;
+                        p.lock_position = true;
+                        p.lock_rotation = true;
+                        "selectable (its padlocks all locked)".into()
+                    } else {
+                        "not selectable".into()
+                    }
+                });
+                let muted = self.doc.get(t).is_some_and(|o| self.muted(o));
+                if muted {
+                    let ids: Vec<Id> = self.doc.get(t).map(|o| o.points.iter().map(|p| p.id).collect()).unwrap_or_default();
+                    for id in ids {
+                        self.deselect(id);
+                    }
+                }
+            }
+            'f' => self.fit_picture(t),
+            _ => self.context_action(key, Some(t), at),
+        }
+    }
+
+    /// Fit to screen: as large as fits the screen it is on, centred, its aspect ratio kept, not turned
+    /// (whatever its padlocks).
+    fn fit_picture(&mut self, t: Id) {
+        let Some(o) = self.doc.get(t) else { return };
+        let Some((c, u, w)) = Editor::frame_of(o) else { return };
+        let sc = self.screen;
+        let (lu, lw) = (u.len().max(1e-9), w.len().max(1e-9));
+        let k = ((sc[2] - sc[0]) / lu).min((sc[3] - sc[1]) / lw);
+        let centre = v((sc[0] + sc[2]) / 2.0, (sc[1] + sc[3]) / 2.0);
+        let _ = c;
+        let pts = Editor::corners_of(centre, v(lu * k, 0.0), v(0.0, lw * k));
+        self.edit(|e| {
+            let now = e.now;
+            let o = e.doc.get_mut(t)?;
+            for (p, q) in o.points.iter_mut().zip(pts) {
+                p.set(q);
+                p.modified = now;
+            }
+            o.modified = now;
+            Some(("picture".into(), format!("fitted {} to the screen", o.name)))
+        });
+    }
+
     // ------------------------------------------------------------------ parenting (T)
 
     /// The objects above `id` (its parent, the parent's parent...).
@@ -4491,20 +4883,70 @@ impl Editor {
     /// The object at a place: a point's, an end's or a curve's within their zones, else the topmost
     /// closed shape it is inside.
     fn object_at(&mut self, p: V) -> Option<Id> {
+        // A picture that is not selectable answers only on its points (to bring its menu back).
+        for o in self.doc.objects.iter().rev() {
+            if self.muted(o) && o.points.iter().enumerate().any(|(i, q)| q.p().dist(p) <= self.sel_radius(o, i)) {
+                return Some(o.id);
+            }
+        }
         match self.hit(p, true) {
             Hit::Point { obj, .. } | Hit::Extend { obj, .. } | Hit::Curve { obj, .. } => Some(obj),
             Hit::Outer => {
                 self.prepare();
-                self.doc.objects.iter().rev().find(|o| o.is_closed_shape() && self.geo.get(&o.id).is_some_and(|g| geom::inside(&g.samples, p))).map(|o| o.id)
+                self.doc.objects.iter().rev().find(|o| o.is_closed_shape() && !self.muted(o) && self.geo.get(&o.id).is_some_and(|g| geom::inside(&g.samples, p))).map(|o| o.id)
             }
         }
     }
 
-    /// RButton clicked: a menu of what can be done with the object there, or on the empty screen.
+    /// RButton clicked: a menu of what can be done with the object there (a picture's own menu for a
+    /// picture), or on the empty screen.
     fn open_context_menu(&mut self, p: V) {
         let target = self.object_at(p);
+        if target.and_then(|id| self.doc.get(id)).is_some_and(|o| o.picture.is_some()) {
+            return self.open_menu(MenuKind::Picture, target, p);
+        }
+        self.open_menu(MenuKind::Context, target, p);
+    }
+
+    /// One of the small menus, near `p`: RButton's (about `target`, or the empty screen), F3's, Space+N's,
+    /// a picture's.
+    fn open_menu(&mut self, kind: MenuKind, target: Option<Id>, p: V) {
         let mut labels: Vec<(char, String, bool)> = Vec::new();
         let title;
+        if kind == MenuKind::File {
+            title = format!("Idex {}", self.idex_name);
+            labels.push(('o', "Open an idex...".into(), true));
+            labels.push(('s', "Save this idex as...".into(), true));
+            labels.push(('i', "Import an idex (its drawdoos and pictures)...".into(), true));
+            labels.push(('d', "Import drawdoos...".into(), true));
+            labels.push(('p', "Import pictures...".into(), true));
+            return self.show_menu(kind, title, labels, target, p);
+        }
+        if kind == MenuKind::Rename {
+            title = "Rename".into();
+            labels.push(('d', format!("The drawdoo ({})", self.doc.name), true));
+            labels.push(('i', format!("The idex ({})", self.idex_name), true));
+            return self.show_menu(kind, title, labels, target, p);
+        }
+        if kind == MenuKind::Picture {
+            let Some(o) = target.and_then(|id| self.doc.get(id)) else { return };
+            let Some(pic) = o.picture.clone() else { return };
+            title = o.name.clone();
+            let lock = |b: bool| if b { "locked" } else { "free" };
+            labels.push(('a', format!("Aspect ratio: {}", lock(pic.lock_aspect)), true));
+            labels.push(('s', format!("Scale: {}", lock(pic.lock_scale)), true));
+            labels.push(('p', format!("Position: {}", lock(pic.lock_position)), true));
+            labels.push(('r', format!("Rotation: {}", lock(pic.lock_rotation)), true));
+            labels.push(('h', format!("Parent new objects here: {}", if pic.parent_here { "On" } else { "Off" }), true));
+            labels.push(('f', "Fit to screen".into(), true));
+            labels.push(('e', format!("Selectable: {}", if pic.selectable { "On" } else { "Off" }), true));
+            labels.push(('n', "Rename it (N)".into(), true));
+            labels.push(('c', "Its colours (3)".into(), pic.selectable));
+            labels.push(('1', "One layer up (Tab+1)".into(), pic.selectable));
+            labels.push(('2', "One layer down (Tab+2)".into(), pic.selectable));
+            labels.push(('x', "Delete it".into(), pic.selectable));
+            return self.show_menu(kind, title, labels, target, p);
+        }
         match target.and_then(|id| self.doc.get(id)) {
             Some(o) => {
                 title = o.name.clone();
@@ -4525,20 +4967,26 @@ impl Editor {
             None => {
                 title = "Drawdoo".into();
                 labels.push(('v', "Paste the copied points (Ctrl+V)".into(), !self.clipboard.is_empty()));
+                labels.push(('p', "Paste a picture from the clipboard (P)".into(), true));
                 labels.push(('a', "Select everything (Ctrl+A)".into(), !self.doc.objects.is_empty()));
                 labels.push(('e', "Select nothing (Alt+A)".into(), !self.sel.is_empty()));
                 labels.push(('d', "Defaults of new objects (F4)".into(), true));
                 labels.push(('r', "Recent idexes (F1)".into(), true));
+                labels.push(('o', "Open, save as, import (F3)".into(), true));
                 labels.push(('k', "Keys (CapsLock)".into(), true));
             }
         }
+        self.show_menu(kind, title, labels, target, p);
+    }
+
+    fn show_menu(&mut self, kind: MenuKind, title: String, labels: Vec<(char, String, bool)>, target: Option<Id>, p: V) {
         let s = self.scale;
         let (w, ih, head) = (360.0 * s, 28.0 * s, 34.0 * s);
         let h = head + ih * labels.len() as f64 + 8.0 * s;
         let x = (p.x + 4.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (p.y + 4.0 * s).min(self.screen[3] - h).max(self.screen[1]);
         let items = labels.into_iter().enumerate().map(|(i, (key, label, enabled))| MenuItem { key, label, enabled, rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih] }).collect();
-        self.ui = Ui::Context(ContextMenu { menu: Menu { title, rect: [x, y, w, h], items }, target, at: p });
+        self.ui = Ui::Context(ContextMenu { kind, menu: Menu { title, rect: [x, y, w, h], items }, target, at: p });
         self.hint = None;
         self.hover_pt = None;
         self.hover_curve = None;
@@ -4566,7 +5014,25 @@ impl Editor {
         }
         self.ui = Ui::None;
         self.dirty = true;
-        self.context_action(cm.menu.items[i].key, cm.target, cm.at);
+        let key = cm.menu.items[i].key;
+        match cm.kind {
+            MenuKind::Context => self.context_action(key, cm.target, cm.at),
+            MenuKind::File => self.effects.push(Effect::Dialog(match key {
+                'o' => Dialog::OpenIdex,
+                's' => Dialog::SaveIdexAs,
+                'i' => Dialog::ImportIdex,
+                'd' => Dialog::ImportDrawdoos,
+                _ => Dialog::ImportPictures,
+            })),
+            MenuKind::Rename => {
+                if key == 'i' {
+                    self.open_rename_idex();
+                } else {
+                    self.open_rename(true);
+                }
+            }
+            MenuKind::Picture => self.picture_action(key, cm.target, cm.at),
+        }
     }
 
     /// Makes `t` the object things are done to: its point nearest `at` active (its points all selected
@@ -4619,10 +5085,12 @@ impl Editor {
                 });
             }
             (None, 'v') => self.paste(),
+            (None, 'p') => self.effects.push(Effect::PastePicture),
             (None, 'a') => self.select_all(),
             (None, 'e') => self.deselect_all(),
             (None, 'd') => self.open_defaults_panel(None),
             (None, 'r') => self.effects.push(Effect::ListRecent),
+            (None, 'o') => self.open_menu(MenuKind::File, None, at),
             (None, 'k') => self.toggle_cheat(),
             _ => {}
         }
@@ -4844,8 +5312,8 @@ impl Editor {
         }
         let src = self.active.and_then(|a| self.owner(a)).unwrap_or(objs[0]);
         let line = self.doc.get(src).map(|o| o.color).unwrap_or(DEFAULT_COLOR);
-        // The inside: closed shapes only (the active point's object, else the first selected one).
-        let closed: Vec<Id> = objs.iter().copied().filter(|id| self.doc.get(*id).is_some_and(|o| o.is_closed_shape())).collect();
+        // The inside: closed shapes only, not pictures (the active point's object, else the first selected one).
+        let closed: Vec<Id> = objs.iter().copied().filter(|id| self.doc.get(*id).is_some_and(|o| o.is_closed_shape() && o.picture.is_none())).collect();
         let fill_src = if closed.contains(&src) { Some(src) } else { closed.first().copied() };
         let fill = fill_src.and_then(|id| self.doc.get(id)).map(|o| {
             o.fill.unwrap_or_else(|| match self.defaults_of(Group::of(o)).fill.filter(|f| f[3] > 0.0) {
@@ -4853,9 +5321,20 @@ impl Editor {
                 None => [0.0, 0.0, 100.0, 0.0],
             })
         });
+        // A picture: its hue, saturation, value (as Blender's node) and opacity.
+        let pics: Vec<Id> = objs.iter().copied().filter(|id| self.doc.get(*id).is_some_and(|o| o.picture.is_some())).collect();
+        let pic_src = if pics.contains(&src) { Some(src) } else { pics.first().copied() };
+        let pic = pic_src.and_then(|id| self.doc.get(id)).and_then(|o| o.picture.as_ref()).map(|p| [p.hsv[0], p.hsv[1], p.hsv[2], p.opacity]);
+        let mut wanted: Vec<(&str, [f64; 4], bool, bool, [f64; 4])> = vec![("Line", line, false, false, HSVA_MAX)];
+        if let Some(f) = fill {
+            wanted.push(("Inside", f, true, false, HSVA_MAX));
+        }
+        if let Some(p) = pic {
+            wanted.push(("Picture", p, false, true, [1.0, 2.0, 2.0, 100.0]));
+        }
         let s = self.scale;
         let (pad, gap, cw, row) = (12.0 * s, 14.0 * s, 228.0 * s, 32.0 * s);
-        let ncol = if fill.is_some() { 2 } else { 1 };
+        let ncol = wanted.len();
         let w = 2.0 * pad + cw * ncol as f64 + gap * (ncol - 1) as f64;
         let (head, col_head) = (34.0 * s, 32.0 * s);
         let h = pad + head + col_head + 4.0 * row + 8.0 * s + 30.0 * s + pad;
@@ -4863,7 +5342,7 @@ impl Editor {
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
         let lock = [x + w - pad - 24.0 * s, y + pad, 24.0 * s, 24.0 * s];
         let mut cols = Vec::new();
-        for (ci, (title, hsva, is_fill)) in [("Line", line, false), ("Inside", fill.unwrap_or(DEFAULT_COLOR), true)].into_iter().take(ncol).enumerate() {
+        for (ci, (title, hsva, is_fill, is_pic, maxs)) in wanted.into_iter().enumerate() {
             let cx = x + pad + ci as f64 * (cw + gap);
             let top = y + pad + head;
             let (label_w, field_w) = (18.0 * s, 46.0 * s);
@@ -4879,9 +5358,12 @@ impl Editor {
             cols.push(ColorColumn {
                 title: title.into(),
                 fill: is_fill,
+                picture: is_pic,
+                maxs,
                 hsva,
                 swatch: [cx + 62.0 * s, top + 4.0 * s, 44.0 * s, 20.0 * s],
-                sample: [cx + cw - 28.0 * s, top + 2.0 * s, 26.0 * s, 24.0 * s],
+                // A picture has no eyedropper.
+                sample: if is_pic { [0.0; 4] } else { [cx + cw - 28.0 * s, top + 2.0 * s, 26.0 * s, 24.0 * s] },
                 tracks,
                 fields,
                 default: [cx, top + col_head + 4.0 * row + 8.0 * s, cw, 30.0 * s],
@@ -4944,7 +5426,7 @@ impl Editor {
                     return;
                 }
                 for (ci, col) in p.cols.iter().enumerate() {
-                    if in_rect(col.sample, c) {
+                    if col.sample[2] > 0.0 && in_rect(col.sample, c) {
                         if let Ui::Color(p) = &mut self.ui {
                             p.sampling = Some(ci);
                             p.editing = None;
@@ -4987,9 +5469,9 @@ impl Editor {
 
     fn slider_to(&mut self, col: usize, i: usize, c: V) {
         let Ui::Color(p) = &self.ui else { return };
-        let Some(t) = p.cols.get(col).map(|x| x.tracks[i]) else { return };
+        let Some((t, max)) = p.cols.get(col).map(|x| (x.tracks[i], x.maxs[i])) else { return };
         let f = ((c.x - t[0]) / t[2]).clamp(0.0, 1.0);
-        self.set_color_part(col, i, f * HSVA_MAX[i], false);
+        self.set_color_part(col, i, f * max, false);
     }
 
     /// Sets one of H, S, V, A of a column. The padlock locked: a new hue brings saturation and value
@@ -4998,8 +5480,8 @@ impl Editor {
         let Ui::Color(p) = &self.ui else { return };
         let Some(column) = p.cols.get(col) else { return };
         let mut c = column.hsva;
-        c[i] = x.clamp(0.0, HSVA_MAX[i]);
-        if p.locked && i == 0 {
+        c[i] = x.clamp(0.0, column.maxs[i]);
+        if p.locked && i == 0 && !column.picture {
             c[1] = 80.0;
             c[2] = 80.0;
             if !column.fill || c[3] <= 0.0 {
@@ -5021,6 +5503,7 @@ impl Editor {
     /// shapes only) the inside, which alpha 0 makes nothing again.
     fn apply_color(&mut self, col: usize, c: [f64; 4]) {
         let fill = column_is_fill(&self.ui, col);
+        let picture = matches!(&self.ui, Ui::Color(p) if p.cols.get(col).is_some_and(|x| x.picture));
         if let Ui::Color(p) = &mut self.ui {
             if let Some(x) = p.cols.get_mut(col) {
                 x.hsva = c;
@@ -5029,8 +5512,12 @@ impl Editor {
         let now = self.now;
         for id in self.selected_objects() {
             if let Some(o) = self.doc.get_mut(id) {
-                if fill {
-                    if !o.is_closed_shape() {
+                if picture {
+                    let Some(pic) = o.picture.as_mut() else { continue };
+                    pic.hsv = [c[0], c[1], c[2]];
+                    pic.opacity = c[3];
+                } else if fill {
+                    if !o.is_closed_shape() || o.picture.is_some() {
                         continue;
                     }
                     o.fill = (c[3] > 0.0).then_some(c);
@@ -5047,6 +5534,10 @@ impl Editor {
     /// DEFAULT: each object with a selected point gets its kind's default colour (or inside).
     fn apply_default_color(&mut self, col: usize) {
         let fill = column_is_fill(&self.ui, col);
+        if matches!(&self.ui, Ui::Color(p) if p.cols.get(col).is_some_and(|x| x.picture)) {
+            // A picture's DEFAULT: unchanged colours, opaque.
+            return self.apply_color(col, [0.5, 1.0, 1.0, 100.0]);
+        }
         let now = self.now;
         let src = self.active.and_then(|a| self.owner(a));
         let mut shown = None;
@@ -5279,7 +5770,7 @@ impl Editor {
     /// F1: the host's list of the most recent files, newest first, as a menu.
     pub fn show_recent(&mut self, files: Vec<RecentFile>) {
         if files.is_empty() {
-            self.toast("No drawdoos yet", 1200);
+            self.toast("No idexes yet", 1200);
             return;
         }
         let s = self.scale;
@@ -5292,7 +5783,7 @@ impl Editor {
         let list = [x + 4.0 * s, y + head, w - 8.0 * s, list_h];
         let at = files.iter().position(|f| f.current).unwrap_or(0);
         let max_scroll = (files.len() as f64 * row_h - list_h).max(0.0);
-        let mut m = RecentMenu { rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
+        let mut m = RecentMenu { title: format!("Recent idexes ({})", files.len()), rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
         recent_into_view(&mut m);
         self.ui = Ui::Recent(m);
         self.dirty = true;
@@ -5343,7 +5834,7 @@ impl Editor {
 
     fn open_rename(&mut self, file: bool) {
         let (title, text, target) = if file {
-            ("Rename the file".to_string(), self.doc.name.clone(), RenameTarget::File)
+            ("Rename the drawdoo".to_string(), self.doc.name.clone(), RenameTarget::File)
         } else {
             let Some(o) = self.active.and_then(|a| self.owner(a)).and_then(|id| self.doc.get(id)) else {
                 self.toast("No active point: its object is the one renamed", 1500);
@@ -5360,6 +5851,24 @@ impl Editor {
         self.dirty = true;
     }
 
+    /// The idex's name in a text field.
+    fn open_rename_idex(&mut self) {
+        let s = self.scale;
+        let (w, h) = (380.0 * s, 70.0 * s);
+        let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
+        let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
+        let text = self.idex_name.clone();
+        let caret = text.chars().count();
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the idex".into(), text, caret, all: true, target: RenameTarget::Idex });
+        self.dirty = true;
+    }
+
+    /// The host renamed the idex.
+    pub fn idex_renamed(&mut self, from: &str, to: &str) {
+        self.idex_name = to.to_string();
+        self.toast(format!("Idex {from} renamed {to}"), 1800);
+    }
+
     fn finish_text(&mut self, keep: bool) {
         let Ui::Text(t) = std::mem::replace(&mut self.ui, Ui::None) else { return };
         self.dirty = true;
@@ -5371,6 +5880,11 @@ impl Editor {
             RenameTarget::File => {
                 if !text.is_empty() && text != self.doc.name {
                     self.effects.push(Effect::RenameFile(text));
+                }
+            }
+            RenameTarget::Idex => {
+                if !text.is_empty() && text != self.idex_name {
+                    self.effects.push(Effect::RenameIdex(text));
                 }
             }
             RenameTarget::Object(id) => {

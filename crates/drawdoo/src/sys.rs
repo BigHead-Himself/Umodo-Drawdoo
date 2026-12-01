@@ -250,6 +250,49 @@ pub fn screen_pixels(x: i32, y: i32, n: i32) -> Option<Vec<[u8; 3]>> {
     }
 }
 
+/// A part of the screen as it is shown (layered windows included, windows left out of captures not), as
+/// RGBA rows, top first: CapsLock+P's screenshot.
+pub fn capture_rgba(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi as G;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    unsafe {
+        let screen = G::GetDC(std::ptr::null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let mem = G::CreateCompatibleDC(screen);
+        let mut info: G::BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<G::BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = G::BI_RGB;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = G::CreateDIBSection(mem, &info, G::DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let mut out = None;
+        if !dib.is_null() && !bits.is_null() {
+            let old = G::SelectObject(mem, dib);
+            if G::BitBlt(mem, 0, 0, w, h, screen, x, y, G::SRCCOPY) != 0 {
+                let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                out = Some(px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect());
+            }
+            G::SelectObject(mem, old);
+            G::DeleteObject(dib);
+        }
+        G::DeleteDC(mem);
+        G::ReleaseDC(std::ptr::null_mut(), screen);
+        out
+    }
+}
+
+/// A window left out of screen captures (true) or not.
+pub fn exclude_from_capture(hwnd: F::HWND, on: bool) {
+    unsafe { W::SetWindowDisplayAffinity(hwnd, if on { W::WDA_EXCLUDEFROMCAPTURE } else { W::WDA_NONE }) };
+}
+
 pub fn message_box(text: &str) {
     let t = wide(text);
     let c = wide("Drawdoo");

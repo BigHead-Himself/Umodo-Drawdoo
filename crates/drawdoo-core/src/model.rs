@@ -144,11 +144,14 @@ pub struct Picture {
     /// 0 to 100.
     #[serde(default = "hundred")]
     pub opacity: f64,
+    /// Where it came from: the file it was copied from, or the path or address a copied image came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Picture {
     pub fn new(file: String, w: u32, h: u32) -> Picture {
-        Picture { file, w, h, lock_aspect: true, lock_scale: false, lock_position: false, lock_rotation: true, parent_here: false, selectable: true, hsv: neutral_hsv(), opacity: 100.0 }
+        Picture { file, w, h, lock_aspect: true, lock_scale: false, lock_position: false, lock_rotation: true, parent_here: false, selectable: true, hsv: neutral_hsv(), opacity: 100.0, source: None }
     }
 }
 

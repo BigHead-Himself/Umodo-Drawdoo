@@ -28,6 +28,16 @@ pub fn looks_like(o: &Object) -> String {
     if n == 0 {
         return "nothing".into();
     }
+    if let (Some(pic), 4) = (&o.picture, n) {
+        // A picture: its image, where it came from, how big it is on the screen, where.
+        let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+        let (w, h) = ((p[1] - p[0]).len(), (p[3] - p[0]).len());
+        let centre = (p[0] + p[2]) * 0.5;
+        let tilt = (p[1] - p[0]).y.atan2((p[1] - p[0]).x).to_degrees();
+        let turned = if tilt.abs() > 0.5 { format!(", turned {tilt:.0}°") } else { String::new() };
+        let from = pic.source.as_ref().map(|s| format!(", from {s}")).unwrap_or_default();
+        return format!("a picture ({}, {} x {} pixels{from}) shown {:.0} x {:.0}{turned}, centred at {}", pic.file, pic.w, pic.h, w, h, xy(centre));
+    }
     if n == 1 {
         return format!("a point at {}", xy(o.points[0].p()));
     }
@@ -144,9 +154,41 @@ pub fn snapshot(doc: &Doc, targets: &HashMap<Id, Value>) -> Value {
             }
             jo["layer"] = json!(i);
             jo["derived"] = derived(o, targets.get(&o.id));
+            // A child of a picture: its points in the picture's own pixels (exact, whatever the picture's
+            // place, size and turn), and the parent's name.
+            if let Some(parent) = o.parent.and_then(|p| doc.get(p)) {
+                jo["derived"]["parent_name"] = json!(parent.name);
+                if let Some(px) = in_picture(parent, o) {
+                    jo["derived"]["in_picture"] = px;
+                }
+            }
         }
     }
     v
+}
+
+/// The points of `o` in the pixels of the picture `pic` (x right, y down from its top-left corner).
+pub fn in_picture(pic: &Object, o: &Object) -> Option<Value> {
+    let p = pic.picture.as_ref()?;
+    if pic.points.len() != 4 {
+        return None;
+    }
+    let q: Vec<V> = pic.points.iter().map(|p| p.p()).collect();
+    let (u, w) = (q[1] - q[0], q[3] - q[0]);
+    let det = u.cross(w);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let pts: Vec<Value> = o
+        .points
+        .iter()
+        .map(|pt| {
+            let d = pt.p() - q[0];
+            let (a, b) = (d.cross(w) / det, u.cross(d) / det);
+            json!([round2(a * p.w as f64), round2(b * p.h as f64)])
+        })
+        .collect();
+    Some(json!({"picture": pic.id, "file": p.file, "points": pts}))
 }
 
 #[cfg(test)]

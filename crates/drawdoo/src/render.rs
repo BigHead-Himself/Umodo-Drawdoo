@@ -138,6 +138,8 @@ fn panel(c: &Canvas, r: Rect, s: f32) {
 
 #[derive(Default)]
 pub struct Renderer {
+    /// The open idex's folder (pictures' files are relative to it).
+    pub base: std::path::PathBuf,
     cache: HashMap<Id, Cached>,
     /// The glitch look's pixels per object, by (rev, scale).
     art: HashMap<Id, (u64, u64, Vec<Pix>)>,
@@ -210,6 +212,87 @@ fn scribble_paths(o: &Object, g: &Geo, scale: f64) -> Vec<(Path, f32)> {
             Some((b.detach(), st.alpha as f32))
         })
         .collect()
+}
+
+thread_local! {
+    /// Pictures' images, by file (None: could not be read), kept while Drawdoo runs.
+    static IMAGES: std::cell::RefCell<HashMap<std::path::PathBuf, Option<Image>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Blender's Hue/Saturation/Value node as a colour matrix: the hue turned by (h - 0.5) of a full turn,
+/// the saturation and the value multiplied (None: unchanged).
+fn hsv_filter(hsv: [f64; 3]) -> Option<skia_safe::ColorFilter> {
+    if (hsv[0] - 0.5).abs() < 1e-6 && (hsv[1] - 1.0).abs() < 1e-6 && (hsv[2] - 1.0).abs() < 1e-6 {
+        return None;
+    }
+    let a = ((hsv[0] - 0.5) * std::f64::consts::TAU) as f32;
+    let (c, s) = (a.cos(), a.sin());
+    let (lr, lg, lb) = (0.213f32, 0.715f32, 0.072f32);
+    let hue = [
+        [lr + c * (1.0 - lr) - s * lr, lg - c * lg - s * lg, lb - c * lb + s * (1.0 - lb)],
+        [lr - c * lr + s * 0.143, lg + c * (1.0 - lg) + s * 0.140, lb - c * lb - s * 0.283],
+        [lr - c * lr - s * (1.0 - lr), lg - c * lg + s * lg, lb + c * (1.0 - lb) + s * lb],
+    ];
+    let sat = hsv[1] as f32;
+    let satm = [[lr * (1.0 - sat) + sat, lg * (1.0 - sat), lb * (1.0 - sat)], [lr * (1.0 - sat), lg * (1.0 - sat) + sat, lb * (1.0 - sat)], [lr * (1.0 - sat), lg * (1.0 - sat), lb * (1.0 - sat) + sat]];
+    let val = hsv[2] as f32;
+    let mut m = [[0f32; 3]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, x) in row.iter_mut().enumerate() {
+            *x = val * (0..3).map(|k| satm[i][k] * hue[k][j]).sum::<f32>();
+        }
+    }
+    let arr = [m[0][0], m[0][1], m[0][2], 0.0, 0.0, m[1][0], m[1][1], m[1][2], 0.0, 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    Some(skia_safe::color_filters::matrix_row_major(&arr, None))
+}
+
+/// A picture's image on its rectangle (the image's top left on its first corner), clipped to its rounded
+/// outline, its colours as its HSV says, at its opacity. A picture whose file cannot be read: a grey box
+/// with a cross.
+pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
+    let Some(pic) = &o.picture else { return };
+    if o.points.len() != 4 || g.samples.len() < 3 {
+        return;
+    }
+    let file = base.join(pic.file.replace('/', "\\"));
+    let img = IMAGES.with(|m| {
+        m.borrow_mut()
+            .entry(file.clone())
+            .or_insert_with(|| std::fs::read(&file).ok().and_then(|b| images::deferred_from_encoded_data(Data::new_copy(&b), None)).and_then(|i| i.make_raster_image(None, None)))
+            .clone()
+    });
+    let q: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+    let pts: Vec<Point> = g.samples.iter().map(|x| pt(x.p)).collect();
+    let mut b = PathBuilder::new();
+    b.add_polygon(&pts, true);
+    let outline = b.detach();
+    c.save();
+    c.clip_path(&outline, None, true);
+    match img {
+        Some(img) => {
+            let (iw, ih) = (img.width().max(1) as f64, img.height().max(1) as f64);
+            let (u, w) = ((q[1] - q[0]) * (1.0 / iw), (q[3] - q[0]) * (1.0 / ih));
+            let m = skia_safe::Matrix::new_all(u.x as f32, w.x as f32, q[0].x as f32, u.y as f32, w.y as f32, q[0].y as f32, 0.0, 0.0, 1.0);
+            c.concat(&m);
+            let mut p = Paint::default();
+            p.set_anti_alias(true);
+            p.set_alpha_f((pic.opacity / 100.0).clamp(0.0, 1.0) as f32);
+            if let Some(f) = hsv_filter(pic.hsv) {
+                p.set_color_filter(f);
+            }
+            let sampling = SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None);
+            c.draw_image_with_sampling_options(&img, (0, 0), sampling, Some(&p));
+        }
+        None => {
+            c.draw_path(&outline, &paint(rgba(0.45, 0.45, 0.47, 0.6)));
+            let mut x = paint(rgba(0.9, 0.3, 0.3, 0.8));
+            x.set_style(PaintStyle::Stroke);
+            x.set_stroke_width(2.0);
+            c.draw_line(pt(q[0]), pt(q[2]), &x);
+            c.draw_line(pt(q[1]), pt(q[3]), &x);
+        }
+    }
+    c.restore();
 }
 
 /// The inside of a closed shape (its `fill`), under its stroke: the curve's own outline filled. The
@@ -285,6 +368,11 @@ pub fn art_margin(s: f64) -> f64 {
 }
 
 impl Renderer {
+    /// A renderer whose pictures' files are in `base` (the open idex).
+    pub fn with_base(base: std::path::PathBuf) -> Renderer {
+        Renderer { base, ..Renderer::default() }
+    }
+
     /// Forgets the paths of objects that are gone.
     pub fn retain(&mut self, live: &[Id]) {
         self.cache.retain(|id, _| live.contains(id));
@@ -298,6 +386,7 @@ impl Renderer {
         if e.0 != rev || e.1 != scale.to_bits() {
             *e = (rev, scale.to_bits(), scribble_paths(o, g, scale));
         }
+        draw_picture(c, o, g, &self.base);
         draw_fill(c, o, g);
         draw_scribbles(c, &e.2, o.color, scale);
     }
@@ -319,6 +408,7 @@ impl Renderer {
         if e.0 != rev || e.1 != scale.to_bits() {
             *e = (rev, scale.to_bits(), glitch::pixels(o, g, scale));
         }
+        draw_picture(c, o, g, &self.base);
         draw_fill(c, o, g);
         draw_pixels(c, &e.2);
     }
@@ -343,6 +433,7 @@ impl Renderer {
             e.head = g.head.as_ref().map(head_path);
             e.rev = rev;
         }
+        draw_picture(c, o, g, &self.base);
         draw_fill(c, o, g);
         let a = (o.color[3] / 100.0).clamp(0.0, 1.0);
         let opaque = |col: [f64; 4]| hsv(col[0], col[1], col[2], 100.0);
@@ -785,7 +876,9 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
         if col.fill && col.hsva[3] <= 0.0 {
             text(c, "none", sw.right + 6.0 * s, sw.bottom - 5.0 * s, 11.0 * s, DIM, false);
         }
-        eyedropper(c, r4(col.sample), hovering(col.sample, cursor), s);
+        if col.sample[2] > 0.0 {
+            eyedropper(c, r4(col.sample), hovering(col.sample, cursor), s);
+        }
         for i in 0..4 {
             let enabled = col.enabled(i, p.locked);
             let t = r4(col.tracks[i]);
@@ -794,6 +887,10 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
             let steps: Vec<Color4f> = (0..=12)
                 .map(|k| {
                     let f = k as f64 / 12.0;
+                    if col.picture {
+                        // A picture's sliders: a grey ramp (the hue: the spectrum), its middle unchanged.
+                        return if i == 0 { hsv(f * 360.0, 70.0, 85.0, 100.0) } else { hsv(0.0, 0.0, 25.0 + 60.0 * f, 100.0) };
+                    }
                     let mut cc = col.hsva;
                     cc[i] = f * HSVA_MAX[i];
                     if i == 0 {
@@ -816,7 +913,7 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
                 checker(c, t, s * 0.6);
             }
             c.draw_round_rect(t, 4.0 * s, 4.0 * s, &gp);
-            let f = (col.hsva[i] / HSVA_MAX[i]) as f32;
+            let f = (col.hsva[i] / col.maxs[i]) as f32;
             let kx = t.left + f * t.width();
             c.draw_circle((kx, t.center_y()), 7.0 * s, &paint(rgba(0.10, 0.10, 0.11, 1.0)));
             c.draw_circle((kx, t.center_y()), 5.5 * s, &paint(if enabled { TEXT } else { DIM }));
@@ -825,6 +922,7 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
             let editing = p.editing.as_ref().filter(|(kc, k, _, _)| *kc == ci && *k == i);
             let val = match editing {
                 Some((_, _, t, _)) => t.clone(),
+                None if col.picture && i < 3 => format!("{:.2}", col.hsva[i]),
                 None => format!("{:.0}", col.hsva[i]),
             };
             if let Some((_, _, _, all)) = editing {
@@ -1062,8 +1160,7 @@ pub fn recent_menu(c: &Canvas, m: &drawdoo_core::editor::RecentMenu, cursor: V) 
     let s = m.scale as f32;
     let r = r4(m.rect);
     panel(c, r, s);
-    let title = format!("Recent drawdoos ({})", m.files.len());
-    text(c, &title, r.left + 14.0 * s, r.top + 23.0 * s, 14.0 * s, TEXT, true);
+    text(c, &m.title, r.left + 14.0 * s, r.top + 23.0 * s, 14.0 * s, TEXT, true);
     let l = r4(m.list);
     let hover = m.row_at(cursor);
     c.save();

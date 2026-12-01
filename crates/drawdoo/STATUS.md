@@ -352,6 +352,8 @@ D. 15 pictures (object kind, paste P, drawing, constraints, context menu, HSV), 
 Then README, cheat sheet, install, push, memory.
 
 Progress: (updated as phases land)
+- A and B done and committed (92 core tests): `stored.rs` (kinds, stored settings, copying), F4 1/2/3/4/R + notes,
+  wheel curvature on several dragged points, Ctrl in S/D, align centres, half on screen, RButton context menu, parenting.
 
 ## Next
 

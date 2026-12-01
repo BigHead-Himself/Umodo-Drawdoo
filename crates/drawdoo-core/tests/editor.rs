@@ -1292,11 +1292,23 @@ fn a_corner_far_from_its_curve_can_be_clicked() {
 fn space_n_renames_the_file_and_tab_n_shows_names() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    e.idex_name = "idex-00007".into();
     key(&mut e, vk::SPACE, true);
     tap(&mut e, vk::N);
     key(&mut e, vk::SPACE, false);
+    // A menu: D the drawdoo, I the idex.
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_core::editor::MenuKind::Rename));
+    tap(&mut e, vk::D);
     assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_core::editor::RenameTarget::File));
     assert!(!e.names);
+    tap(&mut e, vk::ESC);
+    tap(&mut e, vk::INSERT);
+    tap(&mut e, 0x49);
+    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_core::editor::RenameTarget::Idex && t.text == "idex-00007"));
+    // Typed and Enter: the host is asked to rename the idex's folder.
+    e.input(Input::Char('w'));
+    tap(&mut e, vk::ENTER);
+    assert!(e.effects.contains(&Effect::RenameIdex("w".into())));
     tap(&mut e, vk::ESC);
     key(&mut e, vk::TAB, true);
     tap(&mut e, vk::N);
@@ -1663,4 +1675,108 @@ fn parented_objects_move_and_turn_with_their_parent() {
     tap(&mut e, vk::T);
     key(&mut e, vk::TAB, false);
     assert!(!e.parent_lines);
+}
+
+#[test]
+fn a_pasted_picture_is_a_locked_rectangle_at_its_pixel_size() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 600.0, 400.0);
+    let id = e.add_picture("pictures/cat.png".into(), 400, 300, Some(r"C:\Users\x\cat.png".into()), false).unwrap();
+    let o = e.doc.get(id).unwrap().clone();
+    assert_eq!(o.kind, drawdoo_core::model::Kind::Picture);
+    assert_eq!(xy(&e, 0), vec![(400.0, 250.0), (800.0, 250.0), (800.0, 550.0), (400.0, 550.0)]);
+    let pic = o.picture.as_ref().unwrap();
+    assert!(pic.lock_aspect && pic.lock_rotation && pic.selectable);
+    assert_eq!(pic.source.as_deref(), Some(r"C:\Users\x\cat.png"));
+    assert!(o.points.iter().all(|p| p.even), "even corners");
+    assert!(drawdoo_core::describe::looks_like(&o).contains(r"from C:\Users\x\cat.png"));
+    // Too big for the screen: shrunk to fit (90 %), its aspect kept.
+    let big = e.add_picture("pictures/big.png".into(), 4000, 2000, None, false).unwrap();
+    let b = e.doc.get(big).unwrap().point_bounds();
+    assert!(((b[2] - b[0]) - 1728.0).abs() < 0.5 && ((b[3] - b[1]) - 864.0).abs() < 0.5, "{b:?}");
+    // A corner dragged (all four selected, so press one, then select it alone): the aspect stays.
+    let corner = e.doc.get(id).unwrap().points[2].p();
+    mv(&mut e, corner.x, corner.y);
+    key(&mut e, vk::ALT, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::ALT, false);
+    btn(&mut e, Btn::L, true);
+    e.input(Input::Delta { dx: 200.0, dy: 0.0 });
+    btn(&mut e, Btn::L, false);
+    let q: Vec<drawdoo_core::geom::V> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
+    let (w, h) = ((q[1] - q[0]).len(), (q[3] - q[0]).len());
+    assert!((w / h - 4.0 / 3.0).abs() < 1e-6, "{w} x {h}");
+    assert!(w > 590.0, "it grew: {w}");
+    assert_eq!((q[0].x.round(), q[0].y.round()), (400.0, 250.0), "the opposite corner stayed");
+    // Deleting one corner: the picture stays whole.
+    mv(&mut e, q[2].x, q[2].y);
+    tap(&mut e, vk::X);
+    assert_eq!(e.doc.get(id).unwrap().points.len(), 4);
+}
+
+#[test]
+fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_children() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
+    let id = e.add_picture("pictures/screen.png".into(), 1920, 1080, None, true).unwrap();
+    assert_eq!(e.doc.objects[0].id, id, "the bottom layer");
+    let o = e.doc.get(id).unwrap();
+    let pic = o.picture.as_ref().unwrap();
+    assert!(!pic.selectable && pic.parent_here);
+    // Not selectable: Ctrl+A leaves it, a press where it is draws (as if it were not there).
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::CTRL, false);
+    assert!(e.selected().iter().all(|p| e.doc.locate(*p).unwrap().0 != 0));
+    drag_btn(&mut e, Btn::L, (960.0, 540.0), (1160.0, 640.0));
+    let line = e.doc.objects.last().unwrap().clone();
+    assert_eq!(line.parent, Some(id), "new objects go to it");
+    // In the picture's own pixels (the picture covers the screen 1:1).
+    let snap = drawdoo_core::describe::snapshot(&e.doc, &Default::default());
+    let d = snap["objects"].as_array().unwrap().iter().find(|o| o["id"] == line.id).unwrap()["derived"].clone();
+    assert_eq!(d["in_picture"]["points"][0], serde_json::json!([960.0, 540.0]));
+    assert_eq!(d["in_picture"]["points"][1], serde_json::json!([1160.0, 640.0]));
+    // RButton on one of its points: its menu; E: selectable again, every padlock locked.
+    mv(&mut e, 0.0, 0.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_core::editor::MenuKind::Picture));
+    tap(&mut e, vk::E);
+    let pic = e.doc.get(id).unwrap().picture.clone().unwrap();
+    assert!(pic.selectable && pic.lock_aspect && pic.lock_scale && pic.lock_position && pic.lock_rotation);
+}
+
+#[test]
+fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 300.0, 300.0);
+    let id = e.add_picture("pictures/a.png".into(), 200, 100, None, false).unwrap();
+    mv(&mut e, 1000.0, 200.0);
+    tap(&mut e, vk::K3);
+    let Ui::Color(p) = &e.ui else { panic!() };
+    let col = p.cols.iter().position(|c| c.picture).expect("a picture column");
+    assert!(!p.cols.iter().any(|c| c.fill), "no inside column for a picture");
+    assert_eq!(p.cols[col].hsva, [0.5, 1.0, 1.0, 100.0]);
+    // Saturation half way along its bar: 1 (unchanged); all the way left: 0 (grey).
+    let t = p.cols[col].tracks[1];
+    mv(&mut e, t[0] - 3.0, t[1] + t[3] / 2.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(e.doc.get(id).unwrap().picture.as_ref().unwrap().hsv, [0.5, 0.0, 1.0]);
+    tap(&mut e, vk::ESC);
+    // Fit to screen: as large as fits, centred, its aspect kept.
+    let c = e.doc.get(id).unwrap().points[0].p();
+    mv(&mut e, c.x + 50.0, c.y + 50.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    tap(&mut e, vk::F);
+    let b = e.doc.get(id).unwrap().point_bounds();
+    assert_eq!((b[0].round(), b[1].round(), b[2].round(), b[3].round()), (0.0, 60.0, 1920.0, 1020.0));
 }

@@ -23,7 +23,9 @@
 
 #![windows_subsystem = "windows"]
 
+mod clipboard;
 mod cursor;
+mod dialogs;
 mod hooks;
 mod layers;
 mod render;
@@ -31,7 +33,7 @@ mod store;
 mod sys;
 mod targets;
 
-use drawdoo_core::editor::{self as ed, Art, Effect, Editor, FileNav, Input, Ui};
+use drawdoo_core::editor::{self as ed, Art, Effect, Editor, Input, Ui};
 use drawdoo_core::model::{Monitor, Space};
 use layers::{Layer, Painter};
 use serde::Deserialize;
@@ -71,6 +73,11 @@ fn ago(t: std::time::SystemTime) -> String {
         s if s < 48 * 3600 => format!("{} h ago", s / 3600),
         s => format!("{} days ago", s / 86400),
     }
+}
+
+/// Where picture dialogs start: the user's Pictures folder.
+fn dirs_pictures() -> PathBuf {
+    std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join("Pictures")).unwrap_or_else(|_| PathBuf::from(r"C:\"))
 }
 
 /// How long one "recording" (command 20) lasts without the next.
@@ -375,6 +382,8 @@ struct App {
     views: (bool, Art, bool, ed::Defaults, bool),
     /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
     rec_shown: bool,
+    /// Drawdoo was on when a dialog opened: it comes back on when the dialog closes.
+    dialog_resume: bool,
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -399,19 +408,26 @@ impl App {
         }
         let settings: Settings = std::fs::read_to_string(&cfg_path).ok().and_then(|t| serde_norway::from_str::<Option<Settings>>(&t).map_err(|e| log(&format!("config.yaml: {e}"))).ok().flatten()).unwrap_or_default();
         let dir = a.dir.clone().unwrap_or_else(|| PathBuf::from(&settings.dir));
-        let store = store::Store::new(dir)?;
+        let mut store = store::Store::new(dir)?;
         let screens = sys::screens();
         let desktop = sys::desktop();
         let now = sys::now_ms();
-        let (doc, ops) = match store.list().last() {
-            Some(e) => store.load(&e.path).unwrap_or_else(|err| {
-                log(&format!("could not read {}: {err}", e.path.display()));
-                (store.new_doc(now, screen_space(&screens, desktop)), Vec::new())
+        // The idex changed last, and its drawdoo (none yet: a new one).
+        let last = store.recent(1).into_iter().next();
+        let opened = match last {
+            Some(r) => store.open_idex(&r.path).unwrap_or_else(|err| {
+                log(&format!("could not open {}: {err}", r.path.display()));
+                None
             }),
-            None => (store.new_doc(now, screen_space(&screens, desktop)), Vec::new()),
+            None => {
+                store.new_idex();
+                None
+            }
         };
+        let (doc, ops) = opened.unwrap_or_else(|| (store.new_doc(now, screen_space(&screens, desktop)), Vec::new()));
         let mut editor = Editor::new(doc, ops, settings.editor());
         editor.now = now;
+        editor.idex_name = store.idex_name();
         // The settings stay as they were left (Space+N names, F5 / F6 looks, the padlock, F4's defaults).
         let prefs: Value = std::fs::read_to_string(app_dir.join("prefs.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         editor.names = prefs["names"].as_bool().unwrap_or(false);
@@ -425,6 +441,7 @@ impl App {
         }
         editor.parent_lines = prefs["parent_lines"].as_bool().unwrap_or(true);
         let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines);
+        let store_idex = store.idex.clone();
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
         let (w, h) = (draw.w, draw.h);
@@ -439,7 +456,7 @@ impl App {
             edit,
             draw_p: Painter::new(w, h),
             edit_p: Painter::new(w, h),
-            renderer: render::Renderer::default(),
+            renderer: render::Renderer::with_base(store_idex),
             screens,
             desktop,
             active: false,
@@ -463,6 +480,7 @@ impl App {
             cheat_cache: None,
             views,
             rec_shown: false,
+            dialog_resume: false,
         })
     }
 
@@ -552,6 +570,7 @@ impl App {
             "events": self.store.dir.join("events.jsonl").display().to_string(),
             "objects": d.objects.len(), "t": sys::now_ms(), "artistic": art != Art::None, "art": art.word(), "names": self.editor.names,
             "recording": self.rec_shown, "vary": self.editor.defaults.vary,
+            "idex": self.store.idex_name(), "idex_path": self.store.idex.display().to_string(),
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
@@ -688,71 +707,255 @@ impl App {
         }
     }
 
-    fn switch_to(&mut self, doc: drawdoo_core::model::Doc, ops: Vec<drawdoo_core::ops::Op>) {
+    /// Leaving the drawdoo (and idex) open now: saved; an empty one goes (store.leave).
+    fn leave_current(&mut self) {
         self.flush();
         self.store.leave(&self.editor.doc, &self.editor.history);
+    }
+
+    /// Shows a drawdoo of the open idex (after `leave_current` and the store's idex set).
+    fn show_doc(&mut self, doc: drawdoo_core::model::Doc, ops: Vec<drawdoo_core::ops::Op>) {
         self.editor.replace_doc(doc, ops);
+        self.editor.idex_name = self.store.idex_name();
+        self.renderer.base = self.store.idex.clone();
         let n = self.editor.doc.objects.len();
         let label = self.file_label();
-        self.editor.toast(format!("{label} · {n} object{}", if n == 1 { "" } else { "s" }), 1600);
+        self.editor.toast(format!("{} · {label} · {n} object{}", self.store.idex_name(), if n == 1 { "" } else { "s" }), 1800);
         self.event("file", json!({"path": (self.editor.doc.number != 0).then(|| self.store.snapshot_path(&self.editor.doc.name).display().to_string())}));
         self.publish();
         self.force_render();
     }
 
+    /// CapsLock & g: a new idex with a new drawdoo in it.
     fn new_file(&mut self) {
+        self.leave_current();
+        self.store.new_idex();
         let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
-        self.switch_to(d, Vec::new());
+        self.show_doc(d, Vec::new());
     }
 
-    fn open_file(&mut self, nav: FileNav) {
-        self.flush();
-        let list = self.store.list();
-        let cur = self.editor.doc.number;
-        let target = match nav {
-            FileNav::Previous => list.iter().rev().find(|e| cur == 0 || e.number < cur),
-            FileNav::Next => list.iter().find(|e| cur != 0 && e.number > cur),
-            FileNav::Latest => list.last(),
-        };
-        let Some(t) = target.cloned() else {
-            let msg = match nav {
-                FileNav::Previous => "No earlier drawdoo",
-                FileNav::Next => "No later drawdoo",
-                FileNav::Latest => "No drawdoos yet",
-            };
-            self.editor.toast(msg, 1200);
-            return;
-        };
-        if t.number == cur {
-            self.editor.toast(format!("{} is the latest", t.name), 1200);
-            return;
-        }
-        match self.store.load(&t.path) {
-            Ok((doc, ops)) => self.switch_to(doc, ops),
-            Err(e) => self.editor.toast(format!("Could not open {}: {e}", t.name), 3000),
+    /// An idex (a folder): its drawdoo, or a new one.
+    fn open_idex(&mut self, folder: &Path) {
+        self.leave_current();
+        let back = self.store.idex.clone();
+        match self.store.open_idex(folder) {
+            Ok(Some((doc, ops))) => self.show_doc(doc, ops),
+            Ok(None) => {
+                let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
+                self.show_doc(d, Vec::new());
+            }
+            Err(e) => {
+                self.store.idex = back;
+                self.editor.toast(format!("Could not open {}: {e}", folder.display()), 3000);
+            }
         }
     }
 
-    /// A file chosen in the recent files menu (F1).
+    /// An idex or a drawdoo chosen in the recent idexes menu (F1).
     fn open_path(&mut self, path: &Path) {
-        self.flush();
-        match self.store.load(path) {
-            Ok((doc, ops)) => self.switch_to(doc, ops),
-            Err(e) => self.editor.toast(format!("Could not open {}: {e}", path.display()), 3000),
+        if path.is_dir() {
+            return self.open_idex(path);
+        }
+        // A drawdoo file: its folder is its idex.
+        if let Some(folder) = path.parent() {
+            self.leave_current();
+            match self.store.load(path) {
+                Ok((doc, ops)) => {
+                    self.store.idex = folder.to_path_buf();
+                    self.show_doc(doc, ops);
+                }
+                Err(e) => self.editor.toast(format!("Could not open {}: {e}", path.display()), 3000),
+            }
         }
     }
 
-    /// F1: the most recent files, for the editor's menu.
+    /// F1: the idexes changed last, for the editor's menu.
     fn list_recent(&mut self) {
         self.flush();
-        let cur = (self.editor.doc.number != 0).then(|| self.store.snapshot_path(&self.editor.doc.name));
+        let cur = self.store.idex.clone();
         let files = self
             .store
             .recent(100)
             .into_iter()
-            .map(|r| ed::RecentFile { current: cur.as_ref() == Some(&r.path), name: r.name, path: r.path.display().to_string(), when: ago(r.modified), objects: r.objects })
+            .map(|r| ed::RecentFile { current: r.path == cur, name: r.name, path: r.path.display().to_string(), when: ago(r.modified), objects: r.objects })
             .collect();
         self.editor.show_recent(files);
+    }
+
+    /// Space+N, I: the idex's folder renamed.
+    fn rename_idex(&mut self, wanted: &str) {
+        self.flush();
+        let old = self.store.idex_name();
+        match self.store.rename_idex(wanted, &self.editor.doc) {
+            Ok(name) => {
+                self.editor.idex_renamed(&old, &name);
+                self.renderer.base = self.store.idex.clone();
+                self.event("idex", json!({"renamed": {"from": old, "to": name}}));
+                self.publish();
+            }
+            Err(e) => self.editor.toast(format!("Could not rename the idex: {e}"), 2500),
+        }
+    }
+
+    /// F3's menu: a Windows dialog (Drawdoo lets the keyboard and mouse go meanwhile).
+    fn start_dialog(&mut self, what: ed::Dialog) {
+        self.flush();
+        self.dialog_resume = self.active;
+        if self.active {
+            self.deactivate(false);
+        }
+        let folder = if matches!(what, ed::Dialog::SaveIdexAs | ed::Dialog::OpenIdex | ed::Dialog::ImportIdex | ed::Dialog::ImportDrawdoos) { self.store.dir.clone() } else { dirs_pictures() };
+        let name = format!("{} copy", self.store.idex_name());
+        dialogs::start(what, sys::thread_id(), folder, name);
+    }
+
+    /// A dialog closed: what was chosen is done, and Drawdoo comes back on.
+    fn dialog_done(&mut self) {
+        let Some((what, paths)) = dialogs::take() else { return };
+        if self.dialog_resume {
+            self.activate();
+        }
+        self.editor.now = sys::now_ms();
+        if paths.is_empty() {
+            self.editor.toast("Nothing chosen", 900);
+            return;
+        }
+        match what {
+            ed::Dialog::OpenIdex => self.open_idex(&paths[0]),
+            ed::Dialog::SaveIdexAs => {
+                self.flush();
+                match self.store.save_idex_as(&paths[0], &self.editor.doc) {
+                    Ok(name) => {
+                        self.editor.idex_name = name.clone();
+                        self.renderer.base = self.store.idex.clone();
+                        self.editor.toast(format!("Saved as the idex {name}: it is the one open now"), 2200);
+                        self.event("idex", json!({"saved_as": paths[0].display().to_string()}));
+                        self.publish();
+                    }
+                    Err(e) => self.editor.toast(format!("Could not save the idex: {e}"), 3000),
+                }
+            }
+            ed::Dialog::ImportIdex => {
+                let folder = paths[0].clone();
+                let files: Vec<PathBuf> = std::fs::read_dir(&folder).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n != "idex.json" && n != "state.json")).collect()).unwrap_or_default();
+                let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("an idex").to_string();
+                self.import_drawdoos(&files, &format!("the idex {name}"));
+                // Its pictures not used by its drawdoos come too.
+                if let Ok(rd) = std::fs::read_dir(folder.join("pictures")) {
+                    let used: Vec<String> = self.editor.doc.objects.iter().filter_map(|o| o.picture.as_ref().and_then(|p| p.source.clone())).collect();
+                    let loose: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| clipboard::is_picture(p) && !used.iter().any(|u| Path::new(u) == p.as_path())).collect();
+                    if !loose.is_empty() {
+                        self.import_pictures(&loose);
+                    }
+                }
+            }
+            ed::Dialog::ImportDrawdoos => self.import_drawdoos(&paths, "drawdoo files"),
+            ed::Dialog::ImportPictures => self.import_pictures(&paths),
+        }
+        self.effects();
+        self.force_render();
+    }
+
+    /// Drawdoo files' objects added to the open drawdoo (their pictures copied into this idex).
+    fn import_drawdoos(&mut self, files: &[PathBuf], what: &str) {
+        let mut objs = Vec::new();
+        for f in files {
+            match self.store.load(f) {
+                Ok((doc, _)) => {
+                    for mut o in doc.objects {
+                        if let Some(pic) = o.picture.as_mut() {
+                            let src = f.parent().map(|d| d.join(pic.file.replace('/', "\\"))).unwrap_or_default();
+                            match self.store.add_picture(&src, &self.editor.doc) {
+                                Ok(rel) => {
+                                    if pic.source.is_none() {
+                                        pic.source = Some(src.display().to_string());
+                                    }
+                                    pic.file = rel;
+                                }
+                                Err(e) => {
+                                    log(&format!("import: {e}"));
+                                    continue;
+                                }
+                            }
+                        }
+                        objs.push(o);
+                    }
+                }
+                Err(e) => log(&format!("import: {e}")),
+            }
+        }
+        let n = self.editor.import_objects(objs, what);
+        if n == 0 {
+            self.editor.toast(format!("Nothing to import from {what}"), 1500);
+        }
+    }
+
+    /// Picture files, each a picture (copied into the idex; where it came from kept).
+    fn import_pictures(&mut self, files: &[PathBuf]) {
+        let mut k = 0.0;
+        for f in files {
+            let Some((w, h)) = clipboard::picture_size(f) else {
+                self.editor.toast(format!("{} is not a picture Drawdoo can read", f.display()), 2500);
+                continue;
+            };
+            match self.store.add_picture(f, &self.editor.doc) {
+                Ok(rel) => {
+                    let c = self.editor.cursor;
+                    self.editor.cursor = drawdoo_core::geom::v(c.x + k, c.y + k);
+                    self.editor.add_picture(rel, w, h, Some(f.display().to_string()), false);
+                    self.editor.cursor = c;
+                    k += 24.0 * self.editor.scale;
+                }
+                Err(e) => self.editor.toast(format!("Could not copy the picture: {e}"), 2500),
+            }
+        }
+    }
+
+    /// P: the clipboard's picture(s).
+    fn paste_picture(&mut self) {
+        match clipboard::read(self.msg_hwnd) {
+            Some(clipboard::Clip::Files(files)) => self.import_pictures(&files),
+            Some(clipboard::Clip::Image { png, w, h, source }) => {
+                let stem = format!("pasted {}", sys::now_ms());
+                match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
+                    Ok(rel) => {
+                        self.editor.add_picture(rel, w, h, source, false);
+                    }
+                    Err(e) => self.editor.toast(format!("Could not save the picture: {e}"), 2500),
+                }
+            }
+            None => self.editor.toast("No picture on the clipboard (an image, or picture files copied)", 1800),
+        }
+    }
+
+    /// CapsLock+P: the screen (without the drawdoo) as a picture under everything (Drawdoo off: in a new idex).
+    fn screenshot_picture(&mut self) {
+        if !self.active {
+            self.new_file();
+            self.activate();
+        }
+        let d = self.desktop;
+        // The drawing window is left out of the shot (on the screen it stays as it is).
+        sys::exclude_from_capture(self.draw.hwnd, true);
+        std::thread::sleep(Duration::from_millis(80));
+        let shot = sys::capture_rgba(d[0], d[1], d[2] - d[0], d[3] - d[1]);
+        sys::exclude_from_capture(self.draw.hwnd, false);
+        let Some(rgba) = shot else {
+            self.editor.toast("Could not take the screenshot", 2000);
+            return;
+        };
+        let (w, h) = ((d[2] - d[0]) as u32, (d[3] - d[1]) as u32);
+        let Some(png) = clipboard::encode_png(w, h, &rgba) else { return };
+        let stem = format!("screen {}", sys::now_ms());
+        self.editor.now = sys::now_ms();
+        match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
+            Ok(rel) => {
+                self.editor.add_picture(rel, w, h, Some("a screenshot of the whole screen".into()), true);
+                self.effects();
+                self.force_render();
+            }
+            Err(e) => self.editor.toast(format!("Could not save the screenshot: {e}"), 2500),
+        }
     }
 
     /// The eyedropper: the pixels round the pointer, captured whenever it moved.
@@ -859,6 +1062,8 @@ impl App {
                 self.force_render();
             }
             22 => self.recording_changed(),
+            // CapsLock+P: the screen as a picture under everything.
+            23 => self.screenshot_picture(),
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -949,10 +1154,13 @@ impl App {
                 }
                 Effect::Targets(ids) => self.look_up(ids),
                 Effect::Deactivate { hide } => self.deactivate(hide),
-                Effect::OpenFile(nav) => self.open_file(nav),
+                Effect::OpenFile(_) => {}
                 Effect::ListRecent => self.list_recent(),
                 Effect::OpenPath(p) => self.open_path(Path::new(&p)),
                 Effect::RenameFile(name) => self.rename_file(&name),
+                Effect::RenameIdex(name) => self.rename_idex(&name),
+                Effect::Dialog(what) => self.start_dialog(what),
+                Effect::PastePicture => self.paste_picture(),
             }
         }
     }
@@ -1181,6 +1389,7 @@ impl App {
                     }
                 }
             }
+            let base_dir = self.renderer.base.clone();
             let renderer = &mut self.renderer;
             let draw_base = |c: &Canvas| {
                 if veil {
@@ -1227,7 +1436,7 @@ impl App {
                     }
                 }
                 let preview = if strokes { e.preview() } else { None };
-                let mut cache2 = render::Renderer::default();
+                let mut cache2 = render::Renderer::with_base(base_dir.clone());
                 let draw_dyn = |c: &Canvas| {
                     c.save();
                     c.translate((-lx, -ly));
@@ -1407,6 +1616,9 @@ impl App {
                     match msg.message {
                         hooks::WM_INPUT_READY => input_ready = true,
                         targets::WM_TARGETS_DONE => targets_ready = true,
+                        dialogs::WM_DIALOG_DONE => {
+                            self.dialog_done();
+                        }
                         _ => {}
                     }
                     continue;
@@ -1592,6 +1804,17 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             "cheat" => app.command(11, 0),
             "artistic" => app.command(14, 0),
             "scribbles" => app.command(16, 0),
+            // picture <file>: a picture file added at the pointer (as P with a file copied); screenshot: CapsLock+P.
+            "picture" => {
+                let f = PathBuf::from(line.splitn(2, ' ').nth(1).unwrap_or("").trim());
+                app.import_pictures(&[f]);
+                app.effects();
+            }
+            "screenshot" => app.command(23, 0),
+            "pastepicture" => {
+                app.paste_picture();
+                app.effects();
+            }
             // A recodoo recording (Mindoo's command 20) or its end (21).
             "recording" => {
                 let on = w.get(1).copied() != Some("off");
@@ -1681,7 +1904,7 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
 /// Mindoo's recodoo processing: the drawings as they were when the session ended.
 fn describe(path: &Path, until: Option<i64>, out: &Path) -> Result<usize, String> {
     let dir = path.parent().ok_or("no folder")?.to_path_buf();
-    let store = store::Store { dir };
+    let store = store::Store { idex: dir.clone(), dir };
     let (mut doc, ops) = store.load(path)?;
     let until = until.unwrap_or(i64::MAX);
     let n = drawdoo_core::ops::rewind(&mut doc, &ops, until);
