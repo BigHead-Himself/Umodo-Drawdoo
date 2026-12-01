@@ -263,7 +263,54 @@ Decisions taken without asking (the user should know):
   curve's own width at each place (closing to 8 % at 1 px).
 - F1's list is by the files' modified time; "N min / h / days ago" (no clock time: no time-zone code needed).
 
+## Sixth round (2026-11-30, persist-m): the user's 11 points
+
+Request: 1 Space+N renames the file, Tab+N toggles names; 2 glitch: thin lines 3 to 5 px (were 6 to 10), twice the
+glitter, twice as far; 3 Ctrl+LButton elsewhere: a line held to the X/Y axis while Ctrl is held; 4 a new line the
+wheel never bent: curvature 0 at both ends; 5 after a Ctrl/Shift insertion, Ctrl let go and pressed again holds
+the axis; 6 the wheel sets an inserted point's curvature (until 2/3/4/E/R); 7 insertion keeps the shape (closed:
+a corner near the click; open: on the green dot), the pointer put on the point; 8 F closes with the points moved to
+keep the curve, Ctrl+F the old way; 9 bind only the keys Drawdoo uses (LWin was inert); 10 Shift+X: nothing on a
+tap, held + wheel down dissolves, up restores (up to the original); 11 dragging an end, the wheel bends its segment.
+
+Done and tested (core 83 tests: 28 unit, 55 gestures):
+- `geom::fit_inserted` (coordinate search on the mean squared distance both ways, the new point's and its
+  neighbours' curvature, a closed corner's place within its limit) and `geom::fit_closed` (each corner moved until
+  its arc's middle passes the open curve's point; None if it does not settle, then the points stay). Tests: an
+  S-curve insertion gets closer, a rounded rectangle's too; a half circle closed passes all its points within 0.5 px.
+- Editor tests for every point but 2 and 9 (glitch has its own unit test; 9 is the host's hooks). Old tests changed
+  on purpose: straight lines' sharp ends (the extension test, F4, the curvature bar), Tab+N, Shift+X with the wheel,
+  the insertion test (the pointer is put on the green dot, so the point lands under the pointer), the held-2 test
+  (letting 2 go makes the wheel bend the dragged end).
+- Glitch: a 2 px horizontal line is one row of 3 px pixels; glitter test.
+
+Not tested: the hooks' key filter with real keys (Windows keys passing, typing names, colour fields); any of it with
+the user's own keyboard and mouse.
+
+Decisions taken without asking:
+- 3/5: Ctrl+LButton away from points and dot zones starts a new line (or point) whose Ctrl holds the axis at once;
+  any Ctrl that was part of a press stops counting as part of it once let go, so pressing it again holds the axis.
+- 4: only new lines drawn by dragging (A, LButton, Space+A); not arrows. A line whose curvature was changed with
+  1 + wheel keeps it.
+- 6: the wheel's step is 0.1 a notch; the note says "wheel: curvature". 4 still switches corners (not a wheel job).
+- 7: exact is impossible in this model (a corner's rounding and an open point's handles depend on the lengths of
+  its edges, which the new point shortens), so it is a fit: the new point's curvature (unless Ctrl/Shift fix it)
+  and both neighbours' curvature; a closed shape's new corner may move up to a quarter of the edge or 60 px. Tests:
+  a strongly bent 400 px line keeps within 3.1 px; a rounded rectangle's edge improves ~60 %. Free-hand lines keep
+  their sharp corners and 0.5 or more elsewhere. Insertion now always puts the pointer on the new point.
+- 8: points moved so each corner's arc middle passes where the open curve went through that point (curvature kept);
+  the closing edge is whatever results. Ctrl+F also joins two selected ends, like F.
+- 9: the keys taken: Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space, End, Home, the arrows, Insert, Delete,
+  1-4, A C D E F N Q R S V W X Y Z, F1-F6, vkC0; everything else passes, and everything while a Windows key is held;
+  all keys while a text field is open. Alt and Ctrl are still taken (Alt+Tab does not work while drawing, as before).
+- 10: one point per whole notch (fractions add up); "back" restores the object as it was before that notch and
+  reselects the point if it was selected; pressing and letting go without the wheel leaves no operation.
+- 11: read as dragging an existing open object's end point (extending already bent its segment). The middle point is
+  half way between the end and its neighbour, as for a new line; wheel back to 0 removes it. The note says "its end
+  segment bent".
+
 ## Next
+
 
 - One window pair per screen; focus fallback for administrator windows.
 - Curator and Ideator hosting `drawdoo-core`.

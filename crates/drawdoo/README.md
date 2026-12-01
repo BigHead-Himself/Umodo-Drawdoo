@@ -20,8 +20,11 @@ in `Drawdoo - evaluation.md` beside it.
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 
-While it is on, Drawdoo takes the keyboard and mouse itself: its hooks come before AutoHotkey's, and the program in
-front sees nothing (not even the pointer's hover). CapsLock, and whatever is pressed while it is held, still go to
+While it is on, Drawdoo takes the mouse and the keys it uses itself: its hooks come before AutoHotkey's, and the
+program in front sees none of them (not even the pointer's hover). Keys it has no use for (the Windows keys, other
+letters and digits, other function keys, media keys) go on to the program in front, and everything does while a
+Windows key is held (Win+D, Win+Shift+S); while a text field is open (renaming, a colour field) every key is
+Drawdoo's. CapsLock, and whatever is pressed while it is held, still go to
 AutoHotkey: CapsLock & d / f / g, and Mindoo's CapsLock keys, keep working while you draw. The app-specific CapsLock &
 d / f / g (Explorer, Premiere, Obsidian's AdHoc Format, Excel, Blender, DAZ Studio) are commented out ("Commented for
 implementing Drawdoo.").
@@ -41,11 +44,11 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 
 | Key | Does |
 | --- | --- |
-| A or LButton | By where the pointer is: on a point (18 px, 16 px at an open object's ends; less between close points): drag to move the selected points (a point not selected yet is selected alone first). Near an open object's end (within 36 px): extend it from there; the new point and the end it grows from (a middle point now) get the curvature of the point before that end, so the line goes on as it was; the selection stays, the new point joins it. Near a curve (within 36 px): insert a point there (curvature 1). Elsewhere: a new point, or a line if you drag. Inside a closed shape whose points are all selected: drag it whole. New objects get their kind's defaults (F4) |
-| Ctrl+LButton / Shift+LButton in an insert zone | Extend or insert with a sharp point (curvature 0) / a smooth one (curvature 1); on a point they still select (below) |
+| A or LButton | By where the pointer is: on a point (18 px, 16 px at an open object's ends; less between close points): drag to move the selected points (a point not selected yet is selected alone first). Near an open object's end (within 36 px): extend it from there; the new point and the end it grows from (a middle point now) get the curvature of the point before that end, so the line goes on as it was; the selection stays, the new point joins it. Near a curve (within 36 px): insert a point there, keeping the curve as it was as far as it can (its curvature and its neighbours' chosen again; on an open object the point is where the green dot was, on a closed one, whose points are corners outside the curve, it may go up to a quarter of the edge or 60 px away), and the pointer goes onto it; the wheel then sets its curvature. Elsewhere: a new point, or a line if you drag (a line the wheel never bent gets sharp ends, curvature 0, so extending it goes on sharp). Inside a closed shape whose points are all selected: drag it whole. New objects get their kind's defaults (F4) |
+| Ctrl+LButton / Shift+LButton in an insert zone | Extend or insert with a sharp point (curvature 0) / a smooth one (curvature 1); on a point they still select (below). Ctrl+LButton elsewhere: a new line held to the X or Y axis while Ctrl is held (let go: free; again: held) |
 | Space+A / Space+LButton | A new point or line wherever you are (no zones) |
-| wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch |
-| Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis |
+| wheel (during A) | Bends the new segment: a middle point, to the left of the drawing direction for wheel up (up for a line drawn to the right), 4 % of the segment per notch. The same while extending, and while dragging an open object's end (its last segment). A point just inserted: its curvature (0.1 a notch) |
+| Ctrl (pressed after the main key) | Keeps the new segment (or the moved points) on the X or Y axis; Ctrl that was part of the press (Ctrl+LButton) holds nothing until it is let go and pressed again |
 | Space (pressed while drawing a new line, arrow, rectangle, square or free-hand line) | The new object follows the pointer instead of growing (the wheel still rounds a rectangle); let Space go and it grows again from there |
 | 4 (while drawing a new line, arrow, rectangle or square) | Its corners switch between free and even (below) |
 | 1 / 2 / 3 / E / R (tapped while drawing a new line, arrow, rectangle or square) | The wheel does that key's job on the whole new object instead: curvature of all its points / thickness, in proportion (×1.1 a notch) / hue (10° a notch; the padlock locked: saturation and value 80) / size about its centre (×1.06) / turn about its centre (5°, wheel up counterclockwise). On a line or arrow the pointer goes to the tip's new place and drawing goes on from there. The same key again: the wheel's usual job; another key: that key's job. Held while the wheel turns (rather than tapped): only for as long as it is held |
@@ -75,11 +78,11 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
-| F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed |
-| n or F2 / Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
-| Space+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
+| F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
+| n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
+| Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | The defaults of new objects, a panel: Q the active point's object as the default for its kind (points and lines / arrows / rectangles and ellipses / squares and circles / free-hand lines): its colour, inside, thickness (an arrow's head, a free-hand line's thickest, else the average), curvature (the average) and corners (most of its points'); W the same for every kind, from its points' averages; a slider (the wheel over the panel: 5 % a notch) that varies each new object's colour from its kind's default by up to that much (hue up to 180° x the share either way, saturation and value up to 100 x it, bounced off 0 and 100 so white gets tinted; spread evenly by the object's number, not random); R twice: every default as Drawdoo came. A swatch per kind shows its colour (and, with the slider up, a few it gives). Remembered between runs (prefs.json) |
-| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke, some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round bigger ones, see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
+| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
 | F6 | Scribbles on / off: the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
 **Selecting**: LButton a point (only it, unless it was selected already), Ctrl+LButton (in or out of the selection),
@@ -93,8 +96,9 @@ selection stays); keep it held and drag to delete every point the pointer crosse
 the one nearest the pointer, and every one the drag crosses; a point left without a segment goes too, and an open
 object may split in two. A closed object cut open becomes an open one along the same curve. With Alt (Alt+X,
 Alt+MButton, Alt+Delete) the points are dissolved instead: taken out with their neighbours still joined, whose curvature
-is chosen again to keep the curve as close as it can to what it was. Shift+X dissolves the active object's least useful
-point (the one whose going changes the curve least; the ends stay), and again every half second while X is held.
+is chosen again to keep the curve as close as it can to what it was. Shift+X held with the wheel: down dissolves the active object's least
+useful point (the one whose going changes the curve least; the ends stay), one a notch; up brings the last one back
+(never more than it had); pressed and let go without the wheel, nothing. One operation when let go.
 A free-hand line stays smooth: its sharp corners are left as they are and its other points keep curvature 0.5 or more.
 
 **Batch mode (C)**: a circle around the pointer (wheel: its size). Held: A select, Q deselect, X delete points, Alt
@@ -193,7 +197,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (74 tests)
+cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (83 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
