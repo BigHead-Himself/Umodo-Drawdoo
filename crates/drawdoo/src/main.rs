@@ -645,6 +645,7 @@ impl App {
         self.log_selection();
         self.active = false;
         self.peek = false;
+        hooks::set_text(false);
         hooks::set_active(false);
         self.draw.set_click_through(true);
         self.edit.hide();
@@ -915,6 +916,8 @@ impl App {
             }
             Raw::Wheel { notches } => self.editor.input(Input::Wheel { notches }),
         }
+        // A text field open (renaming, a colour field): every key is Drawdoo's; else only those it uses.
+        hooks::set_text(self.active && self.editor.wants_text());
     }
 
     fn effects(&mut self) {

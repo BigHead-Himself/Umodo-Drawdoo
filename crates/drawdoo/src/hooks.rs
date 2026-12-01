@@ -1,8 +1,12 @@
 //! The low-level keyboard and mouse hooks, on a thread of their own that does
 //! nothing else, so a busy drawing thread never slows the computer's input.
 //!
-//! While Drawdoo is active the hooks swallow every key and button and the
-//! wheel, and hand them to the main thread, with these exceptions:
+//! While Drawdoo is active the hooks swallow the keys it uses (`used`), every
+//! button and the wheel, and hand them to the main thread, with these exceptions:
+//! - keys Drawdoo has no use for (the Windows keys, other letters and function
+//!   keys, media keys...) go on to the program in front, as if Drawdoo were
+//!   not there; while a text field is open (renaming) every key is Drawdoo's;
+//! - while a Windows key is held, everything goes on (Win+D, Win+Shift+S...);
 //! - CapsLock, and whatever is pressed while it is held, go on to AutoHotkey
 //!   (CapsLock & d/f/g reach Drawdoo through AutoHotkey; Mindoo's CapsLock
 //!   keys keep working while you draw);
@@ -57,6 +61,8 @@ const CMD_QUIT: u32 = W::WM_APP + 43;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static RELATIVE: AtomicBool = AtomicBool::new(false);
 static TEST_ONLY: AtomicBool = AtomicBool::new(false);
+/// A text field is open: every key is Drawdoo's (typing a name).
+static TEXT: AtomicBool = AtomicBool::new(false);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -67,13 +73,15 @@ static QUEUE: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
 
 struct State {
     caps: bool,
+    /// A Windows key is held (passed on): everything goes on with it.
+    win: bool,
     swallowed: HashSet<u16>,
     buttons: HashSet<u8>,
     want_unhook: bool,
 }
 
 thread_local! {
-    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
+    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
 }
 
 fn push(e: Raw) {
@@ -111,6 +119,18 @@ pub fn set_active(on: bool) {
 
 pub fn is_active() -> bool {
     ACTIVE.load(SeqCst)
+}
+
+/// A text field is open (or closed): while open, every key is taken, not only those Drawdoo uses.
+pub fn set_text(on: bool) {
+    TEXT.store(on, SeqCst);
+}
+
+/// The keys Drawdoo has a use for (`editor::vk`): Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space,
+/// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F N Q R S V W X Y Z (the align menu and the
+/// F4 panel take Q W E R A S D F), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0.
+pub fn used(vk: u16) -> bool {
+    matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x4E | 0x51..=0x53 | 0x56..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
 }
 
 /// While on (and active), pointer moves are swallowed and handed over as distances.
@@ -177,8 +197,15 @@ fn key(vk: u16, down: bool) -> bool {
             s.caps = down;
             return false;
         }
+        if vk == 0x5B || vk == 0x5C {
+            // The Windows keys are not Drawdoo's: they, and whatever goes with them, pass.
+            s.win = down;
+            if !s.swallowed.contains(&vk) {
+                return false;
+            }
+        }
         let swallow = if down {
-            if !ACTIVE.load(SeqCst) || s.caps {
+            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || TEXT.load(SeqCst)) {
                 false
             } else if stale() {
                 ACTIVE.store(false, SeqCst);

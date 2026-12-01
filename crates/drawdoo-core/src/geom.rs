@@ -741,6 +741,147 @@ pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usiz
     best
 }
 
+/// The curve on the edges `keep` accepts, one polyline per piece, `tol` pixels apart at most.
+pub fn polys_on(pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> bool, tol: f64) -> Vec<Vec<V>> {
+    let segs = pieces(pts, closed);
+    if segs.is_empty() {
+        return vec![pts.iter().map(|p| p.p).collect()];
+    }
+    segs.into_iter().filter(|s| keep(s.edge[0]) || keep(s.edge[1])).map(|s| flatten_adaptive(&[s], tol).into_iter().map(|x| x.p).collect()).collect()
+}
+
+/// The mean squared distance from the points to the polylines.
+fn mean_sq(from: &[V], polys: &[Vec<V>]) -> f64 {
+    if from.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for &p in from {
+        let mut best = f64::MAX;
+        for poly in polys {
+            if poly.len() == 1 {
+                best = best.min((p - poly[0]).dot(p - poly[0]));
+            }
+            for w in poly.windows(2) {
+                let d = dist_to_seg(p, w[0], w[1]).0;
+                best = best.min(d * d);
+            }
+        }
+        if best < f64::MAX {
+            sum += best;
+        }
+    }
+    sum / from.len() as f64
+}
+
+/// How far a curve's edges `keep` are from a target curve (its points and polylines): the mean
+/// squared distance both ways, so neither a gap nor an extra bulge goes unseen.
+fn mismatch(target: &[V], target_polys: &[Vec<V>], pts: &[GPt], closed: bool, keep: &dyn Fn(usize) -> bool) -> f64 {
+    let polys = polys_on(pts, closed, keep, 0.5);
+    let mine: Vec<V> = polys.iter().flatten().copied().collect();
+    mean_sq(target, &polys) + mean_sq(&mine, target_polys)
+}
+
+/// A point was inserted at index `k` of `pts`, splitting edge `e` of the curve `old`: chooses the
+/// curvature of the points `vars` (the new one and its neighbours, as the caller allows, `min_c` to 1)
+/// and, when `move_by` > 0, the new point's place within `move_by` of where it is, so the curve round
+/// it comes as close as it can to the old one there (a coordinate search on the mean squared distance,
+/// both ways). The root mean square distance left.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_inserted(old: &[GPt], closed: bool, e: usize, pts: &mut [GPt], k: usize, vars: &[usize], move_by: f64, min_c: f64) -> f64 {
+    let n_old = old.len();
+    let n = pts.len();
+    let keep_old = edge_window(e as isize - 1, 3, n_old, closed);
+    let keep_new = edge_window(k as isize - 2, 4, n, closed);
+    let target_polys = polys_on(old, closed, &keep_old, 0.5);
+    let target: Vec<V> = target_polys.iter().flatten().copied().collect();
+    let p0 = pts[k].p;
+    let cost = |pts: &[GPt]| mismatch(&target, &target_polys, pts, closed, &keep_new);
+    let mut best = cost(pts);
+    let lo = min_c.clamp(-1.0, 1.0);
+    let (mut step_c, mut step_p) = (0.25, move_by / 3.0);
+    for _ in 0..80 {
+        let mut improved = false;
+        for &i in vars {
+            if i >= n {
+                continue;
+            }
+            for dir in [1.0, -1.0] {
+                let keep = pts[i].curv;
+                let c = (keep + dir * step_c).clamp(lo, 1.0);
+                if (c - keep).abs() < 1e-12 {
+                    continue;
+                }
+                pts[i].curv = c;
+                let f = cost(pts);
+                if f < best - 1e-9 {
+                    best = f;
+                    improved = true;
+                } else {
+                    pts[i].curv = keep;
+                }
+            }
+        }
+        if move_by > 0.0 {
+            for d in [v(1.0, 0.0), v(-1.0, 0.0), v(0.0, 1.0), v(0.0, -1.0)] {
+                let keep = pts[k].p;
+                let q = keep + d * step_p;
+                if q.dist(p0) > move_by {
+                    continue;
+                }
+                pts[k].p = q;
+                let f = cost(pts);
+                if f < best - 1e-9 {
+                    best = f;
+                    improved = true;
+                } else {
+                    pts[k].p = keep;
+                }
+            }
+        }
+        if !improved {
+            step_c /= 2.0;
+            step_p /= 2.0;
+            if step_c < 0.01 && (move_by <= 0.0 || step_p < 0.2) {
+                break;
+            }
+        }
+    }
+    best.sqrt()
+}
+
+/// An open curve made closed: its points become corners, which lie outside a closed curve, so each
+/// is moved until the middle of its corner's arc lies where the open curve went through the point
+/// (sharp and pinched corners are on the curve already and stay). The closed curve then passes
+/// through every place the open one did. None when it does not settle.
+pub fn fit_closed(open: &[GPt]) -> Option<Vec<GPt>> {
+    let n = open.len();
+    if n < 3 {
+        return None;
+    }
+    let mut q = open.to_vec();
+    let size = open.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.p.x.min(p.p.y)), hi.max(p.p.x.max(p.p.y))));
+    let span = (size.1 - size.0).max(1.0);
+    for _ in 0..200 {
+        let cs = corners(&q);
+        let mut worst: f64 = 0.0;
+        for i in 0..n {
+            let d = open[i].p - cs[i].at(0.5);
+            worst = worst.max(d.len());
+            q[i].p = q[i].p + d * 0.7;
+        }
+        if q.iter().any(|p| !p.p.x.is_finite() || !p.p.y.is_finite() || p.p.dist(open[0].p) > 10.0 * span) {
+            return None;
+        }
+        if worst < 0.02 {
+            break;
+        }
+    }
+    let cs = corners(&q);
+    let left = (0..n).map(|i| (open[i].p - cs[i].at(0.5)).len()).fold(0.0, f64::max);
+    (left < 1.0).then_some(q)
+}
+
 // ---------------------------------------------------------------- free-hand fitting
 
 /// Points every `step` pixels along the path (the first and last kept).
@@ -1115,6 +1256,59 @@ mod tests {
         // The tip is rounded: the outline does not quite reach it.
         let reach = h.outline().iter().map(|p| p.x).fold(f64::MIN, f64::max);
         assert!(reach < 300.0 - 0.2 && reach > 300.0 - 0.07 * len, "{reach}");
+    }
+
+    #[test]
+    fn a_point_inserted_on_a_curve_keeps_it_as_it_was() {
+        // An open S-curve: a point inserted half way along an edge, its neighbours refitted.
+        let old = vec![gpt(0.0, 0.0, 2.0, 1.0), gpt(150.0, 80.0, 2.0, 1.0), gpt(300.0, 0.0, 2.0, 1.0), gpt(450.0, 90.0, 2.0, 1.0)];
+        let s = samples(&old, false, 0.2);
+        let at = s.iter().filter(|x| x.edge == 1).nth(s.iter().filter(|x| x.edge == 1).count() / 2).unwrap().p;
+        let mut naive = old.clone();
+        naive.insert(2, gpt(at.x, at.y, 2.0, 1.0));
+        let keep = edge_window(0, 4, 5, false);
+        let before = gap_to(&points_on(&old, false, &|_| true, 0.5), &naive, false, &keep, 0.5);
+        let mut fitted = naive.clone();
+        fit_inserted(&old, false, 1, &mut fitted, 2, &[1, 2, 3], 0.0, 0.0);
+        let after = gap_to(&points_on(&old, false, &|_| true, 0.5), &fitted, false, &keep, 0.5);
+        assert!(after < before, "{after} vs {before}");
+        assert!(after < 2.5, "{after}");
+        assert_eq!(fitted[2].p, at, "an open curve's point stays where it was put");
+        // A closed one: a rounded rectangle, the new corner allowed to move 40 px.
+        let rr = vec![gpt(0.0, 0.0, 2.0, 0.6), gpt(400.0, 0.0, 2.0, 0.6), gpt(400.0, 200.0, 2.0, 0.6), gpt(0.0, 200.0, 2.0, 0.6)];
+        let cs = samples(&rr, true, 0.2);
+        let at = cs.iter().find(|x| x.edge == 0 && x.p.x > 340.0 && x.p.y > 3.0).unwrap().p;
+        let mut g = rr.clone();
+        g.insert(1, gpt(at.x, at.y, 2.0, 1.0));
+        // Measured where it can change: the old edges 3, 0 and 1 against the new 4, 0, 1 and 2.
+        let target = points_on(&rr, true, &edge_window(-1, 3, 4, true), 0.5);
+        let keep = edge_window(-1, 4, 5, true);
+        let before = gap_to(&target, &g, true, &keep, 0.5);
+        fit_inserted(&rr, true, 0, &mut g, 1, &[0, 1, 2], 40.0, 0.0);
+        let after = gap_to(&target, &g, true, &keep, 0.5);
+        // (A closed curve's corners round by the lengths of their edges, which the new corner shortens:
+        // the fit gets it much closer, not exact.)
+        assert!(after < 0.6 * before, "{after} vs {before}");
+        assert!(g[1].p.dist(at) <= 40.0 + 1e-9);
+    }
+
+    #[test]
+    fn closing_an_open_curve_moves_its_points_out_so_the_curve_stays() {
+        // Half a circle of radius 100 through 5 smooth points: closed, the curve still passes them all.
+        let open: Vec<GPt> = (0..5).map(|i| {
+            let a = std::f64::consts::PI * i as f64 / 4.0;
+            gpt(200.0 + 100.0 * a.cos(), 200.0 - 100.0 * a.sin(), 2.0, 1.0)
+        }).collect();
+        let closed = fit_closed(&open).expect("settles");
+        let s = samples(&closed, true, 0.2);
+        for p in &open {
+            assert!(nearest_on(&s, p.p, true).0 < 0.5, "{:?}", p.p);
+        }
+        // Its points moved outward (corners lie outside a closed curve); the ends' too.
+        assert!(closed[2].p.y < open[2].p.y - 5.0);
+        // The old way (points kept) cuts well inside the half circle.
+        let kept = samples(&open, true, 0.2);
+        assert!(nearest_on(&kept, open[2].p, true).0 > 5.0);
     }
 
     #[test]

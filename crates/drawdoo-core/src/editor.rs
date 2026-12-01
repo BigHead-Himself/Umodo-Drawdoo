@@ -163,8 +163,6 @@ pub struct Config {
     pub corner_degrees: f64,
     pub min_thickness: f64,
     pub max_thickness: f64,
-    /// Shift+X held: dissolves again every this many ms.
-    pub repeat_ms: i64,
     /// The wheel's modes (1, 2, 3, E, R during a gesture), per notch: thickness times this, hue
     /// plus this many degrees, size times this, a turn of this many degrees.
     pub thickness_factor: f64,
@@ -196,7 +194,6 @@ impl Default for Config {
             corner_degrees: 55.0,
             min_thickness: 1.0,
             max_thickness: 30.0,
-            repeat_ms: 500,
             thickness_factor: 1.1,
             hue_step: 10.0,
             scale_factor: 1.06,
@@ -801,8 +798,9 @@ enum Gesture {
     /// A press on a point: a click, or the start of a drag.
     Press { main: Main, pt: Id, was_selected: bool, start: V },
     /// `from_pt`: the drag started on this point (the pointer stays on its
-    /// centre); `whole`: Space dragging an object.
-    Move { main: Main, start: V, pts: Vec<(Id, V)>, t0: i64, path: Vec<[f64; 3]>, from_pt: Option<Id>, whole: Option<Id> },
+    /// centre); `whole`: Space dragging an object. An open object's end being
+    /// dragged: the wheel bends its segment (`notches`, the middle point `mid`).
+    Move { main: Main, start: V, pts: Vec<(Id, V)>, t0: i64, path: Vec<[f64; 3]>, from_pt: Option<Id>, whole: Option<Id>, notches: f64, mid: Option<Id> },
     Extend { main: Main, obj: Id, at_start: bool, anchor: V, new_pt: Id, mid: Option<Id>, notches: f64 },
     Insert { main: Main, obj: Id, pt: Id, origin: V, start: V },
     New { main: Main, obj: Id, start: V, end: Option<Id>, mid: Option<Id>, notches: f64 },
@@ -819,8 +817,10 @@ enum Gesture {
     Slider { main: Main, col: usize, which: usize },
     /// F4's "vary" slider.
     VarySlider { main: Main },
-    /// Shift+X held: the least useful point of `obj` goes, again at `next`.
-    Simplify { main: Main, obj: Id, next: i64, count: usize },
+    /// Shift+X held: the wheel down dissolves the least useful point of `obj`, up brings the last one
+    /// back (`undo`: the object before each, and whether its point was selected); `acc`: wheel notches
+    /// not used yet.
+    Simplify { main: Main, obj: Id, undo: Vec<(Object, Option<Id>)>, acc: f64 },
 }
 
 impl Gesture {
@@ -1289,21 +1289,14 @@ impl Editor {
         json!({"active": act, "selected": sel})
     }
 
-    /// When `tick` has something to do (Unix ms): Shift+X held.
+    /// When `tick` has something to do (Unix ms): nothing waits on a timer now (Shift+X goes with the
+    /// wheel).
     pub fn next_tick(&self) -> Option<i64> {
-        match &self.gesture {
-            Gesture::Simplify { next, .. } => Some(*next),
-            _ => None,
-        }
+        None
     }
 
-    /// Timers (the host calls it when `next_tick` comes): Shift+X dissolves again.
+    /// Timers (the host calls it when `next_tick` comes).
     pub fn tick(&mut self) {
-        if let Gesture::Simplify { next, .. } = &self.gesture {
-            if *next <= self.now {
-                self.simplify_step();
-            }
-        }
         self.sync_relative();
     }
 
@@ -1929,6 +1922,10 @@ impl Editor {
             return;
         }
         if is_ctrl(k) && self.busy() {
+            // Ctrl that was part of the press (Ctrl+LButton) is let go: from now on Ctrl holds the axis.
+            if !self.ctrl() {
+                self.combo.ctrl = false;
+            }
             let c = self.cursor;
             self.gesture_move(c);
         }
@@ -2074,11 +2071,51 @@ impl Editor {
         let mut again = false;
         let mut bar_moved = false;
         let mut vary_by = None;
+        if let Gesture::Simplify { acc, .. } = &mut self.gesture {
+            *acc += notches;
+            self.simplify_wheel();
+            return;
+        }
+        if let Gesture::Press { main, start, pt, .. } = self.gesture.clone() {
+            // A press on an open object's end, the wheel turned before it moved: a drag from now on.
+            if self.end_of_open(pt) {
+                self.begin_move(main, start, Some(pt));
+            }
+        }
+        if let Gesture::Insert { pt, .. } = &self.gesture {
+            // The point just inserted: the wheel sets its curvature.
+            let (pt, step) = (*pt, self.cfg.curvature_step);
+            let now = self.now;
+            if let Some(p) = self.point_mut(pt) {
+                p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
+                p.modified = now;
+            }
+            if !self.wheel_used.contains(&WheelMode::Curvature) {
+                self.wheel_used.push(WheelMode::Curvature);
+            }
+            if let Some(o) = self.owner(pt) {
+                self.touched(o);
+            }
+            return;
+        }
+        if let Gesture::Move { from_pt: Some(pt), .. } = &self.gesture {
+            // Dragging an open object's end: the wheel bends its segment.
+            let pt = *pt;
+            if self.end_of_open(pt) {
+                if let Gesture::Move { notches: n, .. } = &mut self.gesture {
+                    *n += notches;
+                }
+                let c = self.cursor;
+                self.gesture_move(c);
+                return;
+            }
+        }
         match &mut self.gesture {
             Gesture::Extend { notches: n, .. } | Gesture::New { notches: n, .. } | Gesture::Arrow { notches: n, .. } => {
                 *n += notches;
                 again = true;
             }
+
             Gesture::Rect { curv, .. } => {
                 *curv = (*curv + notches * curv_step).clamp(-1.0, 1.0);
                 again = true;
@@ -2389,13 +2426,13 @@ impl Editor {
                 self.gesture = Gesture::Arrow { main, start: s2, obj: Some(id), notches, even };
                 self.put_pointer(t2);
             }
-            Gesture::Move { main, start, pts, t0, path, from_pt, whole } => {
+            Gesture::Move { main, start, pts, t0, path, from_pt, whole, notches, mid } => {
                 if pts.is_empty() {
                     return;
                 }
                 let c = pts.iter().fold(v(0.0, 0.0), |a, p| a + p.1) * (1.0 / pts.len() as f64);
                 let pts = pts.into_iter().map(|(id, p)| (id, tf(c, p))).collect();
-                self.gesture = Gesture::Move { main, start, pts, t0, path, from_pt, whole };
+                self.gesture = Gesture::Move { main, start, pts, t0, path, from_pt, whole, notches, mid };
             }
             _ => {}
         }
@@ -2568,10 +2605,16 @@ impl Editor {
                     }
                     Hit::Extend { obj, at_start, at } => self.begin_extend(m, obj, at_start, at, Some(0.0)),
                     Hit::Curve { obj, edge, at } => self.begin_insert(m, obj, edge, at, Some(0.0)),
-                    Hit::Outer => {}
+                    Hit::Outer => {
+                        // Elsewhere: a new line held to the X or Y axis while Ctrl is held (let go: free).
+                        self.begin_new(m, p);
+                        self.combo.ctrl = false;
+                    }
                 },
                 (L::C, false) => self.copy(),
                 (L::V, false) => self.paste(),
+                // Ctrl+F: close keeping the points where they are (the curve moves in).
+                (L::F, false) => self.close_or_join(true),
                 _ => {}
             }
             return;
@@ -2606,6 +2649,7 @@ impl Editor {
                 (L::E, _) => self.begin_popup(m, BarKind::Scale, true),
                 (L::X, Main::Btn(Btn::M)) => self.select_whole_objects(),
                 (L::A, _) => self.select_nearest_object(p),
+                (L::N, _) => self.toggle_names(),
                 _ => {}
             }
             return;
@@ -2617,7 +2661,7 @@ impl Editor {
                 L::X => self.begin_delete(m, DelMode::Segments),
                 L::S => self.begin_rect(m, true, false),
                 L::D => self.begin_rect(m, false, false),
-                L::N => self.toggle_names(),
+                L::N => self.open_rename(true),
                 _ => {}
             }
             return;
@@ -2659,7 +2703,7 @@ impl Editor {
                 self.hover_pt = None;
                 self.toast("Batch: A select · Q deselect · X delete points · Alt dissolve · S delete segments · wheel size · C or Esc leave", 2800);
             }
-            L::F => self.close_or_join(),
+            L::F => self.close_or_join(false),
             L::N => self.open_rename(false),
             L::Ins => self.open_rename(true),
             L::F1 => self.effects.push(Effect::ListRecent),
@@ -2721,7 +2765,7 @@ impl Editor {
             o
         };
         self.set_dynamic(objs);
-        self.gesture = Gesture::Move { main: m, start, pts, t0: self.now, path: vec![[start.x, start.y, 0.0]], from_pt, whole: None };
+        self.gesture = Gesture::Move { main: m, start, pts, t0: self.now, path: vec![[start.x, start.y, 0.0]], from_pt, whole: None, notches: 0.0, mid: None };
     }
 
     /// Space held and the pointer moved: the object whose curve (or lone
@@ -2731,7 +2775,7 @@ impl Editor {
         self.begin_edit();
         let pts: Vec<(Id, V)> = self.doc.get(id).map(|o| o.points.iter().map(|p| (p.id, p.p())).collect()).unwrap_or_default();
         self.set_dynamic(vec![id]);
-        self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id) };
+        self.gesture = Gesture::Move { main: Main::Key(vk::SPACE), start: at, pts, t0: self.now, path: vec![[at.x, at.y, 0.0]], from_pt: None, whole: Some(id), notches: 0.0, mid: None };
     }
 
     /// The object whose curve (or lone point) is nearest `at`, however far.
@@ -2800,23 +2844,53 @@ impl Editor {
         self.gesture_move(c);
     }
 
-    /// Inserts a point on a curve. `curv`: its curvature (Ctrl 0, Shift 1; None: 1).
+    /// Inserts a point on a curve, keeping the curve as it was as far as it can: its curvature and its
+    /// neighbours' are chosen again (`curv`: its own, Ctrl 0, Shift 1). On an open object the point is
+    /// where the green dot was; on a closed one (its points are corners, outside the curve) it may go
+    /// a little way from there. The pointer is put on it.
     fn begin_insert(&mut self, m: Main, obj: Id, edge: usize, at: V, curv: Option<f64>) {
         self.begin_edit();
-        let Some(o) = self.doc.get(obj) else { return };
+        let Some(o) = self.doc.get(obj).cloned() else { return };
         let n = o.points.len();
+        let closed = o.is_closed_shape();
         let (a, b) = (&o.points[edge % n], &o.points[(edge + 1) % n]);
         let thick = (a.thickness + b.thickness) / 2.0;
         let even = a.even && b.even;
-        let np = self.new_point(at, thick, curv.unwrap_or(1.0), even);
+        let edge_len = a.p().dist(b.p());
+        let old = o.gpts();
+        let mut g = old.clone();
+        let k = edge + 1;
+        g.insert(k, GPt { p: at, thick, curv: curv.unwrap_or(1.0), even });
+        let m_pts = g.len();
+        let (prev, next) = ((k + m_pts - 1) % m_pts, (k + 1) % m_pts);
+        // Free-hand lines stay smooth: their sharp corners are left alone, the rest keeps 0.5 or more.
+        let free = o.kind == Kind::Free;
+        let min_c: f64 = if free { 0.5 } else if o.points.iter().any(|p| p.curvature < 0.0) { -1.0 } else { 0.0 };
+        let mut vars: Vec<usize> = [prev, next].into_iter().filter(|&j| !(free && g[j].curv <= 0.0)).collect();
+        if curv.is_none() {
+            vars.push(k);
+        }
+        let move_by = if closed { (0.25 * edge_len).min(self.sz(60.0)) } else { 0.0 };
+        geom::fit_inserted(&old, closed, edge, &mut g, k, &vars, move_by, if curv.is_some() { min_c.min(curv.unwrap_or(1.0)) } else { min_c });
+        let place = g[k].p;
+        let np = self.new_point(place, thick, g[k].curv, even);
         let id = np.id;
+        let now = self.now;
         if let Some(o) = self.doc.get_mut(obj) {
-            o.points.insert(edge + 1, np);
+            o.points.insert(k, np);
+            for j in [prev, next] {
+                if (o.points[j].curvature - g[j].curv).abs() > 1e-12 {
+                    o.points[j].curvature = g[j].curv;
+                    o.points[j].modified = now;
+                }
+            }
         }
         self.touched(obj);
         self.set_dynamic(vec![obj]);
         self.select_only(&[id], Some(id));
-        self.gesture = Gesture::Insert { main: m, obj, pt: id, origin: at, start: self.cursor };
+        self.put_pointer(place);
+        let c = self.cursor;
+        self.gesture = Gesture::Insert { main: m, obj, pt: id, origin: place, start: c };
     }
 
     fn begin_new(&mut self, m: Main, p: V) {
@@ -2872,39 +2946,122 @@ impl Editor {
         self.apply_delete();
     }
 
-    /// Shift+X: the active object's least useful point goes now, and again
-    /// every half second while X is held.
+    /// Shift+X held: nothing happens until the wheel turns: down dissolves the active object's least
+    /// useful point (one a notch), up brings the last one back (no further than the object was).
     fn begin_simplify(&mut self, m: Main) {
         let Some(obj) = self.active.and_then(|a| self.owner(a)) else {
-            self.toast("No active point: Shift+X simplifies the active point's object", 1500);
+            self.toast("No active point: Shift+X (held, wheel down) simplifies the active point's object", 1500);
             return;
         };
         self.begin_edit();
         self.set_dynamic(vec![obj]);
-        self.gesture = Gesture::Simplify { main: m, obj, next: self.now, count: 0 };
-        self.simplify_step();
+        self.gesture = Gesture::Simplify { main: m, obj, undo: Vec::new(), acc: 0.0 };
+        self.toast("Shift+X held: wheel down dissolves the least useful point, up brings it back", 1600);
     }
 
-    fn simplify_step(&mut self) {
-        let Gesture::Simplify { main, obj, count, .. } = self.gesture.clone() else { return };
-        let next = self.now + self.cfg.repeat_ms;
-        let Some(o) = self.doc.get(obj).cloned() else { return };
-        match model::least_useful(&o, self.now) {
-            Some((i, out)) => {
-                let gone = o.points[i].id;
-                if let Some(k) = self.doc.index(obj) {
-                    self.doc.objects[k] = out;
-                }
-                self.deselect(gone);
-                self.touched(obj);
-                self.gesture = Gesture::Simplify { main, obj, next, count: count + 1 };
-                self.toast(format!("Dissolved {} point{} of {}", count + 1, if count == 0 { "" } else { "s" }, o.name), 900);
+    /// The wheel's whole notches while Shift+X is held: down a point fewer, up a point back.
+    fn simplify_wheel(&mut self) {
+        loop {
+            let Gesture::Simplify { obj, acc, .. } = &self.gesture else { return };
+            let (obj, acc) = (*obj, *acc);
+            if acc.abs() < 1.0 - 1e-9 {
+                return;
             }
-            None => {
-                self.gesture = Gesture::Simplify { main, obj, next: i64::MAX, count };
-                self.toast(format!("{} has no point left to dissolve", o.name), 1200);
+            let down = acc < 0.0;
+            if let Gesture::Simplify { acc: a, .. } = &mut self.gesture {
+                *a -= acc.signum();
+            }
+            let Some(o) = self.doc.get(obj).cloned() else { return };
+            if down {
+                match model::least_useful(&o, self.now) {
+                    Some((i, out)) => {
+                        let gone = o.points[i].id;
+                        let was = self.sel_set.contains(&gone).then_some(gone);
+                        if let Some(k) = self.doc.index(obj) {
+                            self.doc.objects[k] = out;
+                        }
+                        self.deselect(gone);
+                        if let Gesture::Simplify { undo, .. } = &mut self.gesture {
+                            undo.push((o.clone(), was));
+                        }
+                        let n = if let Gesture::Simplify { undo, .. } = &self.gesture { undo.len() } else { 0 };
+                        self.toast(format!("{}: {} point{} dissolved (wheel up: back)", o.name, n, if n == 1 { "" } else { "s" }), 900);
+                    }
+                    None => {
+                        if let Gesture::Simplify { acc: a, .. } = &mut self.gesture {
+                            *a = 0.0;
+                        }
+                        self.toast(format!("{} has no point left to dissolve", o.name), 1200);
+                        return;
+                    }
+                }
+            } else {
+                let back = if let Gesture::Simplify { undo, .. } = &mut self.gesture { undo.pop() } else { None };
+                let Some((before, was)) = back else {
+                    if let Gesture::Simplify { acc: a, .. } = &mut self.gesture {
+                        *a = 0.0;
+                    }
+                    self.toast(format!("{} has all its points again", o.name), 900);
+                    return;
+                };
+                if let Some(k) = self.doc.index(obj) {
+                    self.doc.objects[k] = before;
+                }
+                if let Some(p) = was {
+                    self.select_add(p, false);
+                }
+                let n = if let Gesture::Simplify { undo, .. } = &self.gesture { undo.len() } else { 0 };
+                self.toast(format!("{}: {} point{} dissolved", o.name, n, if n == 1 { "" } else { "s" }), 900);
+            }
+            self.touched(obj);
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the point is an end of an open object of two points or more.
+    fn end_of_open(&self, pt: Id) -> bool {
+        self.doc.locate(pt).is_some_and(|(oi, pi)| {
+            let o = &self.doc.objects[oi];
+            o.points.len() >= 2 && o.is_extremity(pi)
+        })
+    }
+
+    /// Dragging an open object's end with the wheel turned: its segment bends (a middle point, as a new
+    /// line's does, to the left of the direction from the neighbour to the end for wheel up).
+    fn bend_end(&mut self, end: Id, notches: f64, mid: Option<Id>) -> Option<Id> {
+        let step = self.cfg.handle_step;
+        let (oi, pi) = self.doc.locate(end)?;
+        let o = &self.doc.objects[oi];
+        let n = o.points.len();
+        let at_start = pi == 0;
+        // The neighbour the segment runs to (past the middle point, if there is one).
+        let skip = 1 + mid.is_some() as usize;
+        let ni = if at_start { skip } else { pi.checked_sub(skip)? };
+        let (q, anchor) = (o.points[pi].p(), o.points.get(ni)?.p());
+        let (thick, even) = ((o.points[pi].thickness + o.points[ni].thickness) / 2.0, o.points[pi].even);
+        let oid = o.id;
+        let _ = n;
+        let mut mid = mid;
+        if notches.abs() > 1e-9 && mid.is_none() {
+            let np = self.new_point(handle_mid(anchor, q, notches, step), thick, 1.0, even);
+            let id = np.id;
+            if let Some(o) = self.doc.get_mut(oid) {
+                let at = if at_start { 1 } else { o.points.len() - 1 };
+                o.points.insert(at, np);
+            }
+            mid = Some(id);
+        } else if notches.abs() <= 1e-9 {
+            if let Some(m) = mid.take() {
+                if let Some(o) = self.doc.get_mut(oid) {
+                    o.points.retain(|x| x.id != m);
+                }
             }
         }
+        if let Some(m) = mid {
+            self.set_point(m, handle_mid(anchor, q, notches, step));
+        }
+        self.touched(oid);
+        mid
     }
 
     /// Tab+MButton: every point of the objects with a selected point.
@@ -2917,13 +3074,13 @@ impl Editor {
         }
     }
 
-    /// Space+N: names on or off: while on, the objects with a selected point show their names above
+    /// Tab+N: names on or off: while on, the objects with a selected point show their names above
     /// them (in the drawing, so in recordings), and only while they have one.
     fn toggle_names(&mut self) {
         self.names = !self.names;
         self.draw_version += 1;
         self.dirty = true;
-        self.toast(if self.names { "Names on: selected objects show their names (Space+N: off)" } else { "Names off" }, 1500);
+        self.toast(if self.names { "Names on: selected objects show their names (Tab+N: off)" } else { "Names off" }, 1500);
     }
 
     /// The curve nearest the pointer within the curve zone (Space+X).
@@ -2970,17 +3127,24 @@ impl Editor {
                 self.dirty = true;
                 return;
             }
-            Gesture::Move { start, pts, path, t0, .. } => {
+            Gesture::Move { start, pts, path, t0, from_pt, notches, mid, .. } => {
                 path.push([p.x, p.y, (now - *t0) as f64]);
                 let start = *start;
                 let pts = std::mem::take(pts);
+                let (from_pt, notches, mid) = (*from_pt, *notches, *mid);
                 let q = self.locked(start, p);
                 let d = q - start;
                 for (id, p0) in &pts {
                     self.set_point(*id, *p0 + d);
                 }
-                if let Gesture::Move { pts: slot, .. } = &mut self.gesture {
+                // An open object's end dragged with the wheel turned: its segment bends.
+                let mid = match from_pt {
+                    Some(e) if notches.abs() > 1e-9 || mid.is_some() => self.bend_end(e, notches, mid),
+                    _ => mid,
+                };
+                if let Gesture::Move { pts: slot, mid: m, .. } = &mut self.gesture {
                     *slot = pts;
+                    *m = mid;
                 }
                 self.dirty = true;
                 return;
@@ -3248,11 +3412,12 @@ impl Editor {
                     self.sel_changed();
                 }
             }
-            Gesture::Move { pts, path, whole, .. } => {
+            Gesture::Move { pts, path, whole, mid, .. } => {
                 let objs = self.dynamic.clone();
+                let bent = if mid.is_some() { ", its end segment bent" } else { "" };
                 let note = match whole {
                     Some(id) => format!("moved {} (Space){}", self.names(&[id]), self.wheel_note()),
-                    None => format!("moved {} point{} of {}{}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs), self.wheel_note()),
+                    None => format!("moved {} point{} of {}{bent}{}", pts.len(), if pts.len() == 1 { "" } else { "s" }, self.names(&objs), self.wheel_note()),
                 };
                 self.commit("moved", note, path);
             }
@@ -3270,7 +3435,19 @@ impl Editor {
                 self.commit("inserted", note, Vec::new());
                 self.select_only(&[pt], Some(pt));
             }
-            Gesture::New { obj, .. } => {
+            Gesture::New { obj, end, notches, .. } => {
+                // A line the wheel never bent: sharp at both ends (extending it then goes on sharp too).
+                if end.is_some() && notches.abs() <= 1e-9 && !self.wheel_used.contains(&WheelMode::Curvature) {
+                    let now = self.now;
+                    if let Some(o) = self.doc.get_mut(obj) {
+                        if o.points.len() == 2 {
+                            for p in &mut o.points {
+                                p.curvature = 0.0;
+                                p.modified = now;
+                            }
+                        }
+                    }
+                }
                 let note = format!("drew {}{}", self.names(&[obj]), self.wheel_note());
                 self.commit("drew", note, Vec::new());
             }
@@ -3354,9 +3531,15 @@ impl Editor {
                 self.commit(action, note, Vec::new());
                 self.fix_selection();
             }
-            Gesture::Simplify { obj, count, .. } => {
+            Gesture::Simplify { obj, undo, .. } => {
+                // Pressed and let go without the wheel (or back to how it was): nothing.
+                let count = undo.len();
                 let note = format!("dissolved the {} least useful point{} of {}", count, if count == 1 { "" } else { "s" }, self.names(&[obj]));
-                self.commit("simplified", note, Vec::new());
+                if count == 0 {
+                    self.snap = None;
+                } else {
+                    self.commit("simplified", note, Vec::new());
+                }
                 self.fix_selection();
             }
             Gesture::Popup { bar, .. } => {
@@ -3938,9 +4121,10 @@ impl Editor {
         });
     }
 
-    /// F: two open objects with an extremity selected each are joined; else
-    /// the active point's object is closed.
-    fn close_or_join(&mut self) {
+    /// F: two open objects with an extremity selected each are joined; else the active point's object
+    /// is closed, its points moved out so the closed curve passes where the open one did (corners lie
+    /// outside a closed curve). Ctrl+F (`fixed`): the points stay and the curve moves in.
+    fn close_or_join(&mut self, fixed: bool) {
         let mut ends: Vec<(Id, bool)> = Vec::new();
         for o in &self.doc.objects {
             if o.is_closed_shape() || o.points.is_empty() {
@@ -3981,10 +4165,20 @@ impl Editor {
             if o.closed || o.points.len() < 3 {
                 return None;
             }
+            let fitted = if fixed { None } else { geom::fit_closed(&o.gpts()) };
+            if let Some(g) = &fitted {
+                for (p, gp) in o.points.iter_mut().zip(g) {
+                    if p.p().dist(gp.p) > 1e-9 {
+                        p.set(gp.p);
+                        p.modified = now;
+                    }
+                }
+            }
             o.closed = true;
             o.arrow = false;
             o.modified = now;
-            Some(("closed".into(), format!("closed {}", o.name)))
+            let how = if fitted.is_some() { " (its points moved out to keep the curve; Ctrl+F keeps them)" } else if fixed { " (its points kept)" } else { "" };
+            Some(("closed".into(), format!("closed {}{how}", o.name)))
         });
     }
 

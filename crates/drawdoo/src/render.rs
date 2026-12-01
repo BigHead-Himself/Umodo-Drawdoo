@@ -281,7 +281,7 @@ pub fn draw_pixels(c: &Canvas, px: &[Pix]) {
 
 /// How far the artistic mode's pixels may reach beyond an object's box (sprinkles, ghosts, streaks).
 pub fn art_margin(s: f64) -> f64 {
-    80.0 * s
+    90.0 * s
 }
 
 impl Renderer {

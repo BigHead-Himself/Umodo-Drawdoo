@@ -66,9 +66,9 @@ pub fn shadow_color(c: [f64; 4]) -> [f64; 4] {
     [c[0], c[1], if c[2] >= 50.0 { 30.0 } else { 70.0 }, c[3] * 0.55]
 }
 
-/// The pixel size for a stroke this wide: about as wide as the stroke, 4 to 14 px.
+/// The pixel size for a stroke this wide: about as wide as the stroke, 3 to 14 px.
 fn cell_of(w: f64, s: f64) -> f64 {
-    (w * 0.9).clamp(4.0 * s, 14.0 * s).round().max(2.0)
+    (w * 0.9).clamp(3.0 * s, 14.0 * s).round().max(2.0)
 }
 
 /// The boxes that draw `o` (whose curve is `g`) in the artistic mode, in
@@ -80,6 +80,15 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
     let mut cells: Vec<(i64, i64, f64, f64)> = Vec::new();
     let mut visit = |p: V, w: f64| {
         let c = cell_of(w, s);
+        if w <= c * 1.2 {
+            // A stroke no wider than a pixel: the one cell under it, so a thin line is one pixel thick.
+            let key = ((p.x / c).floor() as i64, (p.y / c).floor() as i64, c as i64);
+            if !index.contains_key(&key) {
+                index.insert(key, cells.len());
+                cells.push((key.0, key.1, c, 0.0));
+            }
+            return;
+        }
         let reach = (w / 2.0).max(c * 0.5) + c * 0.25;
         let (x0, x1) = (((p.x - reach) / c).floor() as i64, ((p.x + reach) / c).floor() as i64);
         let (y0, y1) = (((p.y - reach) / c).floor() as i64, ((p.y + reach) / c).floor() as i64);
@@ -214,12 +223,12 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
                 big.push(Pix { x: bc.x, y: bc.y, w: 2.0 * c, h: 2.0 * c, angle: 0.0, color: bcol });
             }
         }
-        // A couple of small pixels sprinkled round some of them.
-        if d.at(17) < 0.10 {
+        // Small pixels sprinkled round some of them (the glitter), well away from the curve.
+        if d.at(17) < 0.20 {
             let k = 1 + (d.at(18) * 3.0) as u64;
             for j in 0..k {
                 let a = d.at(20 + j) * TAU;
-                let dist = c * (1.2 + 1.6 * d.at(24 + j));
+                let dist = c * (2.4 + 3.2 * d.at(24 + j));
                 let size = (c * (0.25 + 0.25 * d.at(28 + j))).max(1.5 * s);
                 let mut sc = if d.at(32 + j) < 0.3 { offset_color(col, d.at(36 + j), d.at(40 + j)) } else { col };
                 sc[3] = col[3] * (0.7 + 0.3 * d.at(44 + j));
@@ -299,6 +308,20 @@ mod tests {
     /// How far the head's solid small pixels reach across the arrow (which runs along y = `axis_y`).
     fn head_px_reach(px: &[Pix], shaft_c: f64, axis_y: f64) -> f64 {
         px.iter().filter(|p| p.w < shaft_c - 0.5 && p.color[3] > 99.0 && p.x > 440.0).map(|p| (p.y - axis_y).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_thin_straight_line_is_one_pixel_thick_and_glitters() {
+        let o = line(6, &[(100.0, 101.0), (700.0, 101.0)], 2.0);
+        let px = pixels(&o, &make_geo(&o, 1.0), 1.0);
+        // Its own pixels (3 px, lined up): one row.
+        let core: Vec<&Pix> = px.iter().filter(|p| p.w == 3.0 && p.h == 3.0 && p.angle == 0.0 && p.color[3] > 99.0 && p.color[0] == 0.0 && p.color[1] == 0.0).collect();
+        assert!(core.len() > 100, "{}", core.len());
+        let rows: std::collections::HashSet<i64> = core.iter().map(|p| (p.y * 10.0).round() as i64).collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        // The glitter: small pixels, several, some well off the line.
+        let glitter: Vec<&Pix> = px.iter().filter(|p| p.w < 3.0 && (p.y - 101.0).abs() > 6.0).collect();
+        assert!(glitter.len() >= 10, "{}", glitter.len());
     }
 
     #[test]
