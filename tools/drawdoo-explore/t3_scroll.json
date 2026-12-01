@@ -1,0 +1,333 @@
+{
+ "dpr": 1,
+ "doc_rect": [
+  68,
+  147,
+  1348,
+  867
+ ],
+ "anchor": ", sometimes in combination. More modern tools include ",
+ "rows": [
+  {
+   "notches": 1,
+   "moved_css": 100,
+   "settle_ms": 33,
+   "truth_dev": 100,
+   "scrollpattern_dev": 0.0,
+   "scrollpattern_err": -100.0,
+   "anchor_moved_dev": 0,
+   "anchor_err": -100,
+   "image_shift_css": 100.0,
+   "image_err": -0.0,
+   "image_resp": 0.741,
+   "uia_ms": 0.57,
+   "curve_head": [
+    [
+     19,
+     0
+    ],
+    [
+     22,
+     0
+    ],
+    [
+     25,
+     0
+    ],
+    [
+     27,
+     0
+    ],
+    [
+     29,
+     0
+    ],
+    [
+     33,
+     100
+    ]
+   ]
+  },
+  {
+   "notches": 1,
+   "moved_css": 100,
+   "settle_ms": 32,
+   "truth_dev": 200,
+   "scrollpattern_dev": 100.0,
+   "scrollpattern_err": -100.0,
+   "anchor_moved_dev": 100,
+   "anchor_err": -100,
+   "image_shift_css": 100.0,
+   "image_err": 0.0,
+   "image_resp": 0.62,
+   "uia_ms": 0.61,
+   "curve_head": [
+    [
+     15,
+     100
+    ],
+    [
+     17,
+     100
+    ],
+    [
+     19,
+     100
+    ],
+    [
+     21,
+     100
+    ],
+    [
+     23,
+     100
+    ],
+    [
+     24,
+     100
+    ]
+   ]
+  },
+  {
+   "notches": 3,
+   "moved_css": 300,
+   "settle_ms": 34,
+   "truth_dev": 500,
+   "scrollpattern_dev": 200.0,
+   "scrollpattern_err": -300.0,
+   "anchor_moved_dev": 200,
+   "anchor_err": -300,
+   "image_shift_css": 299.99,
+   "image_err": -0.01,
+   "image_resp": 0.465,
+   "uia_ms": 0.61,
+   "curve_head": [
+    [
+     19,
+     200
+    ],
+    [
+     21,
+     200
+    ],
+    [
+     23,
+     200
+    ],
+    [
+     24,
+     200
+    ],
+    [
+     26,
+     200
+    ],
+    [
+     27,
+     200
+    ]
+   ]
+  },
+  {
+   "notches": 1,
+   "moved_css": 100,
+   "settle_ms": 30,
+   "truth_dev": 600,
+   "scrollpattern_dev": 500.0,
+   "scrollpattern_err": -100.0,
+   "anchor_moved_dev": 500,
+   "anchor_err": -100,
+   "image_shift_css": 99.99,
+   "image_err": -0.01,
+   "image_resp": 0.653,
+   "uia_ms": 0.75,
+   "curve_head": [
+    [
+     14,
+     500
+    ],
+    [
+     16,
+     500
+    ],
+    [
+     18,
+     500
+    ],
+    [
+     20,
+     500
+    ],
+    [
+     22,
+     500
+    ],
+    [
+     24,
+     500
+    ]
+   ]
+  },
+  {
+   "notches": 5,
+   "moved_css": 500,
+   "settle_ms": 27,
+   "truth_dev": 1100,
+   "scrollpattern_dev": 600.0,
+   "scrollpattern_err": -500.0,
+   "anchor_moved_dev": 600,
+   "anchor_err": -500,
+   "image_shift_css": -220.03,
+   "image_err": -720.03,
+   "image_resp": 0.274,
+   "uia_ms": 0.61,
+   "curve_head": [
+    [
+     10,
+     600
+    ],
+    [
+     12,
+     600
+    ],
+    [
+     14,
+     600
+    ],
+    [
+     15,
+     600
+    ],
+    [
+     17,
+     600
+    ],
+    [
+     18,
+     600
+    ]
+   ]
+  },
+  {
+   "notches": 2,
+   "moved_css": 200,
+   "settle_ms": 33,
+   "truth_dev": 1300,
+   "scrollpattern_dev": 1100.0,
+   "scrollpattern_err": -200.0,
+   "anchor_moved_dev": 1100,
+   "anchor_err": -200,
+   "image_shift_css": 200.0,
+   "image_err": 0.0,
+   "image_resp": 0.487,
+   "uia_ms": 0.61,
+   "curve_head": [
+    [
+     16,
+     1100
+    ],
+    [
+     18,
+     1100
+    ],
+    [
+     20,
+     1100
+    ],
+    [
+     22,
+     1100
+    ],
+    [
+     24,
+     1100
+    ],
+    [
+     25,
+     1100
+    ]
+   ]
+  },
+  {
+   "notches": -2,
+   "moved_css": -200,
+   "settle_ms": 30,
+   "truth_dev": 1100,
+   "scrollpattern_dev": 1300.0,
+   "scrollpattern_err": 200.0,
+   "anchor_moved_dev": 1300,
+   "anchor_err": 200,
+   "image_shift_css": -200.0,
+   "image_err": -0.0,
+   "image_resp": 0.484,
+   "uia_ms": 0.91,
+   "curve_head": [
+    [
+     16,
+     1300
+    ],
+    [
+     19,
+     1300
+    ],
+    [
+     22,
+     1300
+    ],
+    [
+     25,
+     1300
+    ],
+    [
+     27,
+     1300
+    ],
+    [
+     30,
+     1100
+    ]
+   ]
+  },
+  {
+   "notches": 1,
+   "moved_css": 100,
+   "settle_ms": 36,
+   "truth_dev": 1200,
+   "scrollpattern_dev": 1100.0,
+   "scrollpattern_err": -100.0,
+   "anchor_moved_dev": 1100,
+   "anchor_err": -100,
+   "image_shift_css": 99.99,
+   "image_err": -0.01,
+   "image_resp": 0.615,
+   "uia_ms": 0.98,
+   "curve_head": [
+    [
+     20,
+     1100
+    ],
+    [
+     24,
+     1100
+    ],
+    [
+     27,
+     1100
+    ],
+    [
+     30,
+     1100
+    ],
+    [
+     36,
+     1200
+    ],
+    [
+     39,
+     1200
+    ]
+   ]
+  }
+ ],
+ "uia_read_ms_avg": 0.297
+}
