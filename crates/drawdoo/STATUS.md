@@ -319,7 +319,7 @@ Decisions taken without asking:
   half way between the end and its neighbour, as for a new line; wheel back to 0 removes it. The note says "its end
   segment bent".
 
-## Seventh round (2026-12-01, persist-m): the user's 17 points (IN PROGRESS)
+## Seventh round (2026-12-01, persist-m): the user's 17 points
 
 The request, in short: 1 wheel while dragging several points = their curvature; 2 F4: Q -> 1, W -> 2; 3 F4 key 3:
 "New <kind> copies settings of previous <kind>" (per kind, default on; tooltip on 1/2 when on); 4 F4 key 4: "New
@@ -351,9 +351,50 @@ C. 10/11/12 idex store (folders, migration of the old root files, recent idexes,
 D. 15 pictures (object kind, paste P, drawing, constraints, context menu, HSV), CapsLock+P (+ AutoHotkey).
 Then README, cheat sheet, install, push, memory.
 
-Progress: (updated as phases land)
-- A and B done and committed (92 core tests): `stored.rs` (kinds, stored settings, copying), F4 1/2/3/4/R + notes,
-  wheel curvature on several dragged points, Ctrl in S/D, align centres, half on screen, RButton context menu, parenting.
+Mid-task: "Download and install whatever you need" (Windows features added to the crates); "store the original path
+that pasted files (now limited to pictures) came from, and make it available to recodoos; if images in the clipboard
+have a path, store that too" (`picture.source`, in looks_like too).
+
+Done and tested (core 95 tests: 30 unit, 65 gestures; commits 2403eb4, d116a85 and the last):
+- A/B (see above) and C/D: `store.rs` rewritten for idexes (migration, recent idexes, open, new, rename, save as, import,
+  pictures copied, snapshot written in place when a reader holds it); `dialogs.rs` (IFileOpenDialog / IFileSaveDialog
+  on their own thread, an owner window brought to the front first; Drawdoo off while open); `clipboard.rs` (CF_HDROP,
+  PNG, DIBV5/DIB, FileNameW / HTML Format / UniformResourceLocatorW sources); pictures drawn (image mapped on the
+  corners, clipped to the rounded outline, Blender-like HSV colour matrix, opacity) in every look; CapsLock+P = command
+  23 (the drawing window left out of the shot with WDA_EXCLUDEFROMCAPTURE for the capture only).
+- Replay on a copy of the real drawdoos folder: the 12 drawdoos moved into idexes of their own, F1 listed them, a
+  picture from a file (its source path kept), CapsLock+P while off: a new idex with the screen under everything, a
+  line drawn on it became its child with exact picture pixels, T parenting with the dotted lines, the picture menu,
+  the context menu, the F3 menu, the F4 panel. Installed: the real folder migrated the same way.
+- Mindoo (backup `.old6-12-01 before drawdoo round 7\`): drawdoo.py looks in idex folders (tested on the replay's
+  copy); capture.py logs the active window's rect on every change ("moved" lines) and skips Drawdoo's windows.
+- AutoHotkey (backups `Other AHK\![Discard Line]\* [2026-12-01] [01-46-40-407].ahk`): Master `CapsLock & p::DD_Key(23,
+  "p")`; Blender First's CapsLock & p commented out ("Commented for implementing Drawdoo."); loads (/iLib), reloaded.
+
+Not tested: the Windows dialogs and the clipboard with real input (no dialog was opened in the tests: they wait for a
+person); pictures with the user's own mouse (padlocks, resize from a corner); the key filter with real keys.
+
+Decisions taken without asking:
+- 3: per kind (the active object's kind; with no active object, 3 switches every kind); 4 global; both on by
+  default; 4 applied after 3 (the newer object wins). "Last" = the largest `modified` (then the number).
+- 6: lines store no curvature (as listed): a new line's points start at 1 and an unbent line's ends go to 0 (round 6).
+  Rectangles and squares also store their inside (as "colour"); pictures do not (their image is the inside).
+  Points: a new click makes a point that becomes a line when dragged, so it takes a line's settings; as a source a
+  point gives nothing. A picture that is not selectable is not "previous" (it is "as if it were not there"); the
+  pictures' default border is white, 1 px (a dark one leaked into every new object through copying).
+- 5: Ctrl+S / Ctrl+D also start a square / rectangle; Ctrl held from the press holds nothing until let go and
+  pressed again (as with Ctrl+LButton inserting): held from the start it would make a flat rectangle.
+- 7: "Each object can o..." (cut off) read as "only have one parent". Alt+T cuts both a selected object's parent and
+  its children. Scale follows too (needed for masks on pictures). Followers are not kept on the screen (that would
+  break the exact relation). Pasted copies have no parent.
+- 9: RButton in batch mode no longer deselects (Q does). The context menu's items act on the object clicked.
+- 10: imports merge objects into the open drawdoo (an idex shows one drawdoo at a time); an imported idex's pictures
+  are copied; "Save As" copies the idex to a new folder and opens it. Old drawdoos became idexes named after them.
+- 15: "turning selectable on activates all locks above" taken literally (on again: all four padlocks locked). A
+  picture's corners cannot be deleted alone (all four: it goes); no points go on its edges. P with files copied makes
+  one picture each, slightly offset. A copied image is saved as PNG ("pasted <time>.png").
+- 16: "centre" = the middle of the object's curve's box; the active object itself is not moved.
+- 17: "more than half off" = its box's centre leaves the desktop; moves are clamped, turns/spreads/aligns nudge back.
 
 ## Next
 

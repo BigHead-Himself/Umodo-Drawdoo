@@ -282,7 +282,7 @@ fn yes() -> bool {
 
 /// As Drawdoo comes, for each kind: white; lines 2 px, free-hand lines 4 in the middle and 1 at the ends,
 /// arrows 4 at the head, 3.2 in the middle, 1 at the tail, all smooth; rectangles and squares 2 px,
-/// curvature 0.15, even corners; pictures a 1 px dark border, curvature 0.08, even corners.
+/// curvature 0.15, even corners; pictures a 1 px border, curvature 0.08, even corners.
 pub fn factory(g: Group, thickness: f64, arrow: f64, free: f64, free_end: f64, rect_curv: f64) -> Stored {
     let mut s = Stored::default();
     match g {
@@ -314,7 +314,7 @@ pub fn factory(g: Group, thickness: f64, arrow: f64, free: f64, free_end: f64, r
             s.even = Some(true);
         }
         Group::Picture => {
-            s.color = Some([0.0, 0.0, 25.0, 70.0]);
+            s.color = Some(DEFAULT_COLOR);
             s.thick_mid = Some(1.0);
             s.curv_mid = Some(0.08);
             s.even = Some(true);
@@ -361,16 +361,17 @@ pub fn last_object<'a>(objects: &'a [Object], keep: &dyn Fn(&Object) -> bool) ->
 /// The settings a new object of kind `g` (number `new_id`, not counted as an earlier object) gets: its
 /// kind's defaults; then, if its kind copies, the last altered or created object of its kind's; then,
 /// if copying from any kind is on, the last altered or created object's (any kind), as far as it
-/// stores settings this kind has too.
+/// stores settings this kind has too. A picture that is not selectable counts as not there.
 pub fn for_new(d: &Defaults, g: Group, objects: &[Object], new_id: Id, scale: f64, factory_of: &dyn Fn(Group) -> Stored) -> Stored {
     let mut s = d.get(g, factory_of);
+    let counts = |o: &Object| o.id != new_id && o.picture.as_ref().is_none_or(|p| p.selectable);
     if d.copies_kind(g) {
-        if let Some(prev) = last_object(objects, &|o| o.id != new_id && Group::of(o) == g) {
+        if let Some(prev) = last_object(objects, &|o| counts(o) && Group::of(o) == g) {
             s.overlay(&stored_of(prev, scale).only(g));
         }
     }
     if d.copy_any {
-        if let Some(prev) = last_object(objects, &|o| o.id != new_id) {
+        if let Some(prev) = last_object(objects, &|o| counts(o)) {
             s.overlay(&stored_of(prev, scale).only(g));
         }
     }

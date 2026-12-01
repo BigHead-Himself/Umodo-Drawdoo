@@ -16,7 +16,8 @@ in `Drawdoo - evaluation.md` beside it.
 | --- | --- |
 | CapsLock & d | On / off, with the latest file open |
 | CapsLock & f | Off: hide / show the drawings. On: the drawings are hidden while f is held (peek) |
-| CapsLock & g | On, with a new empty file |
+| CapsLock & g | On, with a new idex holding a new drawdoo |
+| CapsLock & p | The screen (without the drawdoo) as a picture under everything, not selectable, new objects its children (Drawdoo off: in a new idex, then on) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 
@@ -56,7 +57,7 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
 | D | A rectangle growing from its centre (rounded corners, even ones by default); wheel: rounder, all the way to a stadium (with free corners, 4: to an ellipse) |
 | S | A square growing from its centre, as round as the last square (even corners); wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
-| Q or RButton | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
+| Q | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
 
 **Changing what is selected** (held popups: the bar follows the pointer sideways, letting go keeps the value, Esc puts
 it back; the wheel moves along the bar; several different values show "Various" and all move by the same amount: the
@@ -81,7 +82,7 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
 | n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
-| F4 | The defaults of new objects, a panel: Q the active point's object as the default for its kind (points and lines / arrows / rectangles and ellipses / squares and circles / free-hand lines): its colour, inside, thickness (an arrow's head, a free-hand line's thickest, else the average), curvature (the average) and corners (most of its points'); W the same for every kind, from its points' averages; a slider (the wheel over the panel: 5 % a notch) that varies each new object's colour from its kind's default by up to that much (hue up to 180° x the share either way, saturation and value up to 100 x it, bounced off 0 and 100 so white gets tinted; spread evenly by the object's number, not random); R twice: every default as Drawdoo came. A swatch per kind shows its colour (and, with the slider up, a few it gives). Remembered between runs (prefs.json) |
+| F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
 | F6 | Scribbles on / off: the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
@@ -106,15 +107,68 @@ dissolve points, S delete segments, for everything the circle passes over. Only 
 Ctrl+Z and Ctrl+Shift+Z work besides.
 
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
-them become new objects, pasted centred on the pointer), F1 the recent files (the 100 changed last, newest first, with
-how long ago and how many objects; the wheel scrolls; a click, or Up / Down and Enter, opens one; F1 or Esc closes),
-F3 the latest file.
+them become new objects, pasted centred on the pointer), F1 the recent idexes (the 100 changed last, newest first;
+the wheel scrolls; a click, or Up / Down and Enter, opens one), F3 a menu: open an idex, save it as a new one, import
+an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open).
+RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen.
 
 The cheat sheet says what each key does without leaving room for two readings (for example Alt+Q: "Only the active
 object's selected points remain selected").
 
 Names: an object is named by what it was when made and its number in the file: point-1, line-2, arrow-3,
 rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stays "ellipse".
+
+## Round 7 (2026-12-01): idexes, pictures, parenting, settings of new objects
+
+Naming: Drawdoo is the app; a drawdoo is a file of drawings.
+
+**Idexes.** An idex is a folder in the drawdoos folder (`O:\Mindoos\Drawdoos\<idex>\`) holding drawdoos (`<name>.json` +
+`.ops.jsonl`) and pictures (`pictures\`), with `idex.json` naming the drawdoo open in it. Drawdoos saved directly in the
+drawdoos folder by earlier versions moved into idexes named after them (at start). New idexes are `idex-#####`
+(`.last-idex-number`); a new one's folder appears with its first save, and an idex left with nothing goes. Space+N or
+Insert: rename the drawdoo (D) or the idex (I). Import (F3): another idex's drawdoos' objects and pictures, drawdoo
+files' objects (their pictures copied), picture files; imported objects get new numbers, their parent links kept. No
+file is kept open: snapshots are written to a temporary file and moved over (written in place if a reader holds it).
+
+**Pictures.** P pastes a clipboard image (PNG or bitmap) or picture files copied in Explorer: each a picture object (kind
+"picture") at its pixel size (shrunk to fit 90 % of the screen), centred on the pointer, the file copied into the
+idex's `pictures\`, and where it came from kept in `picture.source` (the copied file's path; for a copied image the
+clipboard's FileNameW, the `<img src>` or SourceURL of copied web content, or UniformResourceLocatorW). A picture is a
+rectangle with even corners (curvature 0.08) and a border (its colour, thickness); its image fills it under the border
+in every look. Its padlocks (RButton): aspect ratio and rotation locked at first, scale and position free: corners
+dragged resize it from the opposite corner (from its centre if its position is locked), moves and turns follow the
+padlocks, its corners are never deleted alone. Parent new objects here: new objects drawn on it become its children.
+Fit to screen: as large as fits, centred, not turned (padlocks ignored). Selectable off: Drawdoo acts as if it were not
+there (clicks pass, Ctrl+A skips it, its points show only within their zone, where RButton brings its menu back);
+turned on again, all its padlocks lock. The colour panel's Picture column: hue 0-1 (0.5 unchanged), saturation and
+value 0-2 (1 unchanged), as Blender's Hue/Saturation/Value node, and opacity. In the drawdoo file: `picture` (file,
+w, h, padlocks, hsv, opacity, source), looks_like "a picture (pictures/x.png, 800 x 600 pixels, from ...) shown ...",
+and each child of a picture gets `derived.in_picture`: its points in the picture's own pixels (exact whatever the
+picture's place, size and turn). CapsLock+P: the screen as a picture covering the desktop, the bottom layer, not
+selectable, new objects parented to it.
+
+**Parenting.** T: the objects with a selected point become children of the active point's object (centre to centre;
+one parent each, never an object's own ancestor). A parent moved, turned or scaled whole takes its children along
+exactly; a parent whose shape changed takes them by its centre. Alt+T: the selected objects lose their parent and
+children. Tab+T: the dotted lines (editing layer only) on or off; grey, grey-green with bigger dots when the parent has
+the active point. Files: `parent` on the child; `derived.parent_name`.
+
+**Settings of new objects (F4).** A kind is what an object was created as. Stored per kind: rectangles, squares and
+pictures: thickness and curvature (averages of all points), colour (and inside), corners (even when at least half
+are); lines and free-hand lines: thickness of the ends and of the middle points, colour; arrows: start, middle and
+head thickness and curvature, colour; points: nothing. "All points" counts as "middle points" across kinds; a setting
+an object does not store is left. A new object starts from its kind's defaults; with 3 on for its kind (default on) it
+copies the last altered or created object of its kind; with 4 on (default on) the last altered or created object of
+any kind, as far as both store the setting (a picture that is not selectable is not counted). 1 / 2: the active
+object's settings as its kind's defaults / every kind's (hover: a note when copying would overwrite them). The slider
+varies each new colour from the kind's last colour. R twice: everything as Drawdoo came.
+
+**Also.** The wheel while dragging several points (or one middle point): their curvature (one line end: its segment
+bends). Ctrl pressed while drawing D or S: only the width or only the height changes (held to the axis from where Ctrl
+went down). Align menu: Z centre of the selected objects on the active point, X on the active object's centre. Whole
+objects never go more than half off the screen (their centre stays on it) when moved, turned, spread or aligned.
+Recodoos: Mindoo looks for drawdoos in idex folders too, logs the active window's place and size whenever they change
+(Drawdoo's own windows never count), and keeps Drawdoo's layers out of its window list.
 
 ## Files
 
@@ -197,7 +251,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (83 tests)
+cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (95 tests)
 pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
