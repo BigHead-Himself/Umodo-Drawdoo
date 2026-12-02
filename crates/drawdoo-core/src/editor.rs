@@ -2090,6 +2090,23 @@ impl Editor {
                 }
             }
         }
+        // A point is curved or rounded, never both: what made a rounded corner smooth (dissolving a neighbour,
+        // inserting beside it, its handles) leaves a roundness that rounds nothing; it goes.
+        if let Some(before) = &self.snap {
+            let now = self.now;
+            for o in &mut self.doc.objects {
+                if !o.points.iter().any(|p| p.round != [0.0; 2]) || before.iter().any(|b| b.id == o.id && b.points == o.points) {
+                    continue;
+                }
+                let can = geom::roundable(&o.gpts(), o.is_closed_shape());
+                for (p, ok) in o.points.iter_mut().zip(can) {
+                    if !ok && p.round != [0.0; 2] {
+                        p.round = [0.0; 2];
+                        p.modified = now;
+                    }
+                }
+            }
+        }
         let Some(before) = self.snap.take() else { return false };
         let (changes, order) = ops::diff(&before, &self.doc.objects);
         if changes.is_empty() && order.is_none() {
@@ -7539,10 +7556,12 @@ impl Editor {
             let mine = dragged.filter(|pt| o.points.iter().any(|q| q.id == *pt));
             if mine.is_some() || showing {
                 let hs = geom::handle_points(&g, closed);
+                // A rounded corner shows ticks instead; a roundness that rounds nothing (a smooth point) hides nothing.
+                let arcs = geom::arcs(&g, closed);
                 for (i, q) in o.points.iter().enumerate() {
                     // Within 70 px of the point or of one of its handles' tips.
                     let close = q.p().dist(c).min(hs[i].0.dist(c)).min(hs[i].1.dist(c)) <= near;
-                    if q.round != [0.0; 2] || !(mine == Some(q.id) || (showing && close)) {
+                    if arcs[i].is_some() || !(mine == Some(q.id) || (showing && close)) {
                         continue;
                     }
                     let prev = if i > 0 { Some(i - 1) } else if closed { Some(n - 1) } else { None };

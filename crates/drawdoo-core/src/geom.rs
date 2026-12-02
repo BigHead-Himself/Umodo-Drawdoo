@@ -606,6 +606,18 @@ pub fn pieces(pts: &[GPt], closed: bool) -> Vec<Seg> {
     out
 }
 
+/// Per point, whether a roundness can round it: a middle point that is a corner (sharp, or with broken
+/// handles), not smooth and not pinched. Elsewhere a roundness does nothing (and shows nothing).
+pub fn roundable(pts: &[GPt], closed: bool) -> Vec<bool> {
+    let n = pts.len();
+    let cyc = closed && n >= 3;
+    if n < 3 {
+        return vec![false; n];
+    }
+    let hs = handle_points(pts, closed);
+    (0..n).map(|i| is_middle(i, n, cyc) && !(pts[i].handles.is_none() && pts[i].curv < 0.0) && is_corner(pts[i].p, hs[i])).collect()
+}
+
 /// The rounded corners' arcs of an object, per point.
 pub fn arcs(pts: &[GPt], closed: bool) -> Vec<Option<Arc>> {
     let hs = handle_points(pts, closed);

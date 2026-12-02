@@ -211,3 +211,12 @@ Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build,
       context has at most 13 tips, which fit in 2 lines. So 2 (44 px).
 - [x] The cheat sheet checked against the tips and the code; the missing keys added.
 
+
+## "No handle visible" (user, 2026-12-02)
+
+- [x] square-2's selected point (id 5) showed no handles: it kept a roundness from when it was a rounded corner,
+      but a dissolve beside it gave it curvature 0.8 and an insert beside it pinned its handles: a smooth point,
+      which the roundness cannot round (no arc, no ticks), and handles were hidden for any point with a roundness.
+      Now handles hide only where the corner is actually rounded (`geom::arcs`), and every operation drops a
+      roundness that rounds nothing from the objects it changed (`geom::roundable`, in `commit`). Test with the
+      object from the file (`tests/no_handle_square.json`).

@@ -453,3 +453,36 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
     click(&mut e, Btn::L);
     assert!(e.cheat);
 }
+
+/// The user's "No handle visible" drawdoo: square-2's point 5 had a roundness left from before a dissolve and
+/// an insert made it smooth (curvature 0.8, handles set by hand): the roundness rounded nothing and hid its
+/// handles. Its handles show; the next change to the object takes that roundness away.
+#[test]
+fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change() {
+    let o: drawdoo_core::model::Object = serde_json::from_str(include_str!("no_handle_square.json")).unwrap();
+    let mut doc = Doc::new(1, "No handle visible".into(), 0, Space::default());
+    doc.ids.next_object = 10;
+    doc.ids.next_point = 100;
+    doc.objects.push(o);
+    let mut e = Editor::new(doc, Vec::new(), Config::default());
+    e.now = 1_000_000;
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    let p5 = e.doc.objects[0].points.iter().find(|p| p.id == 5).unwrap().p();
+    assert!(e.doc.objects[0].points.iter().find(|p| p.id == 5).unwrap().round != [0.0; 2]);
+    mv(&mut e, p5.x + 20.0, p5.y + 20.0);
+    tap(&mut e, vk::LWIN);
+    let shown = e.grips().handles.iter().filter(|h| h.0.dist(p5) < 0.5).count();
+    assert_eq!(shown, 2, "point 5's handles");
+    // Moved: the roundness that rounded nothing goes.
+    mv(&mut e, p5.x, p5.y);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, p5.x + 10.0, p5.y);
+    mv(&mut e, p5.x + 20.0, p5.y);
+    btn(&mut e, Btn::L, false);
+    let q = e.doc.objects[0].points.iter().find(|p| p.id == 5).unwrap();
+    assert_eq!(q.round, [0.0; 2]);
+    assert!(q.handles.is_some(), "its handles stay");
+    // Point 7, a real rounded corner, keeps its roundness.
+    assert!(e.doc.objects[0].points.iter().find(|p| p.id == 7).unwrap().round != [0.0; 2]);
+}
