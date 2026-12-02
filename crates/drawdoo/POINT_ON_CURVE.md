@@ -142,3 +142,11 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
   px, alpha 0, curvature 0, roundness 0. Pictures take thickness only from pictures (stored::for_new).
   hooks: G (0x47) is used. 75 editor tests pass.
   TODO: cheat sheet / README / STATUS docs; E scaling roundness reach; try it live (`run`).
+- commit 6-7: cheat sheet / README ("Since 2026-12-01" section) / STATUS (eighth round, decisions); 2 held with
+  ticks selected sets those sides (`Bar.ticks`). 36 core + 76 editor tests pass; `drawdoo` builds. Branch pushed
+  to origin/drawdoo-point-on-curve.
+- State: every item above is implemented and unit-tested in the editor; NOT tried live: the LWin hook
+  (SendInput replay), Space+G / G screen grab, bake to Clip (offscreen Skia), distorted Clip drawing (triangle
+  fan: creases on strong distortion; subdivide if it shows), Mirror/Edge tiling, the grips layer's redraw area.
+  Small leftovers: E (scale bar) does not scale roundness reaches (px) with the shape; a selected handle's point
+  mark is not forced visible (its handles are).
