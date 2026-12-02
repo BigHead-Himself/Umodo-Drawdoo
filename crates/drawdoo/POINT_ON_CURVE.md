@@ -198,3 +198,4 @@ Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build,
         `Editor::screens` set by the host).
 
 - 2026-12-02: round 2 handed off (persist): C:/Users/Anon/claude-persist/handoffs/2026-12-02_000211_5954138a.md
+- 2026-12-02: round 2 done in a continuation (commit f4d55fc), installed with tools/drawdoo-install.ps1; not tried live yet.
