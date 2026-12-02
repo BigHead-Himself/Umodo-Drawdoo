@@ -262,6 +262,7 @@ pub use crate::stored::{Defaults, Group, Stored, stored_of, vary_color};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelMode {
     Curvature,
+    Roundness,
     Thickness,
     Hue,
     Scale,
@@ -272,8 +273,9 @@ impl WheelMode {
     fn of_key(k: u16) -> Option<WheelMode> {
         Some(match k {
             vk::K1 => WheelMode::Curvature,
-            vk::K2 => WheelMode::Thickness,
-            vk::K3 => WheelMode::Hue,
+            vk::K2 => WheelMode::Roundness,
+            vk::K3 => WheelMode::Thickness,
+            vk::K4 => WheelMode::Hue,
             vk::E => WheelMode::Scale,
             vk::R => WheelMode::Rotate,
             _ => return None,
@@ -282,6 +284,7 @@ impl WheelMode {
     fn word(self) -> &'static str {
         match self {
             WheelMode::Curvature => "curvature",
+            WheelMode::Roundness => "roundness",
             WheelMode::Thickness => "thickness",
             WheelMode::Hue => "hue",
             WheelMode::Scale => "size",
@@ -692,6 +695,7 @@ enum L {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BarKind {
     Curvature,
+    Roundness,
     Thickness,
     Rotate,
     Scale,
@@ -714,7 +718,15 @@ struct Bar {
     pts: Vec<(Id, V, f64)>,
     pivot: V,
     various: bool,
+    /// 2 pressed: shown only once held (`HOLD_MS`) or moved; let go before that, a tap (even / free).
+    pending: Option<i64>,
+    /// R or E with one point selected: its object as it was (its handles turn or scale, or, rounded, its
+    /// roundness scales).
+    single: Option<(Id, usize, Vec<GPt>)>,
 }
+
+/// How long a key must be held before its bar shows (a quicker tap does the key's tap job).
+const HOLD_MS: i64 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BatchAct {
@@ -753,7 +765,8 @@ enum Gesture {
     /// `round`: the corners' roundness (the bar's fraction: the wheel's own job); `curv`: their curvature (1's
     /// wheel job); `k`, `angle`: the wheel's size and turn jobs (E, R), on top of what the pointer gives;
     /// `even`: even roundness (2 switches it).
-    Rect { main: Main, square: bool, from_centre: bool, start: V, round: f64, curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool },
+    /// `sides`: how many points (V and the wheel: 3 a triangle, 4, 5 a pentagon...).
+    Rect { main: Main, square: bool, from_centre: bool, start: V, round: f64, curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
@@ -1279,11 +1292,21 @@ impl Editor {
     /// When `tick` has something to do (Unix ms): nothing waits on a timer now (Shift+X goes with the
     /// wheel).
     pub fn next_tick(&self) -> Option<i64> {
-        None
+        match &self.gesture {
+            Gesture::Popup { bar, .. } => bar.pending.map(|t0| t0 + HOLD_MS),
+            _ => None,
+        }
     }
 
     /// Timers (the host calls it when `next_tick` comes).
     pub fn tick(&mut self) {
+        let now = self.now;
+        if let Gesture::Popup { bar, .. } = &mut self.gesture {
+            if bar.pending.is_some_and(|t0| now >= t0 + HOLD_MS) {
+                bar.pending = None;
+                self.dirty = true;
+            }
+        }
         self.sync_relative();
     }
 
@@ -1344,17 +1367,22 @@ impl Editor {
         match kind {
             BarKind::Thickness => ((v0 / self.scale - self.cfg.min_thickness) / (self.cfg.max_thickness - self.cfg.min_thickness)).clamp(0.0, 1.0),
             BarKind::Curvature => ((v0 + 1.0) / 2.0).clamp(0.0, 1.0),
+            BarKind::Roundness => v0.clamp(0.0, 1.0),
             _ => v0.clamp(0.0, 1.0),
         }
     }
 
     pub fn popup(&self) -> Option<PopupView> {
         let Gesture::Popup { bar, .. } = &self.gesture else { return None };
+        if bar.pending.is_some() {
+            return None;
+        }
         let df = bar.f - bar.f0;
         let marks = if bar.various { bar.pts.iter().map(|(_, _, v0)| (self.bar_norm(bar.kind, *v0) + df).clamp(0.0, 1.0)).collect() } else { Vec::new() };
         let f = bar.f.clamp(0.0, 1.0);
         let (title, label) = match bar.kind {
             BarKind::Curvature => ("Curvature", if bar.various { "Various".into() } else { format!("{:.2}", 2.0 * f - 1.0) }),
+            BarKind::Roundness => ("Roundness", if bar.various { "Various".into() } else { format!("{f:.2}") }),
             BarKind::Thickness => (
                 "Thickness",
                 if bar.various {
@@ -1364,8 +1392,8 @@ impl Editor {
                     format!("{t:.1}")
                 },
             ),
-            BarKind::Rotate => ("Rotate", format!("{:+.0}°", (f - 0.5) * 360.0)),
-            BarKind::Scale => ("Scale", format!("×{:.2}", 3f64.powf((f - 0.5) * 2.0))),
+            BarKind::Rotate => (if bar.single.is_some() { "Turn handles" } else { "Rotate" }, format!("{:+.0}°", (f - 0.5) * 360.0)),
+            BarKind::Scale => (if bar.single.is_some() { "Scale handles" } else { "Scale" }, format!("×{:.2}", 3f64.powf((f - 0.5) * 2.0))),
         };
         Some(PopupView { x: bar.x, top: bar.top, h: bar.h, marks, pointer: f, title: title.into(), label })
     }
@@ -1608,6 +1636,29 @@ impl Editor {
 
     fn sz(&self, x: f64) -> f64 {
         x * self.scale
+    }
+
+    /// A point's roundness as the bar's fraction (0..1; the mean of its two sides).
+    fn round_fraction(&self, pt: Id) -> f64 {
+        let Some((oi, pi)) = self.doc.locate(pt) else { return 0.0 };
+        let o = &self.doc.objects[oi];
+        let g = o.gpts();
+        let c = o.is_closed_shape();
+        (geom::fraction_of(&g, c, pi, 0) + geom::fraction_of(&g, c, pi, 1)) / 2.0
+    }
+
+    /// Sets a point's roundness from the bar's fraction (both sides; an end has none).
+    fn set_round_fraction(&mut self, pt: Id, f: f64) {
+        let now = self.now;
+        let Some((oi, pi)) = self.doc.locate(pt) else { return };
+        let o = &mut self.doc.objects[oi];
+        let g = o.gpts();
+        let r = geom::reach_of(&g, o.is_closed_shape(), pi, f);
+        if o.points[pi].round != r {
+            o.points[pi].round = r;
+            o.points[pi].modified = now;
+            o.modified = now;
+        }
     }
 
     /// Keeps p on the X or Y axis through `origin` while Ctrl is held (Ctrl
@@ -1923,16 +1974,15 @@ impl Editor {
         }
         if let Some(m) = WheelMode::of_key(k) {
             if self.wheel_modes_apply() {
-                self.switch_wheel_mode(k, m);
+                // 2 while the wheel already does roundness (D and S do by default): even / free instead.
+                let rounding = self.wheel_mode == Some(WheelMode::Roundness) || (self.wheel_mode.is_none() && matches!(self.gesture, Gesture::Rect { .. }));
+                if m == WheelMode::Roundness && rounding && self.even_applies() {
+                    self.toggle_even_gesture();
+                } else {
+                    self.switch_wheel_mode(k, m);
+                }
                 return;
             }
-        }
-        if k == vk::K4 && self.busy() {
-            // 4 during a gesture: the new object's corners, or the selected points'.
-            if self.even_applies() {
-                self.toggle_even_gesture();
-            }
-            return;
         }
         if k == vk::OEM3 {
             self.vkc0_alone = !self.busy() && matches!(self.ui, Ui::None | Ui::Align(_));
@@ -1946,6 +1996,10 @@ impl Editor {
             return;
         }
         if is_leading(k) {
+            if is_shift(k) && matches!(self.gesture, Gesture::Rect { .. }) {
+                let c = self.cursor;
+                self.gesture_move(c);
+            }
             if is_ctrl(k) && self.busy() {
                 if self.ctrl_at.is_none() {
                     self.ctrl_at = Some(self.cursor);
@@ -1986,6 +2040,10 @@ impl Editor {
                 }
             }
             return;
+        }
+        if is_shift(k) && matches!(self.gesture, Gesture::Rect { .. }) {
+            let c = self.cursor;
+            self.gesture_move(c);
         }
         if is_ctrl(k) && self.busy() {
             // Ctrl that was part of the press (Ctrl+LButton) is let go: from now on Ctrl holds the axis.
@@ -2206,11 +2264,18 @@ impl Editor {
                 again = true;
             }
 
+            Gesture::Rect { sides, .. } if self.held.contains(&vk::V) => {
+                // V held: how many points (3 a triangle ... 12).
+                let n = (*sides as f64 + notches.signum() * notches.abs().round().max(1.0)).clamp(3.0, 12.0) as usize;
+                *sides = n;
+                again = true;
+            }
             Gesture::Rect { round, .. } => {
                 *round = (*round + notches * curv_step).clamp(0.0, 1.0);
                 again = true;
             }
             Gesture::Popup { bar, .. } => {
+                bar.pending = None;
                 let step = if bar.kind == BarKind::Thickness { thick_step } else { 1.0 / 30.0 };
                 bar.f = (bar.f + notches * step).clamp(bar.lo, bar.hi);
                 // The pointer's own (unheld) height follows, so moving on from here starts here.
@@ -2310,7 +2375,7 @@ impl Editor {
             self.touched(o);
             self.add_dynamic(o);
         }
-        self.toast(if to { "Even corners: both sides of a point round alike (4 again: free)" } else { "Free corners: each side rounds by its own length (4 again: even)" }, 1600);
+        self.toast(if to { "Even roundness: both sides of a corner round alike (2 again: free)" } else { "Free roundness: each side of a corner rounds by itself (2 again: even)" }, 1600);
         let c = self.cursor;
         self.gesture_move(c);
         self.dirty = true;
@@ -2320,7 +2385,7 @@ impl Editor {
     /// even when one of them was free).
     fn toggle_even_selected(&mut self) {
         if self.sel.is_empty() {
-            self.toast("Select points first: 4 switches their corners between free and even", 1600);
+            self.toast("Select points first: 2 tapped switches their roundness between free and even", 1600);
             return;
         }
         let to = !self.sel.iter().all(|id| self.point(*id).is_some_and(|p| p.even));
@@ -2354,6 +2419,7 @@ impl Editor {
             vk::K1 => "1",
             vk::K2 => "2",
             vk::K3 => "3",
+            vk::K4 => "4",
             vk::E => "E",
             _ => "R",
         };
@@ -2411,6 +2477,16 @@ impl Editor {
                     }
                 }
             }
+            WheelMode::Roundness => {
+                if let Gesture::Rect { round, .. } = &mut self.gesture {
+                    *round = (*round + notches * step).clamp(0.0, 1.0);
+                } else {
+                    for id in &pts {
+                        let f = (self.round_fraction(*id) + notches * step).clamp(0.0, 1.0);
+                        self.set_round_fraction(*id, f);
+                    }
+                }
+            }
             WheelMode::Thickness => {
                 for id in &pts {
                     if let Some(p) = self.point_mut(*id) {
@@ -2459,8 +2535,8 @@ impl Editor {
         let sel_pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let sel_c = if sel_pts.is_empty() { v(0.0, 0.0) } else { sel_pts.iter().fold(v(0.0, 0.0), |a, p| a + p.1) * (1.0 / sel_pts.len() as f64) };
         match self.gesture.clone() {
-            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: k0, angle: a0, even } => {
-                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even };
+            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: k0, angle: a0, even, sides } => {
+                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even, sides };
             }
             Gesture::Extend { main, obj, at_start, new_pt, mid, notches, .. } => {
                 if sel_pts.len() < 2 {
@@ -2656,6 +2732,9 @@ impl Editor {
     fn main_down(&mut self, m: Main) {
         self.space_at = None;
         if self.busy() {
+            if self.creating() {
+                self.creating_down(m);
+            }
             return;
         }
         if matches!(m, Main::Btn(_)) {
@@ -2739,8 +2818,9 @@ impl Editor {
         if c.vkc0 {
             match l {
                 L::K1 => self.copy_from_active("curvature"),
-                L::K2 => self.copy_from_active("thickness"),
-                L::K3 => self.copy_from_active("colour"),
+                L::K2 => self.copy_from_active("roundness"),
+                L::K3 => self.copy_from_active("thickness"),
+                L::K4 => self.copy_from_active("colour"),
                 _ => {}
             }
             return;
@@ -2802,9 +2882,9 @@ impl Editor {
             L::S => self.begin_rect(m, true, true),
             L::X => self.begin_delete(m, DelMode::Points),
             L::K1 => self.begin_popup(m, BarKind::Curvature, false),
-            L::K2 => self.begin_popup(m, BarKind::Thickness, false),
-            L::K3 => self.open_color_panel(),
-            L::K4 => self.toggle_even_selected(),
+            L::K2 => self.begin_popup(m, BarKind::Roundness, false),
+            L::K3 => self.begin_popup(m, BarKind::Thickness, false),
+            L::K4 => self.open_color_panel(),
             L::T => self.parent_to_active(),
             L::P => self.effects.push(Effect::PastePicture),
             L::R => self.begin_popup(m, BarKind::Rotate, false),
@@ -2836,7 +2916,36 @@ impl Editor {
 
     fn main_up(&mut self, m: Main) {
         if self.gesture.main() == Some(m) {
+            if self.creating() {
+                // Creating stays on when its key or button goes up: an Lmouse click ends it.
+                return;
+            }
             self.finish_gesture();
+        }
+    }
+
+    /// An object is being created (LButton or A on the empty screen, S, D, Q, Z): it goes on until an
+    /// Lmouse click, whatever keys are let go.
+    pub fn creating(&self) -> bool {
+        matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. })
+    }
+
+    /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square.
+    fn creating_down(&mut self, m: Main) {
+        match m {
+            Main::Btn(Btn::L) => self.finish_gesture(),
+            Main::Key(k) if k == vk::S || k == vk::D => {
+                let to_square = k == vk::S;
+                if let Gesture::Rect { square, .. } = &mut self.gesture {
+                    if *square != to_square {
+                        *square = to_square;
+                        self.toast(if to_square { "A square (D: a rectangle again)" } else { "A rectangle (S: a square again)" }, 1200);
+                        let c = self.cursor;
+                        self.gesture_move(c);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -3071,7 +3180,7 @@ impl Editor {
         let st = self.settings_for(if square { Group::Square } else { Group::Rect }, self.doc.ids.next_object);
         let round = st.round.unwrap_or(self.cfg.rect_curvature);
         let curv = st.curv_mid.unwrap_or(0.0);
-        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true) };
+        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true), sides: 4 };
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -3256,6 +3365,7 @@ impl Editor {
 
     fn gesture_move(&mut self, p: V) {
         let now = self.now;
+        let scale = self.scale;
         let drag = self.sz(self.cfg.drag_start);
         let step = self.cfg.handle_step;
         if let Some(h) = self.space_move {
@@ -3329,6 +3439,14 @@ impl Editor {
                 return;
             }
             Gesture::Popup { bar, .. } => {
+                if let Some(t0) = bar.pending {
+                    // Held still and not long yet: a tap may still come. Moved: the bar shows.
+                    let start = v(bar.x, bar.top + (1.0 - bar.f0) * bar.h);
+                    if p.dist(start) < 4.0 * scale && now < t0 + HOLD_MS {
+                        return;
+                    }
+                    bar.pending = None;
+                }
                 // The pointer's own height may pass the bar's ends while values are left to move;
                 // the pointer shown stays on the bar (`sync_relative`).
                 bar.x = p.x;
@@ -3479,7 +3597,9 @@ impl Editor {
                 }
                 self.gesture = Gesture::Arrow { main, start, obj, notches, even };
             }
-            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k, angle, even } => {
+            Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides } => {
+                // Shift held: a square becomes a rectangle and a rectangle a square, for as long as it is held.
+                let square = square0 != self.shift();
                 // Ctrl pressed while drawing: the scaling held to the X or Y axis through where it went down.
                 let p = match self.ctrl_at {
                     Some(a) if self.ctrl() && !self.combo.ctrl => {
@@ -3498,7 +3618,7 @@ impl Editor {
                     o.fill = self.new_fill_of(&st, id);
                     o.closed = true;
                     let t = self.sz(st.thick_mid.unwrap_or(self.cfg.thickness));
-                    for _ in 0..4 {
+                    for _ in 0..sides {
                         let pt = self.new_point(start, t, curv, even);
                         o.points.push(pt);
                     }
@@ -3521,9 +3641,21 @@ impl Editor {
                     };
                     // The wheel's size and turn (E, R) about its centre.
                     let ctr = v((l + r) / 2.0, (t + b) / 2.0);
-                    let corners = [v(l, t), v(r, t), v(r, b), v(l, b)].map(|c| ctr + (c - ctr).rotate(angle) * k);
+                    let corners: Vec<V> = polygon_in(l, t, r, b, sides, square).into_iter().map(|c| ctr + (c - ctr).rotate(angle) * k).collect();
+                    // V and the wheel changed how many points it has: as many as it needs now.
+                    let have = self.doc.get(id).map(|o| o.points.len()).unwrap_or(sides);
+                    if have != sides {
+                        let t0 = self.doc.get(id).and_then(|o| o.points.first()).map(|x| x.thickness).unwrap_or(self.cfg.thickness);
+                        let extra: Vec<Point> = (have..sides).map(|_| self.new_point(start, t0, curv, even)).collect();
+                        if let Some(o) = self.doc.get_mut(id) {
+                            o.points.truncate(sides);
+                            o.points.extend(extra);
+                        }
+                        let ids: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|x| x.id).collect()).unwrap_or_default();
+                        self.select_only(&ids, None);
+                    }
                     if let Some(o) = self.doc.get_mut(id) {
-                        for (pt, c) in o.points.iter_mut().zip(corners) {
+                        for (pt, c) in o.points.iter_mut().zip(corners.iter().copied()) {
                             pt.set(c);
                             pt.curvature = curv;
                             pt.even = even;
@@ -3544,7 +3676,7 @@ impl Editor {
                     }
                     self.touched(id);
                 }
-                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k, angle, even };
+                self.gesture = Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides };
             }
             _ => {}
         }
@@ -3641,15 +3773,20 @@ impl Editor {
                     self.snap = None;
                 }
             },
-            Gesture::Rect { square, round, curv, obj, even, .. } => match obj {
+            Gesture::Rect { square, round, curv, obj, even, sides, .. } => match obj {
                 Some(id) => {
+                    let square = square != self.shift();
                     // Rounded all the way: a square is a circle, a rectangle with free corners an ellipse (with even
                     // ones a stadium, still a rectangle).
-                    let kind = match (square, round >= 0.999 && curv.abs() < 1e-9 && (square || !even)) {
-                        (true, true) => Kind::Circle,
-                        (true, false) => Kind::Square,
-                        (false, true) => Kind::Ellipse,
-                        (false, false) => Kind::Rectangle,
+                    let kind = match (sides, square, round >= 0.999 && curv.abs() < 1e-9 && (square || !even)) {
+                        (3, _, _) => Kind::Triangle,
+                        (5, _, _) => Kind::Pentagon,
+                        (6, _, _) => Kind::Hexagon,
+                        (4, true, true) => Kind::Circle,
+                        (4, true, false) => Kind::Square,
+                        (4, false, true) => Kind::Ellipse,
+                        (4, false, false) => Kind::Rectangle,
+                        _ => Kind::Polygon,
                     };
                     if let Some(o) = self.doc.get_mut(id) {
                         o.kind = kind;
@@ -3721,10 +3858,20 @@ impl Editor {
                 }
                 self.fix_selection();
             }
+            Gesture::Popup { bar, .. } if bar.pending.is_some() => {
+                // 2 tapped (let go before its bar showed): even / free roundness instead.
+                self.restore();
+                self.end_gesture();
+                self.toggle_even_selected();
+                return;
+            }
             Gesture::Popup { bar, .. } => {
                 let (action, what) = match bar.kind {
                     BarKind::Curvature => ("curvature", "set the curvature of"),
+                    BarKind::Roundness => ("roundness", "set the roundness of"),
                     BarKind::Thickness => ("thickness", "set the thickness of"),
+                    BarKind::Rotate if bar.single.is_some() => ("handles", "turned the handles of"),
+                    BarKind::Scale if bar.single.is_some() => ("handles", "scaled the handles of"),
                     BarKind::Rotate => ("rotated", "rotated"),
                     BarKind::Scale => ("scaled", "scaled"),
                 };
@@ -3989,7 +4136,15 @@ impl Editor {
         let pts: Vec<(Id, V, f64)> = self
             .sel
             .iter()
-            .filter_map(|id| self.point(*id).map(|p| (*id, p.p(), if kind == BarKind::Thickness { p.thickness } else { p.curvature })))
+            .filter_map(|id| {
+                let p = self.point(*id)?;
+                let v0 = match kind {
+                    BarKind::Thickness => p.thickness,
+                    BarKind::Roundness => self.round_fraction(*id),
+                    _ => p.curvature,
+                };
+                Some((*id, p.p(), v0))
+            })
             .collect();
         if pts.is_empty() {
             self.snap = None;
@@ -4005,8 +4160,19 @@ impl Editor {
                 let mean = pts.iter().map(|p| tn(p.2)).sum::<f64>() / pts.len() as f64;
                 (mean, pts.iter().any(|p| (p.2 - pts[0].2).abs() > 1e-6))
             }
+            BarKind::Roundness => {
+                let mean = pts.iter().map(|p| p.2.clamp(0.0, 1.0)).sum::<f64>() / pts.len() as f64;
+                (mean, pts.iter().any(|p| (p.2 - pts[0].2).abs() > 1e-6))
+            }
             _ => (0.5, false),
         };
+        // R or E with one point selected (not round the active point): that point's handles.
+        let single = if matches!(kind, BarKind::Rotate | BarKind::Scale) && !around_active && pts.len() == 1 {
+            self.doc.locate(pts[0].0).map(|(oi, pi)| (self.doc.objects[oi].id, pi, self.doc.objects[oi].gpts()))
+        } else {
+            None
+        };
+        let pending = (kind == BarKind::Roundness && matches!(m, Main::Key(_))).then_some(self.now);
         let pivot = if around_active {
             self.active.and_then(|a| self.point(a)).map(|p| p.p()).unwrap_or(self.cursor)
         } else {
@@ -4039,21 +4205,52 @@ impl Editor {
             pts.iter().filter_map(|p| self.owner(p.0)).filter(|o| seen.insert(*o)).collect::<Vec<_>>()
         };
         self.set_dynamic(objs);
-        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, lo, hi, pts, pivot, various } };
+        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, lo, hi, pts, pivot, various, pending, single } };
         self.dirty = true;
     }
 
     fn apply_bar(&mut self) {
         let Gesture::Popup { bar, .. } = &self.gesture else { return };
         let bar = bar.clone();
+        let now = self.now;
+        if let Some((obj, i, g0)) = &bar.single {
+            // One point: its handles turn or scale (a rounded corner: its roundness scales).
+            let Some(o) = self.doc.get_mut(*obj) else { return };
+            let closed = o.is_closed_shape();
+            let mut g = g0.clone();
+            let rounded = g[*i].round[0] > 0.0 || g[*i].round[1] > 0.0;
+            match bar.kind {
+                BarKind::Scale if rounded => {
+                    let k = 3f64.powf((bar.f - 0.5) * 2.0);
+                    g[*i].round = [g0[*i].round[0] * k, g0[*i].round[1] * k];
+                }
+                BarKind::Rotate | BarKind::Scale if !rounded => {
+                    let hs = geom::handle_points(&g, closed);
+                    let p = g[*i].p;
+                    let (a, k) = if bar.kind == BarKind::Rotate { (-(bar.f - 0.5) * std::f64::consts::TAU, 1.0) } else { (0.0, 3f64.powf((bar.f - 0.5) * 2.0)) };
+                    let win = p + (hs[*i].0 - p).rotate(a) * k;
+                    let wout = p + (hs[*i].1 - p).rotate(a) * k;
+                    geom::pin(&mut g, closed, *i, Some(win), Some(wout));
+                }
+                _ => {}
+            }
+            if let Some(pt) = o.points.get_mut(*i) {
+                pt.take(&g[*i]);
+                pt.modified = now;
+            }
+            o.modified = now;
+            let id = *obj;
+            self.touched(id);
+            return;
+        }
         let (tmin, tmax) = (self.sz(self.cfg.min_thickness), self.sz(self.cfg.max_thickness));
         let span = self.sz(self.cfg.max_thickness - self.cfg.min_thickness);
         let df = bar.f - bar.f0;
-        let now = self.now;
         for (id, p0, v0) in &bar.pts {
             let Some(pt) = self.point_mut(*id) else { continue };
             match bar.kind {
                 BarKind::Curvature => pt.curvature = (v0 + 2.0 * df).clamp(-1.0, 1.0),
+                BarKind::Roundness => {}
                 BarKind::Thickness => {
                     pt.thickness = if bar.various { (v0 + df * span).clamp(tmin, tmax) } else { tmin + bar.f.clamp(0.0, 1.0) * (tmax - tmin) };
                 }
@@ -4067,6 +4264,12 @@ impl Editor {
                 }
             }
             pt.modified = now;
+        }
+        if bar.kind == BarKind::Roundness {
+            for (id, _, v0) in &bar.pts {
+                let f = if bar.various { (v0 + df).clamp(0.0, 1.0) } else { bar.f.clamp(0.0, 1.0) };
+                self.set_round_fraction(*id, f);
+            }
         }
         for id in self.dynamic.clone() {
             if let Some(o) = self.doc.get_mut(id) {
@@ -4225,7 +4428,12 @@ impl Editor {
                 let objs = e.selected_objects();
                 return Some(("copied-colour".into(), format!("copied the colour of the active object to {}", e.names(&objs))));
             }
+            let f = e.round_fraction(a);
             for id in e.sel.clone() {
+                if what == "roundness" {
+                    e.set_round_fraction(id, f);
+                    continue;
+                }
                 if let Some(p) = e.point_mut(id) {
                     if what == "curvature" { p.curvature = src.curvature } else { p.thickness = src.thickness }
                     p.modified = now;
@@ -6068,6 +6276,40 @@ fn describe_stored(s: &Stored) -> String {
         parts.push(if e { "even".into() } else { "free".into() });
     }
     parts.join(", ")
+}
+
+/// The points of a shape with `n` points drawn in the box l, t, r, b: 4 its corners (from the top left,
+/// clockwise); otherwise a regular polygon with a flat bottom (a triangle points up), filling the box (a
+/// square's box: kept regular, centred).
+fn polygon_in(l: f64, t: f64, r: f64, b: f64, n: usize, square: bool) -> Vec<V> {
+    if n == 4 {
+        return vec![v(l, t), v(r, t), v(r, b), v(l, b)];
+    }
+    let n = n.max(3);
+    let a0 = std::f64::consts::FRAC_PI_2 - std::f64::consts::PI / n as f64;
+    let unit: Vec<V> = (0..n).map(|i| v(0.0, 0.0) + v(1.0, 0.0).rotate(a0 + std::f64::consts::TAU * i as f64 / n as f64)).collect();
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for q in &unit {
+        x0 = x0.min(q.x);
+        y0 = y0.min(q.y);
+        x1 = x1.max(q.x);
+        y1 = y1.max(q.y);
+    }
+    let (uw, uh) = ((x1 - x0).max(1e-9), (y1 - y0).max(1e-9));
+    let (bw, bh) = (r - l, b - t);
+    let (sx, sy) = if square {
+        let k = (bw / uw).min(bh / uh);
+        (k, k)
+    } else {
+        (bw / uw, bh / uh)
+    };
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
+    let (ux, uy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut pts: Vec<V> = unit.iter().map(|q| v(cx + (q.x - ux) * sx, cy + (q.y - uy) * sy)).collect();
+    // Clockwise on the screen (y down), starting from the top.
+    let top = (0..n).min_by(|&i, &j| pts[i].y.total_cmp(&pts[j].y).then(pts[i].x.total_cmp(&pts[j].x))).unwrap_or(0);
+    pts.rotate_left(top);
+    pts
 }
 
 /// Whether the colour panel's column `col` is the inside (fill) one.

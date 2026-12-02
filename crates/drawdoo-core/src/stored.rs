@@ -48,7 +48,7 @@ impl Group {
             Kind::Point => Group::Point,
             Kind::Line | Kind::Shape => Group::Line,
             Kind::Arrow => Group::Arrow,
-            Kind::Rectangle | Kind::Ellipse => Group::Rect,
+            Kind::Rectangle | Kind::Ellipse | Kind::Triangle | Kind::Pentagon | Kind::Hexagon | Kind::Polygon => Group::Rect,
             Kind::Square | Kind::Circle => Group::Square,
             Kind::Free => Group::Free,
             Kind::Picture => Group::Picture,

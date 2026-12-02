@@ -30,7 +30,8 @@ fn btn(e: &mut Editor, b: Btn, down: bool) {
     e.input(Input::Button { b, down });
 }
 
-/// Presses at `a`, moves to `b` in steps, lets go.
+/// Presses at `a`, moves to `b` in steps, lets go; an object being created is then ended with a click
+/// (creating stays on when the key or button goes up).
 fn drag_btn(e: &mut Editor, b: Btn, a: (f64, f64), to: (f64, f64)) {
     mv(e, a.0, a.1);
     btn(e, b, true);
@@ -39,6 +40,15 @@ fn drag_btn(e: &mut Editor, b: Btn, a: (f64, f64), to: (f64, f64)) {
         mv(e, a.0 + (to.0 - a.0) * t, a.1 + (to.1 - a.1) * t);
     }
     btn(e, b, false);
+    end_creating(e);
+}
+
+/// An Lmouse click where the pointer is, if an object is being created.
+fn end_creating(e: &mut Editor) {
+    if e.creating() {
+        btn(e, Btn::L, true);
+        btn(e, Btn::L, false);
+    }
 }
 
 fn drag_key(e: &mut Editor, k: u16, a: (f64, f64), to: (f64, f64)) {
@@ -49,6 +59,7 @@ fn drag_key(e: &mut Editor, k: u16, a: (f64, f64), to: (f64, f64)) {
         mv(e, a.0 + (to.0 - a.0) * t, a.1 + (to.1 - a.1) * t);
     }
     key(e, k, false);
+    end_creating(e);
 }
 
 fn xy(e: &Editor, oi: usize) -> Vec<(f64, f64)> {
@@ -164,7 +175,7 @@ fn d_grows_a_rectangle_from_its_centre_and_the_wheel_makes_it_an_ellipse() {
     key(&mut e, vk::D, true);
     mv(&mut e, 600.0, 550.0);
     // D starts with even corners (full curvature: a stadium); 4 makes them free: the ellipse.
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     e.input(Input::Wheel { notches: 9.0 });
     key(&mut e, vk::D, false);
     let o = &e.doc.objects[0];
@@ -285,20 +296,20 @@ fn the_thickness_bar_follows_the_pointer_and_esc_puts_it_back() {
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
     drag_btn(&mut e, Btn::L, (100.0, 500.0), (300.0, 500.0));
     mv(&mut e, 600.0, 600.0);
-    key(&mut e, vk::K2, true);
+    key(&mut e, vk::K3, true);
     // The pointer's moves are swallowed and handed over as distances; the editor places the pointer.
     assert!(e.effects.contains(&Effect::Relative(true)));
     let bar = e.popup().unwrap();
     // Thickness 2 of 1..30: the pointer a 29th of the way up.
     assert!((bar.pointer - 1.0 / 29.0).abs() < 1e-9);
     mv(&mut e, 600.0, 600.0 - 300.0 * 8.0 / 29.0);
-    key(&mut e, vk::K2, false);
+    key(&mut e, vk::K3, false);
     assert!((e.doc.objects[0].points[1].thickness - 10.0).abs() < 1e-6);
     mv(&mut e, 600.0, 600.0);
-    key(&mut e, vk::K2, true);
+    key(&mut e, vk::K3, true);
     mv(&mut e, 600.0, 400.0);
     tap(&mut e, vk::ESC);
-    key(&mut e, vk::K2, false);
+    key(&mut e, vk::K3, false);
     assert!((e.doc.objects[0].points[1].thickness - 10.0).abs() < 1e-6);
     assert!(e.effects.contains(&Effect::Relative(false)));
 }
@@ -484,15 +495,15 @@ fn several_values_keep_moving_after_the_pointer_reaches_the_bar_end() {
     drag_btn(&mut e, Btn::L, (100.0, 500.0), (300.0, 500.0));
     // Thickness 2 at the start, 16 at the end.
     mv(&mut e, 300.0, 500.0);
-    key(&mut e, vk::K2, true);
+    key(&mut e, vk::K3, true);
     mv(&mut e, 300.0, 500.0 - 300.0 * 14.0 / 29.0);
-    key(&mut e, vk::K2, false);
+    key(&mut e, vk::K3, false);
     assert!((e.doc.objects[0].points[1].thickness - 16.0).abs() < 1e-6);
     key(&mut e, vk::LCTRL, true);
     tap(&mut e, vk::A);
     key(&mut e, vk::LCTRL, false);
     mv(&mut e, 800.0, 600.0);
-    key(&mut e, vk::K2, true);
+    key(&mut e, vk::K3, true);
     assert_eq!(e.popup().unwrap().label, "Various");
     // Far up: the pointer stops at the bar's top, the values go on until both are 30.
     for _ in 0..20 {
@@ -510,7 +521,7 @@ fn several_values_keep_moving_after_the_pointer_reaches_the_bar_end() {
     assert_eq!(e.popup().unwrap().pointer, 1.0);
     e.input(Input::Delta { dx: 0.0, dy: 300.0 * 6.0 / 29.0 });
     assert!(e.popup().unwrap().pointer < 1.0);
-    key(&mut e, vk::K2, false);
+    key(&mut e, vk::K3, false);
 }
 
 #[test]
@@ -863,10 +874,10 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     mv(&mut e, 600.0, 600.0);
     tap(&mut e, vk::F4);
     assert!(matches!(e.ui, Ui::Defaults(_)));
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     assert!(!e.defaults.copies_kind(Group::Rect));
     assert!(e.defaults.copies_kind(line), "only the active object's kind");
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     assert!(!e.defaults.copy_any);
     tap(&mut e, vk::F4);
     drag_key(&mut e, vk::D, (800.0, 800.0), (900.0, 860.0));
@@ -884,7 +895,7 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     assert_eq!(e.defaults_of(Group::Rect).thick_mid, Some(5.0));
     assert_eq!(e.defaults_of(Group::Square).thick_mid, fac(&e, Group::Square).thick_mid);
     // 2: every kind, as far as each stores the setting: a line's middle thickness, not its ends'.
-    tap(&mut e, vk::K2);
+    tap(&mut e, vk::K3);
     assert_eq!(e.defaults_of(line).thick_mid, Some(5.0));
     assert_eq!(e.defaults_of(line).thick_ends, fac(&e, line).thick_ends);
     assert_eq!(e.defaults_of(Group::Arrow).thick_mid, Some(5.0));
@@ -979,9 +990,9 @@ fn keys_while_extending_change_the_selected_points_and_4_their_corners() {
     mv(&mut e, 380.0, 130.0);
     mv(&mut e, 420.0, 160.0);
     // 2 tapped: the wheel thickens the selected points (the end it grew from and the new one).
-    tap(&mut e, vk::K2);
+    tap(&mut e, vk::K3);
     e.input(Input::Wheel { notches: 3.0 });
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     mv(&mut e, 440.0, 170.0);
     btn(&mut e, Btn::L, false);
     let o = &e.doc.objects[0];
@@ -1021,7 +1032,7 @@ fn key_4_switches_corners_and_d_starts_with_even_ones() {
     mv(&mut e, 500.0, 700.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 600.0, 730.0);
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     mv(&mut e, 700.0, 750.0);
     e.input(Input::Wheel { notches: 10.0 });
     key(&mut e, vk::D, false);
@@ -1030,7 +1041,7 @@ fn key_4_switches_corners_and_d_starts_with_even_ones() {
     assert_eq!(o.kind, drawdoo_core::model::Kind::Ellipse);
     // 4 with nothing under way: the selected points (all 4 corners of the ellipse), one operation.
     let n = e.history.ops.len();
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     assert!(e.doc.objects[1].points.iter().all(|p| p.even));
     assert_eq!(e.history.ops.len(), n + 1);
     assert_eq!(e.history.ops[n].action, "corners");
@@ -1038,7 +1049,7 @@ fn key_4_switches_corners_and_d_starts_with_even_ones() {
     mv(&mut e, 100.0, 900.0);
     key(&mut e, vk::Z, true);
     mv(&mut e, 200.0, 900.0);
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K2);
     mv(&mut e, 300.0, 920.0);
     key(&mut e, vk::Z, false);
     assert!(e.doc.objects[2].points.iter().all(|p| p.even));
@@ -1101,14 +1112,14 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
     // A line alone: one column.
     mv(&mut e, 900.0, 300.0);
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     let Ui::Color(p) = &e.ui else { panic!() };
     assert_eq!(p.cols.len(), 1);
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     // A rectangle: the line and its inside, see-through at first.
     drag_key(&mut e, vk::D, (600.0, 600.0), (700.0, 660.0));
     mv(&mut e, 900.0, 300.0);
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     let Ui::Color(p) = &e.ui else { panic!() };
     assert_eq!(p.cols.len(), 2);
     assert!(p.cols[1].fill && p.cols[1].hsva[3] == 0.0);
@@ -1194,7 +1205,7 @@ fn keys_while_drawing_give_the_wheel_another_job_and_again_take_it_back() {
     mv(&mut e, 500.0, 400.0);
     mv(&mut e, 600.0, 400.0);
     // 2: thickness, in proportion, of all its points.
-    tap(&mut e, vk::K2);
+    tap(&mut e, vk::K3);
     e.input(Input::Wheel { notches: 2.0 });
     let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
     assert_eq!(t, vec![2.42, 2.42]);
@@ -1220,7 +1231,7 @@ fn keys_while_drawing_give_the_wheel_another_job_and_again_take_it_back() {
     mv(&mut e, 900.0, 600.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 1000.0, 650.0);
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     e.input(Input::Wheel { notches: 3.0 });
     // E: bigger, about its centre.
     tap(&mut e, vk::E);
@@ -1240,9 +1251,9 @@ fn holding_a_key_while_dragging_points_changes_them_with_the_wheel_while_held() 
     // Press on the end, hold 2, wheel up once, let 2 go: back to the usual; the press became a drag.
     mv(&mut e, 300.0, 100.0);
     btn(&mut e, Btn::L, true);
-    key(&mut e, vk::K2, true);
+    key(&mut e, vk::K3, true);
     e.input(Input::Wheel { notches: 1.0 });
-    key(&mut e, vk::K2, false);
+    key(&mut e, vk::K3, false);
     // 2 let go: the wheel's usual job on a dragged end, bending its segment.
     e.input(Input::Wheel { notches: 1.0 });
     btn(&mut e, Btn::L, false);
@@ -1759,7 +1770,7 @@ fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
     mv(&mut e, 300.0, 300.0);
     let id = e.add_picture("pictures/a.png".into(), 200, 100, None, false).unwrap();
     mv(&mut e, 1000.0, 200.0);
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K4);
     let Ui::Color(p) = &e.ui else { panic!() };
     let col = p.cols.iter().position(|c| c.picture).expect("a picture column");
     assert!(!p.cols.iter().any(|c| c.fill), "no inside column for a picture");

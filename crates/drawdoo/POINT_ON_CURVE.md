@@ -53,16 +53,16 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
 
 ## Extra items (user, 2026-12-01)
 
-1. [ ] Keys: 1 curvature, 2 roundness (tap: even/free; hold: bar), 3 thickness, 4 colour; their combinations
+1. [x] Keys: 1 curvature, 2 roundness (tap: even/free; hold: bar), 3 thickness, 4 colour; their combinations
        move with them (vkC0+1..4 copy curvature/roundness/thickness/colour; wheel jobs during gestures
        1/2/3/4/E/R = curvature/roundness/thickness/hue/size/turn).
 2. [ ] Even ticks pale purple, free ticks pale orange.
 3. [ ] Automatic handles pale purple; non-automatic: pale orange handles and a pale orange border on the point.
-4. [ ] Creation is sticky: Lmouse (on empty), A, S, D, Q, Z pressed and released keep drawing; moving keeps
+4. [x] Creation is sticky: Lmouse (on empty), A, S, D, Q, Z pressed and released keep drawing; moving keeps
        moving/scaling; an Lmouse click ends it. Whatever relied on the key being held relies on "an object is
        being created".
-5. [ ] V held + wheel while creating a square/rectangle: number of points (triangle, pentagon, hexagon...).
-6. [ ] D during S creation: rectangle; S during D: square; Shift held: the other one while held.
+5. [x] V held + wheel while creating a square/rectangle: number of points (triangle, pentagon, hexagon...).
+6. [x] D during S creation: rectangle; S during D: square; Shift held: the other one while held.
 7. [ ] F1+q / F1+a / F1+z / F1+s / F1+d: what Lmouse-drag on empty screen creates (free-hand / line (default) /
        arrow / square / rectangle). F2+s / F2+d: flip from-centre vs from-corner for S / D (Space+S, Space+D).
 8. [ ] LAlt or LWin held + wheel where the wheel changes curvature or roundness: one side only (the handle
@@ -84,7 +84,7 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
        (picture from picture) still does.
 16. [ ] Ctrl+V: images or image files on the clipboard paste pictures (P no longer does); drawdoo objects
        paste objects; an idex folder merges into the current idex (the copied one untouched).
-17. [ ] Plain wheel changes curvature where it did, except while creating S/D: roundness, until 1/2/3/4/E/R
+17. [x] Plain wheel changes curvature where it did, except while creating S/D: roundness, until 1/2/3/4/E/R
        switches it.
 18. [ ] Pictures: scaling or dragging all points works; several (not all) points: distort (Clip mode, aspect
        ratio unlocked) instead of nothing; one point: distort instead of jumping scale.
@@ -102,3 +102,11 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
   NOT yet updated: 7 editor tests that assume the old rectangle/close behaviour (they will be rewritten with
   items 1 and 4); describe.rs looks_like still reads curvature for rectangles (should read roundness).
 - User (mid-turn): do not convert old drawdoos; discard them.
+- commit 2 (WIP): keys 1 curvature / 2 roundness (tap: even-free, held 250 ms or moved: the bar; `Bar.pending`,
+  `HOLD_MS`, `next_tick`) / 3 thickness / 4 colour; vkC0+1..4; wheel jobs 1..4/E/R (during a gesture, 2 when the
+  wheel already does roundness switches even/free); R/E with one point selected turn/scale its handles (a
+  rounded point: E scales its roundness) via `Bar.single`. Sticky creation: `creating()`, `creating_down()`
+  (Lmouse ends; S/D switch square/rectangle), `main_up` ignores the creation key; Shift held swaps
+  square/rectangle; V held + wheel: 3..12 points (`polygon_in`, kinds Triangle/Pentagon/Hexagon/Polygon).
+  Tests: helpers `drag_btn`/`drag_key` end creation with a click (`end_creating`); 22 editor tests still
+  encode old flows (manual btn/key sequences for creation, old rectangles, F, keys) -> TEST PASS TO DO.

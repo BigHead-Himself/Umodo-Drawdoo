@@ -80,6 +80,11 @@ pub enum Kind {
     Shape,
     /// A picture (P, CapsLock+P): a rectangle filled with an image file of the idex.
     Picture,
+    /// D or S with V and the wheel: 3, 5, 6 points, or more.
+    Triangle,
+    Pentagon,
+    Hexagon,
+    Polygon,
 }
 
 impl Kind {
@@ -95,6 +100,10 @@ impl Kind {
             Kind::Free => "free",
             Kind::Shape => "shape",
             Kind::Picture => "picture",
+            Kind::Triangle => "triangle",
+            Kind::Pentagon => "pentagon",
+            Kind::Hexagon => "hexagon",
+            Kind::Polygon => "polygon",
         }
     }
 }
