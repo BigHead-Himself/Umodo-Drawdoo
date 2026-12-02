@@ -41,6 +41,39 @@ zone (the green dot) all of that object's points show (6 px at least) and no oth
 zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
 point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
 
+**Since 2026-12-01 (branch drawdoo-point-on-curve)**, where the rows below say otherwise, this holds:
+
+- Points always lie on the curve, closed objects too. Each point has two handles, automatic (the circle through the
+  point and its neighbours, guarded at hairpins) unless set by hand. Inserting a point keeps every other segment;
+  F and Ctrl+F both close keeping the curve (only the closing segment is new).
+- Roundness rounds a corner with an arc and can be taken back: its two would-be points show as short ticks across
+  the curve (even: both sides alike, pale purple; free: each side by itself, pale orange). D and S use roundness
+  (wheel), not curvature; at 1 a square is a circle, a free rectangle an ellipse, an even one a stadium.
+- Keys: 1 curvature, 2 roundness (tapped: even / free; held: its bar), 3 thickness, 4 the colour panel; vkC0+1..4
+  copy them from the active point; while drawing 1/2/3/4/E/R give the wheel curvature / roundness / thickness / hue
+  / size / turn (2 again while the wheel rounds: even / free).
+- Creating (A, LButton, S, D, Q, Z, G; extending too) goes on after the key or button is let go; an LButton click
+  ends it. While drawing S / D: D / S swap square and rectangle, Shift held swaps them while held, V held with the
+  wheel gives 3 to 12 points (triangle, pentagon, hexagon, polygon). F1 with Q / A / Z / S / D: what an LButton drag on
+  the empty screen draws; F2 with S / D: S / D grow from a corner and Space+S / Space+D from the centre (again: back).
+- LWin tapped (or held): handles of the points near the pointer show (automatic pale purple; set by hand pale orange,
+  their points ringed pale orange). Drag a tip: the other turns with it; LWin+drag: alone (broken); LWin+click on a
+  point: aligned again, again: automatic; LWin+click on a tick: the corner becomes two points. LWin with a keyboard
+  key still reaches Windows (Win+D, Win+Shift+S). R / E with one point selected turn / scale its handles (a rounded
+  corner: E scales its roundness).
+- Ticks: click selects, drag or wheel sets that side's roundness (both if even), X takes it off. Alt+X on a rounded
+  corner makes it two points. LAlt or LWin with the wheel changes one side only (the side towards the pointer; D/S
+  being drawn: the horizontal sides). LAlt and a quick tap of 1 / 2 / 3 / 4 / E / R puts that setting back as the
+  object was made.
+- Pictures: RButton menu modes Clip (default: the image on its points; with the aspect ratio free, corners dragged
+  distort it), Mirror and Edge (the image stays in place; moving points shows mirrored tiles or edge pixels;
+  switching to Clip bakes what shows). G draws a rectangle that becomes a picture of the screen under it when the
+  click ends it (G while drawing S / D: the same, keeping its look); Space+G does it to the selected closed shape
+  (squares and rectangles: Clip, other shapes: Mirror, see-through outside the shape). Ctrl+V pastes picture files,
+  an image or a whole idex folder (merged) from the clipboard, else the copied points; P no longer pastes. CapsLock+P's
+  picture has no border and sharp corners; pictures take border thickness only from pictures.
+- Drawdoos made before this branch are not converted (they may look different or be discarded).
+
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
 | Key | Does |

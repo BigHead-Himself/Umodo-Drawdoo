@@ -396,6 +396,26 @@ Decisions taken without asking:
 - 16: "centre" = the middle of the object's curve's box; the active object itself is not moved.
 - 17: "more than half off" = its box's centre leaves the desktop; moves are clamped, turns/spreads/aligns nudge back.
 
+## Eighth round (2026-12-01, persist-m, branch drawdoo-point-on-curve): points on the curve + 18 points
+
+Plan, decisions and progress: `POINT_ON_CURVE.md` (this folder). Done and unit-tested (36 core + 75 editor
+tests): the point-on-curve geometry (handles relative to automatic ones, roundness as a modifier, ticks, exact
+split, bake, close/cut keeping the curve), keys 1-4 remapped, sticky creation, polygons, S/D/Shift swaps, F1/F2
+modes, handles and ticks (LWin), one-side wheel, LAlt reset, picture modes, G / Space+G grabbing, Ctrl+V for
+pictures and idexes, picture defaults. Not tried live yet: the LWin hook (SendInput replay of Win+key), the
+screen grab, the bake to Clip (offscreen Skia), the distorted Clip drawing (triangle fan), Mirror/Edge tiling.
+Decisions taken without asking:
+- Extending an end is sticky too (it draws new segments, like creating).
+- 2 during a gesture: the wheel's roundness job; 2 again while the wheel rounds (D/S from the start): even/free.
+- LAlt/LWin + wheel while drawing D/S rounds the horizontal sides only; elsewhere the side towards the pointer.
+- Handles show within 70 px of the point or of its handles' tips; the selected handle's point always.
+- LWin+click on a point: aligned handles; on aligned ones: automatic again.
+- LAlt reset needs the same number of points as when made (colour and size reset regardless); objects
+  made before this branch have no record of how they were made (nothing to reset).
+- Mirror/Edge pictures: moving all points by the same step carries the image; any other change leaves it in place.
+- Space+G acts on the object with selected points, else the nearest; only closed shapes.
+- Ctrl+C empties the Windows clipboard so Ctrl+V pastes the copied objects rather than an older image.
+
 ## Next
 
 

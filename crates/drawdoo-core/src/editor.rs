@@ -348,14 +348,15 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Basics"),
     ("", "Press within 18 px of a point (16 px at a line's end) to select it; drag to move the selected points."),
     ("", "Blue dot (within 36 px of a line's end): a press extends the line from that end. Green dot (within 36 px of a curve): a press inserts a point there; all that object's points show."),
-    ("", "A press starts an action, letting go ends it, Esc before letting go cancels it. Space, Tab, vkC0, Alt, Ctrl and Shift count when held as the main key goes down; after that they can be let go."),
+    ("", "A press starts an action, letting go ends it (creating an object goes on until an Lmouse click), Esc before that cancels it. Space, Tab, vkC0, Alt, Ctrl and Shift count when held as the main key goes down; after that they can be let go."),
     ("", "Selected points are bright, the active one (the last selected) yellow. Unselected points show only near the pointer."),
-    ("", "Curvature runs from -1 to 1: 1 smooth, 0 a sharp corner, below 0 pinched into a spike (a funnel)."),
-    ("", "Corners are free (each side of a point rounds by its own length: a rectangle at curvature 1 is an ellipse) or even (both sides by the shorter one: round corners all alike; D and S start even)."),
+    ("", "Points always lie on the curve. Curvature runs from -1 to 1: 1 smooth, 0 a sharp corner, below 0 pinched into a spike (a funnel). Each point has two handles, automatic unless set by hand (LWin)."),
+    ("", "Roundness (2) rounds a corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even."),
     ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idex is a folder holding drawdoos and pictures: one is open at a time."),
     ("#", "Drawing"),
-    ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point, or a line if you drag (sharp at both ends unless the wheel bent it)"),
-    ("Lmouse (drag)", "Same as above."),
+    ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
+    ("Lmouse (drag)", "Same as above; on the empty screen it draws what F1 chose (a line unless changed)."),
+    ("Creating (A, Lmouse, S, D, Q, Z, G)", "Goes on when the key or button is let go: moving grows or moves the new object, 1/2/3/4/E/R give the wheel another job; an Lmouse click ends it"),
     ("Ctrl+Lmouse (drag)", "In a blue / green dot zone: extend / insert with a sharp point (curvature 0). Elsewhere: a new line held to the X or Y axis while Ctrl is held"),
     ("Shift+Lmouse (drag)", "In a blue / green dot zone: extend / insert with a smooth point (curvature 1)"),
     ("Space+A", "A new point or line where you are, even on a point or in a dot zone"),
@@ -363,34 +364,38 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Wheel (while drawing)", "A line or an arrow being drawn, a line being extended, or a line's end being dragged: bends that segment (a middle point, to the left of the drawing direction for wheel up). A point just inserted: its curvature"),
     ("Ctrl (after the press)", "Pressed after the main key (or let go and pressed again): keeps the new segment, or the moved points, on the X or Y axis"),
     ("Space (while drawing)", "The new object follows the pointer without growing; let Space go and it grows again"),
-    ("1/2/3/E/R (while drawing)", "Tapped: the wheel changes the whole new object's curvature / thickness / hue / size / turn instead of its usual job; the same key again: the usual job"),
-    ("4 (while drawing)", "Switches the new object's corners between free and even"),
+    ("1/2/3/4/E/R (while drawing)", "Tapped: the wheel changes the whole new object's curvature / roundness / thickness / hue / size / turn instead of its usual job; the same key again: the usual job"),
+    ("2 (while the wheel rounds)", "Switches between even and free roundness (D and S: the wheel rounds from the start)"),
+    ("LAlt or LWin + Wheel", "One side only: a point's handle on the side towards the pointer, a tick's side, a rectangle's horizontal sides (even goes free)"),
     ("Z (drag)", "An arrow: its tail where you press, its head where you let go"),
-    ("D (drag)", "A rectangle growing from its centre; Wheel: rounder corners (even corners: up to a stadium; free corners: up to an ellipse)"),
-    ("S (drag)", "A square growing from its centre, as round as the last square; Wheel: up to a circle"),
-    ("Space+D / Space+S (drag)", "The same, growing from the corner where you press"),
+    ("D", "A rectangle growing from its centre; Wheel: roundness (even: up to a stadium; free: up to an ellipse); S while drawing: a square; Shift held: the other one while held; V held + Wheel: 3 to 12 points"),
+    ("S", "A square growing from its centre, as round as the last square; Wheel: up to a circle; D while drawing: a rectangle"),
+    ("Space+D / Space+S", "The same, growing from the corner where you press (F2+D / F2+S swap the two)"),
+    ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
+    ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("P", "Paste a picture from the clipboard (an image, or picture files copied) at its own size, its source kept"),
-    ("CapsLock+P", "The screen (without the drawdoo) as a picture under everything, not selectable, new objects its children (Drawdoo off: in a new idex)"),
-    ("Rmouse (click)", "A menu for the object under the pointer (a picture: its padlocks, fit to screen, selectable...), or for the empty screen"),
+    ("CapsLock+P", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, new objects its children (Drawdoo off: in a new idex)"),
+    ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
     ("#", "Changing the selected points"),
     ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
-    ("2 (hold, move up / down)", "Their thickness"),
-    ("R (hold) / Tab+R", "Turn them round their centre / round the active point"),
-    ("E (hold) / Tab+E", "Spread them from their centre / from the active point"),
-    ("1/2/3/E/R (Lmouse held)", "On points pressed or dragged, or a point being extended or inserted: the wheel changes the selected points' curvature / thickness / their objects' hue / size / turn (held: while held; tapped: until tapped again)"),
-    ("4", "Switches the selected points' corners between free and even (also with Lmouse held)"),
-    ("Wheel (Lmouse held on points)", "Several points dragged (or one not at a line's end): their curvature. One line end: bends its segment"),
-    ("vkc0+1 / vkc0+2", "Give every selected point the active point's curvature / thickness"),
-    ("3", "The colour panel for the objects with a selected point: the line's colour, and the inside's when one is a closed shape; an eyedropper picks a colour off the screen; S, V, A locked until the padlock is opened"),
-    ("vkc0+3", "Give every object with a selected point the colour of the active point's object"),
+    ("2 (hold, move up / down)", "Their roundness (0 sharp to 1 rounded all the way); tapped: even / free"),
+    ("3 (hold, move up / down)", "Their thickness"),
+    ("R (hold) / Tab+R", "Turn them round their centre / round the active point; one point selected: turn its handles"),
+    ("E (hold) / Tab+E", "Spread them from their centre / from the active point; one point selected: scale its handles (a rounded corner: its roundness)"),
+    ("1/2/3/4/E/R (Lmouse held)", "On points pressed or dragged, or a point being extended or inserted: the wheel changes the selected points' curvature / roundness / thickness / their objects' hue / size / turn (held: while held; tapped: until tapped again)"),
+    ("Wheel (Lmouse held on points)", "Several points dragged (or one not at a line's end): their curvature (LAlt or LWin: one side). One line end: bends its segment"),
+    ("LAlt+1/2/3/4/E/R (quick tap)", "Back to what it was when the object was made: curvature and handles / roundness / thickness / colour / size / turn"),
+    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again). Drag a tip: the other handle turns with it; LWin+drag: alone (broken). LWin+click on a point: its handles aligned again; again: automatic"),
+    ("Ticks", "A rounded corner's would-be points. Click: select; drag or Wheel: that side's roundness (both if even); X: that side's roundness off; LWin+click: the corner becomes two points"),
+    ("vkc0+1 / 2 / 3", "Give every selected point the active point's curvature / roundness / thickness"),
+    ("4", "The colour panel for the objects with a selected point: the line's colour, and the inside's when one is a closed shape; an eyedropper picks a colour off the screen; S, V, A locked until the padlock is opened"),
+    ("vkc0+4", "Give every object with a selected point the colour of the active point's object"),
     ("vkc0", "The align menu"),
     ("Tab+1 / Tab+2", "Move the objects with a selected point one layer up / down"),
     ("Space (drag)", "Move the object whose curve is nearest the pointer, whatever is selected"),
     ("Space+Z", "The active point's line becomes an arrow (its head at the end nearest the active point), or its arrow a line"),
-    ("F", "An end selected on each of two lines: join them. Otherwise: close the active point's object, its points moved out so the curve stays where it was"),
-    ("Ctrl+F", "Close it keeping its points where they are (the curve moves in)"),
+    ("F or Ctrl+F", "An end selected on each of two lines: join them. Otherwise: close the active point's object; its curve stays, only the closing segment is new"),
     ("N or F2", "Rename the active point's object"),
     ("Tab+N", "Names on / off: while on, objects with a selected point show their names"),
     ("Space+N or Insert", "A menu: rename the drawdoo (D) or the idex (I)"),
@@ -414,7 +419,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Deleting"),
     ("X or Delete (drag)", "Delete the selected points, or, on an unselected point, only that point; dragging deletes every point crossed (an object may split)"),
     ("Mmouse (drag)", "Same as above."),
-    ("Alt+X or Alt+Delete (drag)", "Dissolve those points instead: their neighbours stay joined, the curve kept as close to what it was as it can be"),
+    ("Alt+X or Alt+Delete (drag)", "Dissolve those points instead: their neighbours stay joined, the curve kept as close to what it was as it can be. On a rounded corner: it becomes its two ticks as points"),
     ("Alt+Mmouse (drag)", "Same as above."),
     ("Space+X or Space+Delete (drag)", "Delete the segment nearest the pointer, and every segment the drag crosses"),
     ("Space+Mmouse (drag)", "Same as above."),
@@ -422,8 +427,9 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Other"),
     ("C", "Batch mode: a circle round the pointer (Wheel: its size); hold A to select, Q to deselect, X to delete points, Alt to dissolve points, S to delete segments under it; C or Esc: leave"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste them centred on the pointer"),
+    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idex folder merged into this idex, else the copied points centred on the pointer"),
     ("F1", "Recent idexes (the latest 100): Wheel scrolls; a click, or Up / Down and Enter, opens one"),
+    ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
     ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs)"),
     ("CapsLock", "This sheet"),
     ("CapsLock+D / F / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
@@ -5538,7 +5544,7 @@ impl Editor {
             labels.push(('d', format!("Edge: the image in place, its edge pixels round it{}", on(model::PicMode::Edge)), true));
             labels.push(('e', format!("Selectable: {}", if pic.selectable { "On" } else { "Off" }), true));
             labels.push(('n', "Rename it (N)".into(), true));
-            labels.push(('c', "Its colours (3)".into(), pic.selectable));
+            labels.push(('c', "Its colours (4)".into(), pic.selectable));
             labels.push(('1', "One layer up (Tab+1)".into(), pic.selectable));
             labels.push(('2', "One layer down (Tab+2)".into(), pic.selectable));
             labels.push(('x', "Delete it".into(), pic.selectable));
@@ -5549,7 +5555,7 @@ impl Editor {
                 title = o.name.clone();
                 let open = !o.is_closed_shape();
                 labels.push(('n', "Rename it (N)".into(), true));
-                labels.push(('c', "Its colour (3)".into(), true));
+                labels.push(('c', "Its colour (4)".into(), true));
                 labels.push(('a', "Select all of it (Tab+A)".into(), true));
                 if open && o.points.len() >= 3 {
                     labels.push(('f', "Close it (F)".into(), true));
@@ -5564,7 +5570,7 @@ impl Editor {
             None => {
                 title = "Drawdoo".into();
                 labels.push(('v', "Paste the copied points (Ctrl+V)".into(), !self.clipboard.is_empty()));
-                labels.push(('p', "Paste a picture from the clipboard (P)".into(), true));
+                labels.push(('p', "Paste a picture from the clipboard (Ctrl+V)".into(), true));
                 labels.push(('a', "Select everything (Ctrl+A)".into(), !self.doc.objects.is_empty()));
                 labels.push(('e', "Select nothing (Alt+A)".into(), !self.sel.is_empty()));
                 labels.push(('d', "Defaults of new objects (F4)".into(), true));
