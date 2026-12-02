@@ -12,6 +12,7 @@
 //! - `describe`: what an object looks like, in words, for the AI reading it.
 //! - `glitch`: the glitch look's pixels (F5: flat-colour boxes with glitches).
 //! - `scribble`: the scribbles look's pencil strokes (F6).
+//! - `tips`: the tips bar's hints (the keys that matter now).
 //!
 //! Coordinates are physical screen pixels (or the pixels of an image, later);
 //! sizes from the plan are full-HD pixels, multiplied by the screen's scale.
@@ -24,3 +25,4 @@ pub mod model;
 pub mod ops;
 pub mod scribble;
 pub mod stored;
+pub mod tips;

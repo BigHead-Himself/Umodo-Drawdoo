@@ -199,3 +199,15 @@ Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build,
 
 - 2026-12-02: round 2 handed off (persist): C:/Users/Anon/claude-persist/handoffs/2026-12-02_000211_5954138a.md
 - 2026-12-02: round 2 done in a continuation (commit f4d55fc), installed with tools/drawdoo-install.ps1; not tried live yet.
+
+## Tips bar (user, 2026-12-02)
+
+- [x] A bar along the bottom of the screen under the pointer, over the taskbar (its own topmost window), 2 lines of
+      22 px; hints of the keys that matter now in darker rounded sections; mouse buttons and the wheel as a small
+      mouse; Q / H / D circles; Caps; ranked; "More on cheat sheet" (a click opens it) when they do not all fit;
+      the cheat sheet and menus keep above it; F3's menu turns it on / off; texts at most 60 characters (tested).
+- [x] 2 or 3 lines: `tipsreport` (replay) lays out 40 contexts with expected weights: "More" shows in exactly the
+      same contexts with 2 and 3 lines (51 % of the expected time, all idle ones: 39 to 73 tips); every other
+      context has at most 13 tips, which fit in 2 lines. So 2 (44 px).
+- [x] The cheat sheet checked against the tips and the code; the missing keys added.
+

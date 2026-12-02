@@ -12,6 +12,7 @@ use drawdoo_core::geom::{self, Sample, V};
 use drawdoo_core::glitch::{self, Pix};
 use drawdoo_core::model::{Id, Object};
 use drawdoo_core::scribble;
+use drawdoo_core::tips::{How, MouseKey, Tip, TipKey};
 use skia_safe::{BlendMode, Canvas, Color, Color4f, Data, Font, FontMgr, FontStyle, Image, ImageInfo, Paint, PaintJoin, PaintStyle, Path, PathBuilder, Point, RRect, Rect, SamplingOptions, TileMode, Typeface, font::Edging, gradient, images, shaders};
 use std::collections::HashMap;
 
@@ -1446,4 +1447,200 @@ pub fn toast_rect(msg: &str, screen: [f64; 4], s: f64) -> [f64; 4] {
     let x = (screen[0] + screen[2]) / 2.0 - w / 2.0;
     let y = screen[1] + 36.0 * s;
     [x - 12.0 * s, y - 12.0 * s, x + w + 12.0 * s, y + 32.0 * s + 14.0 * s]
+}
+
+// ------------------------------------------------------------------ the tips bar
+
+/// The tips bar's last section when not every tip fits: a click on it opens the cheat sheet.
+pub const TIPS_MORE: &str = "More on cheat sheet";
+const TIP_TEXT: f32 = 12.0;
+const TIP_KEY: f32 = 10.5;
+
+/// Where each section of the tips bar goes (left, top, right, bottom): a tip (its index), or None for
+/// "More on cheat sheet".
+pub struct TipsLayout {
+    pub sections: Vec<(Option<usize>, [f64; 4])>,
+}
+
+impl TipsLayout {
+    /// Where "More on cheat sheet" is, if every tip did not fit.
+    pub fn more(&self) -> Option<[f64; 4]> {
+        self.sections.iter().find(|(i, _)| i.is_none()).map(|(_, r)| *r)
+    }
+    pub fn shown(&self) -> usize {
+        self.sections.iter().filter(|(i, _)| i.is_some()).count()
+    }
+}
+
+fn tip_key_w(k: &TipKey, s: f64) -> f64 {
+    match k {
+        TipKey::Key(n) => text_w(n, TIP_KEY * s as f32, true) as f64 + 8.0 * s,
+        TipKey::Mouse(_) => 13.0 * s,
+    }
+}
+
+/// How wide a tip's section is: its keys, how they are used, its text.
+pub fn tip_width(t: &Tip, s: f64) -> f64 {
+    let mut w = 5.0 * s;
+    for (i, k) in t.keys.iter().enumerate() {
+        w += tip_key_w(k, s) + if i > 0 { 2.0 * s } else { 0.0 };
+    }
+    if !t.keys.is_empty() {
+        w += 4.0 * s;
+    }
+    if t.how.is_some() {
+        w += 15.0 * s + 4.0 * s;
+    }
+    w + text_w(t.text, TIP_TEXT * s as f32, false) as f64 + 7.0 * s
+}
+
+/// The tips in order, line after line, in a bar `lines` lines of 22 px high; when they do not all fit,
+/// as many as fit with "More on cheat sheet" after them.
+pub fn tips_layout(tips: &[Tip], rect: [f64; 4], lines: usize, s: f64) -> TipsLayout {
+    let (line_h, gap, margin) = (22.0 * s, 4.0 * s, 5.0 * s);
+    let more_w = text_w(TIPS_MORE, TIP_TEXT * s as f32, true) as f64 + 16.0 * s;
+    let widths: Vec<f64> = tips.iter().map(|t| tip_width(t, s)).collect();
+    let section = |line: usize, x: f64, w: f64| {
+        let top = rect[1] + line as f64 * line_h;
+        [x, top + 2.0 * s, x + w, top + line_h - 2.0 * s]
+    };
+    // `reserve`: room kept at the end of the last line for "More on cheat sheet".
+    let place = |reserve: bool| {
+        let mut out = Vec::new();
+        let right = |line: usize| rect[2] - margin - if reserve && line + 1 == lines { more_w + gap } else { 0.0 };
+        let (mut line, mut x) = (0usize, rect[0] + margin);
+        for (i, &w) in widths.iter().enumerate() {
+            if x + w > right(line) && x > rect[0] + margin {
+                line += 1;
+                x = rect[0] + margin;
+            }
+            if line >= lines || x + w > right(line) {
+                return (out, false);
+            }
+            out.push((Some(i), section(line, x, w)));
+            x += w + gap;
+        }
+        (out, true)
+    };
+    let (out, all) = place(false);
+    if all {
+        return TipsLayout { sections: out };
+    }
+    let (mut out, ..) = place(true);
+    // After the last tip on the last line (or at its start).
+    let last = section(lines - 1, 0.0, 0.0)[1];
+    let x = out.iter().filter(|(_, r)| (r[1] - last).abs() < 0.5).map(|(_, r)| r[2] + gap).fold(rect[0] + margin, f64::max);
+    out.push((None, section(lines - 1, x, more_w)));
+    TipsLayout { sections: out }
+}
+
+/// The top of a mouse (its two buttons and the wheel), `which` lit; the wheel with an up / down arrow.
+fn mouse_icon(c: &Canvas, x: f64, cy: f64, which: MouseKey, s: f64) {
+    let s32 = s as f32;
+    // Only its top: the buttons over a sliver of the body.
+    let (w, h) = (10.5 * s32, 10.5 * s32);
+    let (l, t) = (x as f32 + 1.2 * s32, cy as f32 - h / 2.0 + 0.3 * s32);
+    let body = RRect::new_rect_radii(Rect::from_xywh(l, t, w, h), &[Point::new(w / 2.0, w * 0.6), Point::new(w / 2.0, w * 0.6), Point::new(2.0 * s32, 2.0 * s32), Point::new(2.0 * s32, 2.0 * s32)]);
+    let split = t + h * 0.7;
+    let mid = l + w / 2.0;
+    c.draw_rrect(body, &paint(rgba(0.30, 0.31, 0.33, 1.0)));
+    let lit = rgba(0.98, 0.92, 0.55, 1.0);
+    if matches!(which, MouseKey::Left | MouseKey::Right) {
+        c.save();
+        c.clip_rrect(body, None, true);
+        let r = if which == MouseKey::Left { Rect::from_ltrb(l, t, mid, split) } else { Rect::from_ltrb(mid, t, l + w, split) };
+        c.draw_rect(r, &paint(lit));
+        c.restore();
+    }
+    let mut line = paint(rgba(0.08, 0.08, 0.09, 1.0));
+    line.set_style(PaintStyle::Stroke);
+    line.set_stroke_width(0.9 * s32);
+    c.draw_line((mid, t), (mid, split), &line);
+    c.draw_line((l, split), (l + w, split), &line);
+    let mut edge = paint(rgba(0.85, 0.86, 0.88, 1.0));
+    edge.set_style(PaintStyle::Stroke);
+    edge.set_stroke_width(s32);
+    c.draw_rrect(body, &edge);
+    // The wheel (lit for the middle button and the wheel).
+    let wheel = Rect::from_xywh(mid - 1.3 * s32, t + 1.8 * s32, 2.6 * s32, 3.8 * s32);
+    let on = matches!(which, MouseKey::Middle | MouseKey::Wheel);
+    c.draw_round_rect(wheel, 1.3 * s32, 1.3 * s32, &paint(if on { lit } else { rgba(0.85, 0.86, 0.88, 1.0) }));
+    if which == MouseKey::Wheel {
+        // An up / down arrow over the wheel.
+        let (top, bot) = (cy as f32 - 7.6 * s32, cy as f32 + 2.6 * s32);
+        let mut dark = paint(rgba(0.03, 0.03, 0.04, 1.0));
+        dark.set_style(PaintStyle::Stroke);
+        dark.set_stroke_width(3.2 * s32);
+        let mut light = paint(lit);
+        light.set_style(PaintStyle::Stroke);
+        light.set_stroke_width(1.4 * s32);
+        let a = 2.6 * s32;
+        for p in [&dark, &light] {
+            c.draw_line((mid, top), (mid, bot), p);
+            c.draw_line((mid - a, top + a), (mid, top), p);
+            c.draw_line((mid + a, top + a), (mid, top), p);
+            c.draw_line((mid - a, bot - a), (mid, bot), p);
+            c.draw_line((mid + a, bot - a), (mid, bot), p);
+        }
+    }
+}
+
+/// The tips bar over the bottom of the screen (`rect`), drawn in the canvas's own pixels from `rect`'s
+/// top left: a dark band, each tip in a slightly darker rounded section: its keys as keycaps (mouse
+/// buttons and the wheel as a small mouse), how they are used as a dark circle with a letter, its text.
+pub fn tips_bar(c: &Canvas, tips: &[Tip], l: &TipsLayout, rect: [f64; 4], hover_more: bool, s: f64) {
+    let s32 = s as f32;
+    c.save();
+    c.translate((-rect[0] as f32, -rect[1] as f32));
+    let band = Rect::from_ltrb(rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32);
+    c.draw_rect(band, &paint(rgba(0.105, 0.108, 0.118, 0.98)));
+    c.draw_line((band.left, band.top + 0.5 * s32), (band.right, band.top + 0.5 * s32), &paint(BORDER));
+    for &(i, r) in &l.sections {
+        let row = Rect::from_ltrb(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
+        let cy = (r[1] + r[3]) / 2.0;
+        let Some(i) = i else {
+            c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(rgba(0.18, 0.17, 0.10, 1.0)));
+            if hover_more {
+                c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(HOVER));
+            }
+            let tw = text_w(TIPS_MORE, TIP_TEXT * s32, true);
+            text(c, TIPS_MORE, row.center_x() - tw / 2.0, cy as f32 + 4.2 * s32, TIP_TEXT * s32, ACCENT, true);
+            continue;
+        };
+        let t = &tips[i];
+        c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(rgba(0.062, 0.064, 0.072, 1.0)));
+        let mut x = r[0] + 5.0 * s;
+        for (k, key) in t.keys.iter().enumerate() {
+            if k > 0 {
+                x += 2.0 * s;
+            }
+            let w = tip_key_w(key, s);
+            match key {
+                TipKey::Key(n) => {
+                    let cap = Rect::from_xywh(x as f32, cy as f32 - 7.5 * s32, w as f32, 15.0 * s32);
+                    c.draw_round_rect(cap, 3.0 * s32, 3.0 * s32, &paint(rgba(0.25, 0.26, 0.28, 1.0)));
+                    let nw = text_w(n, TIP_KEY * s32, true);
+                    text(c, n, cap.center_x() - nw / 2.0, cy as f32 + 3.8 * s32, TIP_KEY * s32, TEXT, true);
+                }
+                TipKey::Mouse(m) => mouse_icon(c, x, cy, *m, s),
+            }
+            x += w;
+        }
+        if !t.keys.is_empty() {
+            x += 4.0 * s;
+        }
+        if let Some(h) = t.how {
+            let ctr = Point::new((x + 7.5 * s) as f32, cy as f32);
+            c.draw_circle(ctr, 7.5 * s32, &paint(rgba(0.02, 0.02, 0.025, 1.0)));
+            let mut ring = paint(rgba(0.40, 0.41, 0.44, 1.0));
+            ring.set_style(PaintStyle::Stroke);
+            ring.set_stroke_width(0.8 * s32);
+            c.draw_circle(ctr, 7.1 * s32, &ring);
+            let lw = text_w(h.letter(), 9.5 * s32, true);
+            text(c, h.letter(), ctr.x - lw / 2.0, cy as f32 + 3.4 * s32, 9.5 * s32, if h == How::Quick { TEXT } else { ACCENT }, true);
+            x += 19.0 * s;
+        }
+        text(c, t.text, x as f32, cy as f32 + 4.2 * s32, TIP_TEXT * s32, TEXT, false);
+    }
+    c.restore();
 }

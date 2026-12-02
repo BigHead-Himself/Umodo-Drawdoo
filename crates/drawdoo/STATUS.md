@@ -445,6 +445,25 @@ Decisions taken without asking:
   handles; the base is redrawn when that set of objects changes.
 Not tried live: everything of round 2 (built, installed for the user to try).
 
+## Tenth round (2026-12-02, same session): the tips bar, the cheat sheet checked
+
+The tips bar as asked (README, "The tips bar"). Core: `drawdoo-core/src/tips.rs` (the tips, each with where it
+applies and a rank; `tips_for`), `Editor::tip_context`, `tips_now`, `tips_rect`, `set_screen` (the host gives the work
+area and the monitor; `screen` is the work area above the bar), clicks on the bar. Host: its own layered window
+(`render_tips`, `render::tips_layout`, `tips_bar`), drawn again only when what it shows changes; prefs.json "tips".
+Decisions taken without asking:
+- Two lines (the report: "More" shows in the same contexts, about half the expected time, with 2 or 3 lines).
+- Plain key presses get no behaviour circle (Ctrl+Z); a key that is also held or dragged gets one (2 H, X Q).
+- Tips for where the pointer is come first; what is selected a little ahead of the general ones (so undo and the
+  drawing keys still show with points selected); each key and use once.
+- A leading key held alone shows its combinations only (if it has none here, the usual tips).
+- The bar sits on the screen under the pointer and follows it to another screen.
+The cheat sheet checked against every tip and the code: added Ctrl+D / Ctrl+S, F2+D / F2+S on its own row, Ctrl+Y,
+the colour panel's typing and eyedropper keys, menus' letters, text fields' Enter / Esc, LWin with a keyboard key,
+the tips bar (F3: T), the wheel over the sheet. Unit-tested (38 core + 76 editor + 14 round-2 tests); the bar seen in
+replay screenshots (idle, a rectangle being drawn, points selected, on a point, Tab held, a sticky bar). Not tried
+live: the bar over the real taskbar, several screens.
+
 ## Next
 
 

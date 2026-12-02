@@ -378,8 +378,13 @@ struct App {
     sel_check_at: Instant,
     /// The cheat sheet laid out for (screen, side, scale).
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
-    /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines): prefs.json.
-    views: (bool, Art, bool, ed::Defaults, bool),
+    /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines, the tips
+    /// bar): prefs.json.
+    views: (bool, Art, bool, ed::Defaults, bool, bool),
+    /// The tips bar's own window (over the taskbar, along the bottom of the screen under the pointer), and
+    /// what it shows (drawn again when that changes).
+    tips_layer: Option<Layer>,
+    tips_key: u64,
     /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
     rec_shown: bool,
     /// Drawdoo was on when a dialog opened: it comes back on when the dialog closes.
@@ -440,7 +445,8 @@ impl App {
             editor.set_defaults(d);
         }
         editor.parent_lines = prefs["parent_lines"].as_bool().unwrap_or(true);
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines);
+        editor.set_tips(prefs["tips"].as_bool().unwrap_or(true));
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips);
         let store_idex = store.idex.clone();
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
@@ -479,6 +485,8 @@ impl App {
             sel_check_at: Instant::now(),
             cheat_cache: None,
             views,
+            tips_layer: None,
+            tips_key: u64::MAX,
             rec_shown: false,
             dialog_resume: false,
         })
@@ -500,7 +508,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines);
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips);
         if now == self.views {
             return;
         }
@@ -513,7 +521,7 @@ impl App {
         if now.3 != self.views.3 {
             self.event("defaults", json!({"defaults": now.3}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4});
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -578,12 +586,8 @@ impl App {
 
     fn update_screen_at(&mut self, x: i32, y: i32) {
         let s = sys::screen_at(&self.screens, x, y);
-        let sc = [s.work[0] as f64, s.work[1] as f64, s.work[2] as f64, s.work[3] as f64];
-        if self.editor.scale != s.scale || self.editor.screen != sc {
-            self.editor.scale = s.scale;
-            self.editor.screen = sc;
-            self.editor.dirty = true;
-        }
+        let f = |r: [i32; 4]| [r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64];
+        self.editor.set_screen(f(s.work), f(s.rect), s.scale);
         let d = self.desktop;
         self.editor.desktop = [d[0] as f64, d[1] as f64, d[2] as f64, d[3] as f64];
         if self.editor.screens.len() != self.screens.len() {
@@ -649,6 +653,9 @@ impl App {
         self.force_render();
         self.draw.raise();
         self.edit.raise();
+        if let Some(t) = &self.tips_layer {
+            t.raise();
+        }
         log(&format!("activated ({})", self.file_label()));
     }
 
@@ -1428,6 +1435,7 @@ impl App {
         self.editor.dirty = false;
         self.last_render = Instant::now();
         self.editor.prepare();
+        self.render_tips();
         let cheat = if self.editor.cheat && self.active {
             let sc = self.editor.screen;
             let key = ([sc[0] as i64, sc[1] as i64, sc[2] as i64, sc[3] as i64], self.editor.cheat_right, self.editor.scale.to_bits());
@@ -1772,6 +1780,62 @@ impl App {
         self.edit.show();
     }
 
+    /// The tips bar (while Drawdoo is on and the bar is switched on): its own window along the bottom of the
+    /// screen under the pointer, over the taskbar; drawn again only when what it shows changes.
+    fn render_tips(&mut self) {
+        let want = if self.active && !self.peek { self.editor.tips_rect() } else { None };
+        let Some(r) = want else {
+            if let Some(l) = &mut self.tips_layer {
+                l.hide();
+            }
+            self.editor.tips_more = None;
+            return;
+        };
+        let ri = [r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32];
+        if self.tips_layer.as_ref().is_none_or(|l| [l.x, l.y, l.x + l.w, l.y + l.h] != ri) {
+            self.tips_layer = match Layer::new("Drawdoo tips", ri, true, true) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    log(&format!("tips bar: {e}"));
+                    None
+                }
+            };
+            self.tips_key = u64::MAX;
+        }
+        let s = self.editor.scale;
+        let tips = self.editor.tips_now();
+        let layout = render::tips_layout(&tips, r, drawdoo_core::tips::LINES, s);
+        let more = layout.more();
+        self.editor.tips_more = more;
+        let c = self.editor.cursor;
+        let hover = more.is_some_and(|m| c.x >= m[0] && c.x < m[2] && c.y >= m[1] && c.y < m[3]);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            tips.hash(&mut h);
+            ri.hash(&mut h);
+            hover.hash(&mut h);
+            s.to_bits().hash(&mut h);
+            layout.sections.len().hash(&mut h);
+            h.finish()
+        };
+        let Some(layer) = &mut self.tips_layer else { return };
+        if key != self.tips_key {
+            self.tips_key = key;
+            let (w, h) = (layer.w, layer.h);
+            let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+            if let Some(mut surf) = skia_safe::surfaces::wrap_pixels(&info, layer.pixels(), (w * 4) as usize, None) {
+                let cv = surf.canvas();
+                cv.clear(skia_safe::Color::TRANSPARENT);
+                render::tips_bar(cv, &tips, &layout, r, hover, s);
+            }
+            layer.update(None);
+        }
+        if !layer.shown() {
+            layer.show();
+        }
+    }
+
     fn run(&mut self) {
         let mut msg: W::MSG = unsafe { std::mem::zeroed() };
         loop {
@@ -1864,6 +1928,75 @@ fn key_code(name: &str) -> Option<u16> {
     })
 }
 
+/// Each context's tips laid out in a full-HD-wide bar (times `s`) of 2 and of 3 lines: how many tips,
+/// how many show, whether "More on cheat sheet" comes; with how often the context is expected, the share of
+/// the time "More" shows for each line count.
+fn tips_report(s: f64) -> String {
+    use drawdoo_core::tips::{ctx::*, tips_for};
+    // (name, context, held keys, how much of the time it is expected to be the context).
+    let cases: &[(&str, u64, &[&str], f64)] = &[
+        ("idle, nothing", IDLE, &[], 10.0),
+        ("idle, points selected", IDLE | SEL, &[], 18.0),
+        ("on a point", IDLE | ON_POINT, &[], 4.0),
+        ("on a point, points selected", IDLE | ON_POINT | SEL, &[], 8.0),
+        ("on an end", IDLE | ON_END, &[], 2.0),
+        ("on a curve", IDLE | ON_CURVE | SEL, &[], 4.0),
+        ("on a handle", IDLE | ON_HANDLE | HANDLES | SEL, &[], 1.5),
+        ("on a tick", IDLE | ON_TICK | SEL, &[], 1.5),
+        ("ticks selected", IDLE | TICKS, &[], 1.0),
+        ("handles shown", IDLE | HANDLES | SEL, &[], 2.0),
+        ("Space held", IDLE | SEL, &["Space"], 1.0),
+        ("Tab held", IDLE | SEL, &["Tab"], 1.0),
+        ("Ctrl held", IDLE | SEL, &["Ctrl"], 1.5),
+        ("Alt held", IDLE | SEL, &["Alt"], 1.0),
+        ("Shift held on a point", IDLE | ON_POINT | SEL, &["Shift"], 0.5),
+        ("vkC0 held", IDLE | SEL, &["vkC0"], 0.5),
+        ("LWin held", IDLE | SEL | HANDLES, &["LWin"], 1.0),
+        ("F1 held", IDLE, &["F1"], 0.3),
+        ("creating a line", CREATING, &[], 8.0),
+        ("creating a rectangle", RECT, &[], 4.0),
+        ("free-hand", FREE, &[], 2.0),
+        ("moving points", MOVING, &[], 9.0),
+        ("inserting", INSERTING, &[], 2.0),
+        ("a bar held", BAR_HELD, &[], 3.0),
+        ("a scale bar held", BAR_HELD | BAR_SCALE, &[], 1.0),
+        ("a sticky bar", BAR_STICKY | STICKY_OTHER, &[], 1.0),
+        ("a sticky roundness bar", BAR_STICKY | STICKY_ROUND, &[], 1.0),
+        ("a sticky scale bar", BAR_STICKY | STICKY_SCALE | BAR_SCALE, &[], 1.0),
+        ("deleting", DELETING, &[], 2.0),
+        ("a handle dragged", HANDLE_DRAG, &[], 1.0),
+        ("a tick dragged", TICK_DRAG, &[], 1.0),
+        ("Shift+X", SIMPLIFY, &[], 0.3),
+        ("batch mode", BATCH, &[], 0.5),
+        ("a menu", MENU, &[], 2.0),
+        ("recent idexes", RECENT, &[], 0.5),
+        ("a text field", TEXT, &[], 1.0),
+        ("a comment", TEXT | COMMENT, &[], 0.5),
+        ("the colour panel", COLOR, &[], 1.0),
+        ("the eyedropper", EYEDROPPER, &[], 0.3),
+        ("F4's panel", DEFAULTS, &[], 0.2),
+    ];
+    let rect = [0.0, 0.0, 1920.0 * s, 66.0 * s];
+    let mut out = String::from("context | tips | shown with 2 lines | with 3 lines | weight\n");
+    let (mut more2, mut more3, mut all) = (0.0, 0.0, 0.0);
+    for &(name, c, held, wgt) in cases {
+        let tips = tips_for(c, held);
+        let l2 = render::tips_layout(&tips, rect, 2, s);
+        let l3 = render::tips_layout(&tips, rect, 3, s);
+        let m = |l: &render::TipsLayout| if l.more().is_some() { " + More" } else { "" };
+        out.push_str(&format!("{name} | {} | {}{} | {}{} | {wgt}\n", tips.len(), l2.shown(), m(&l2), l3.shown(), m(&l3)));
+        all += wgt;
+        if l2.more().is_some() {
+            more2 += wgt;
+        }
+        if l3.more().is_some() {
+            more3 += wgt;
+        }
+    }
+    out.push_str(&format!("More shows {:.0} % of the time with 2 lines, {:.0} % with 3\n", 100.0 * more2 / all, 100.0 * more3 / all));
+    out
+}
+
 /// Saves both layers over four backgrounds (white, light grey, Blender grey, dark), as one PNG.
 fn shot(app: &mut App, path: &Path) {
     let (w, h) = (app.draw.w, app.draw.h);
@@ -1884,6 +2017,15 @@ fn shot(app: &mut App, path: &Path) {
         let px = layer.pixels().to_vec();
         if let Some(img) = skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(&px), row) {
             c.draw_image(&img, (0, 0), None);
+        }
+    }
+    let (dx, dy) = (app.draw.x, app.draw.y);
+    if let Some(t) = app.tips_layer.as_mut().filter(|t| t.shown()) {
+        let (tw, th, tx, ty) = (t.w, t.h, t.x, t.y);
+        let tinfo = skia_safe::ImageInfo::new_n32_premul((tw, th), None);
+        let px = t.pixels().to_vec();
+        if let Some(img) = skia_safe::images::raster_from_data(&tinfo, skia_safe::Data::new_copy(&px), (tw * 4) as usize) {
+            c.draw_image(&img, ((tx - dx) as f32, (ty - dy) as f32), None);
         }
     }
     if let Some(data) = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None) {
@@ -1984,6 +2126,11 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
                 app.effects();
             }
             "screenshot" => app.command(23, 0),
+            // tipsreport <file>: for each context, how many tips there are and how many show with 2 and 3 lines.
+            "tipsreport" => {
+                let out = PathBuf::from(line.splitn(2, ' ').nth(1).unwrap_or("tips-report.txt").trim());
+                let _ = std::fs::write(&out, tips_report(app.editor.scale.max(1.0)));
+            }
             "pastepicture" => {
                 app.paste_picture();
                 app.effects();

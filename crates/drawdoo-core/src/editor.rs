@@ -23,6 +23,7 @@ use crate::geom::{self, GPt, Handles, Sample, V, v};
 use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
 use crate::ops::{self, History, Op};
 use crate::stored::{self, Make};
+use crate::tips;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -360,6 +361,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
     ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idex is a folder holding drawdoos and pictures: one is open at a time."),
+    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet."),
     ("#", "Drawing"),
     ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
     ("Lmouse (drag)", "Same as above; on the empty screen it draws what F1 chose (a line unless changed)."),
@@ -378,6 +380,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("D", "A rectangle growing from its centre; Wheel: roundness (even: up to a stadium; free: up to an ellipse); S while drawing: a square; Shift held: the other one while held; V held + Wheel: 3 to 12 points"),
     ("S", "A square growing from its centre, as round as the last square; Wheel: up to a circle; D while drawing: a rectangle"),
     ("Space+D / Space+S", "The same, growing from the corner where you press (F2+D / F2+S swap the two)"),
+    ("Ctrl+D / Ctrl+S", "A rectangle / a square, as D / S; Ctrl let go and pressed again while drawing holds the scaling to an axis"),
+    ("F2+D / F2+S", "D / S grow from a corner and Space+D / Space+S from the centre (again: back)"),
     ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
@@ -394,13 +398,14 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("1/2/3/4/E/R (Lmouse held)", "On points pressed or dragged, or a point being extended or inserted: the wheel changes the selected points' curvature / roundness / thickness / their objects' hue / size / turn (held: while held; tapped: until tapped again)"),
     ("Wheel (Lmouse held on points)", "Several points dragged (or one not at a line's end): their curvature (LAlt or LWin: one side). One line end: bends its segment"),
     ("LAlt+1/2/3/4/E/R (quick tap)", "Back to what it was when the object was made: curvature and handles / roundness / thickness / colour / size / turn"),
-    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again); a sharp point's (length 0) as short stubs to pull out. Drag a tip: the other handle turns with it; LWin+drag or LAlt+drag: alone (broken); Ctrl: held to the X or Y axis. On a tip or a tick the pointer hides and it grows"),
+    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again); a sharp point's (length 0) as short stubs to pull out. Drag a tip: the other handle turns with it; LWin+drag or LAlt+drag: alone (broken); Ctrl: held to the X or Y axis. On a tip or a tick the pointer hides and it grows. LWin with a keyboard key goes to Windows (Win+D, Win+Shift+S)"),
     ("LWin+Lmouse (click)", "Wherever it is: the selected points' hand-set handles aligned again"),
     ("LWin+Rmouse (click)", "Wherever it is: the selected points' curvature 0 (sharp), their hand-set handles aligned"),
     ("Ticks", "A rounded corner's would-be points. Click: select; drag or Wheel: that side's roundness (both if even); Shift+drag: that side alone (free); Ctrl+drag: both sides alike (even); Shift / Ctrl before or after the press. X: that side's roundness off; LWin+click: the corner becomes two points"),
     ("Rmouse on a tick, a tip or a point", "Its menu: even / free, roundness off, the corner as two points; align, automatic, a handle's length 0, sharp, smooth; on a point (the selected ones, when it is one of them) its handles and roundness too"),
     ("vkc0+1 / 2 / 3", "Give every selected point the active point's curvature / roundness / thickness"),
     ("4", "The colour panel for the objects with a selected point: the line's colour, and the inside's when one is a closed shape; an eyedropper picks a colour off the screen; S, V, A locked until the padlock is opened"),
+    ("Colour panel", "Drag a slider, or click its value and type one (Enter). The eyedropper: a click takes the framed pixel's colour, the arrow keys move the pointer one pixel, Esc or Rmouse go back to the panel"),
     ("vkc0+4", "Give every object with a selected point the colour of the active point's object"),
     ("vkc0", "The align menu"),
     ("Tab+1 / Tab+2", "Move the objects with a selected point one layer up / down"),
@@ -441,13 +446,15 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Shift+X (hold) + Wheel", "Down: dissolve the active object's least useful point (one a notch); up: bring the last one back (never more than it had). Pressed and let go alone: nothing"),
     ("#", "Other"),
     ("C", "Batch mode: a circle round the pointer (Wheel: its size); hold A to select, Q to deselect, X to delete points, Alt to dissolve points, S to delete segments under it; C or Esc: leave"),
-    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
+    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
     ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idex folder merged into this idex, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
     ("F1", "Recent idexes (the latest 100): Wheel scrolls; a click, or Up / Down and Enter, opens one"),
     ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
-    ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs)"),
-    ("CapsLock", "This sheet"),
+    ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs); T: the tips bar on / off"),
+    ("Menus", "A click or an item's letter (or digit) chooses; a click outside or Esc closes"),
+    ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
+    ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
     ("CapsLock+D / F / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
@@ -1017,6 +1024,15 @@ pub struct Editor {
     pub comments: bool,
     /// Space+M's menu: Duplicate on (the selected points' copy is mirrored, not they).
     mirror_dup: bool,
+    /// The tips bar (F3's menu): hints of the keys that matter now along the bottom of the screen.
+    pub tips: bool,
+    /// The screen under the pointer: its work area and the whole monitor (the host sets them, `set_screen`).
+    work: [f64; 4],
+    monitor: [f64; 4],
+    /// Where the host put the tips bar's "More on cheat sheet" (a click opens the cheat sheet).
+    pub tips_more: Option<[f64; 4]>,
+    /// The tips' context last seen (when it changes the bar is drawn again).
+    tips_seen: u64,
     pub hint: Option<Hint>,
     clipboard: Vec<Object>,
     /// Where the pointer was when Ctrl went down during a gesture (S and D: the scaling held to an axis from there).
@@ -1162,6 +1178,11 @@ impl Editor {
             screens: Vec::new(),
             comments: true,
             mirror_dup: false,
+            tips: false,
+            work: [0.0, 0.0, 1920.0, 1080.0],
+            monitor: [0.0, 0.0, 1920.0, 1080.0],
+            tips_more: None,
+            tips_seen: 0,
             hint: None,
             clipboard: Vec::new(),
             ctrl_at: None,
@@ -1264,7 +1285,7 @@ impl Editor {
             Ui::Recent(m) => Some(m.rect),
             Ui::None => None,
         };
-        if ui_rect.is_some_and(|r| in_rect(r, self.cursor)) {
+        if ui_rect.is_some_and(|r| in_rect(r, self.cursor)) || (!self.busy() && self.in_tips(self.cursor)) {
             return CursorShape::Arrow;
         }
         if self.hot_grip().is_some() {
@@ -1582,6 +1603,150 @@ impl Editor {
         self.toast = Some((text.into(), self.now + TOAST_MAX_MS));
         self.toast_from = self.now;
         self.dirty = true;
+    }
+
+    /// The host: the screen under the pointer (its work area and the whole monitor, left, top, right,
+    /// bottom) and its scale. `screen` is the work area above the tips bar.
+    pub fn set_screen(&mut self, work: [f64; 4], monitor: [f64; 4], scale: f64) {
+        if self.work != work || self.monitor != monitor || self.scale != scale {
+            self.work = work;
+            self.monitor = monitor;
+            self.scale = scale;
+            self.fit_screen();
+            self.dirty = true;
+        }
+    }
+
+    /// The part of the screen menus, bars and the cheat sheet use: the work area, above the tips bar.
+    fn fit_screen(&mut self) {
+        let mut sc = self.work;
+        if let Some(t) = self.tips_rect() {
+            sc[3] = sc[3].min(t[1]);
+        }
+        self.screen = sc;
+    }
+
+    /// The tips bar (left, top, right, bottom): along the bottom of the screen under the pointer, over the
+    /// taskbar, `tips::LINES` lines of `tips::LINE_PX`.
+    pub fn tips_rect(&self) -> Option<[f64; 4]> {
+        if !self.tips {
+            return None;
+        }
+        let m = self.monitor;
+        let h = tips::LINES as f64 * tips::LINE_PX * self.scale;
+        Some([m[0], m[3] - h, m[2], m[3]])
+    }
+
+    /// The tips bar on or off (F3's menu, prefs).
+    pub fn set_tips(&mut self, on: bool) {
+        self.tips = on;
+        self.tips_more = None;
+        self.fit_screen();
+        self.edit_changed();
+    }
+
+    fn in_tips(&self, p: V) -> bool {
+        self.tips_rect().is_some_and(|r| p.x >= r[0] && p.x < r[2] && p.y >= r[1] && p.y < r[3])
+    }
+
+    /// What the tips bar is about now (`tips::ctx` flags) and the leading keys held with nothing under way.
+    pub fn tip_context(&self) -> (u64, Vec<&'static str>) {
+        use tips::ctx::*;
+        let ui = match &self.ui {
+            Ui::Text(t) => Some(TEXT | if matches!(t.target, RenameTarget::Comment(_)) { COMMENT } else { 0 }),
+            Ui::Color(p) => Some(if p.sampling.is_some() { EYEDROPPER } else { COLOR }),
+            Ui::Defaults(_) => Some(DEFAULTS),
+            Ui::Recent(_) => Some(RECENT),
+            Ui::Align(_) | Ui::Context(_) => Some(MENU),
+            Ui::None => None,
+        };
+        if let Some(c) = ui {
+            return (c, Vec::new());
+        }
+        let g = match &self.gesture {
+            Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Extend { .. } => CREATING,
+            Gesture::Free { .. } => FREE,
+            Gesture::Rect { .. } => RECT,
+            Gesture::Press { .. } | Gesture::Move { .. } => MOVING,
+            Gesture::Insert { .. } => INSERTING,
+            Gesture::Popup { bar, .. } => {
+                let scale = if bar.kind == BarKind::Scale { BAR_SCALE } else { 0 };
+                if bar.sticky {
+                    BAR_STICKY
+                        | scale
+                        | match bar.kind {
+                            BarKind::Roundness => STICKY_ROUND,
+                            BarKind::Scale => STICKY_SCALE,
+                            _ => STICKY_OTHER,
+                        }
+                } else {
+                    BAR_HELD | scale
+                }
+            }
+            Gesture::Delete { .. } => DELETING,
+            Gesture::Batch { .. } => BATCH,
+            Gesture::Handle { .. } => HANDLE_DRAG,
+            Gesture::Tick { .. } => TICK_DRAG,
+            Gesture::Simplify { .. } => SIMPLIFY,
+            Gesture::Slider { .. } | Gesture::VarySlider { .. } | Gesture::RClick { .. } | Gesture::None => 0,
+        };
+        if g != 0 {
+            return (g, Vec::new());
+        }
+        if self.batch.is_some() {
+            return (BATCH, Vec::new());
+        }
+        let mut c = IDLE;
+        match self.hover_grip {
+            Some(Grip::Handle { .. }) => c |= ON_HANDLE,
+            Some(Grip::Tick { .. }) => c |= ON_TICK,
+            None => {
+                c |= match self.hint {
+                    Some(Hint::Extremity(_)) => ON_END,
+                    Some(Hint::Curve(_)) => ON_CURVE,
+                    None => 0,
+                };
+                if self.hover_pt.is_some() {
+                    c |= ON_POINT;
+                }
+            }
+        }
+        if !self.sel.is_empty() {
+            c |= SEL;
+        }
+        if !self.sel_ticks.is_empty() {
+            c |= TICKS;
+        }
+        if self.show_handles || self.lwin.is_some() {
+            c |= HANDLES;
+        }
+        if self.cheat {
+            c |= CHEAT;
+        }
+        let mut held = Vec::new();
+        let f = |k: u16| self.held.contains(&k);
+        for (on, name) in [
+            (f(vk::SPACE), "Space"),
+            (f(vk::TAB), "Tab"),
+            (self.ctrl(), "Ctrl"),
+            (self.alt(), "Alt"),
+            (self.shift(), "Shift"),
+            (f(vk::OEM3), "vkC0"),
+            (self.lwin.is_some(), "LWin"),
+            (f(vk::F1), "F1"),
+            (f(vk::F2), "F2"),
+        ] {
+            if on {
+                held.push(name);
+            }
+        }
+        (c, held)
+    }
+
+    /// The tips for the tips bar now, the likeliest first.
+    pub fn tips_now(&self) -> Vec<tips::Tip> {
+        let (c, held) = self.tip_context();
+        tips::tips_for(c, &held)
     }
 
     /// The screen an object's name and comments are kept on: the one nearest the middle of its points.
@@ -2146,6 +2311,15 @@ impl Editor {
             self.follow_parents();
         }
         self.sync_relative();
+        if self.tips {
+            // The tips bar follows what matters now.
+            let (c, held) = self.tip_context();
+            let seen = held.iter().fold(c.rotate_left(9), |h, k| h.wrapping_mul(31).wrapping_add(k.len() as u64 * 131 + k.as_bytes()[0] as u64));
+            if seen != self.tips_seen {
+                self.tips_seen = seen;
+                self.dirty = true;
+            }
+        }
     }
 
     fn key_down(&mut self, k: u16) {
@@ -2425,8 +2599,9 @@ impl Editor {
     /// What the pointer at `p` is over (nothing under way): a handle's tip or a tick (no dots then), a
     /// point's selection zone, an insert zone (the blue or green dot). Whether that changed.
     fn update_hover(&mut self, p: V) -> bool {
-        let grip = self.grip_under(p);
-        let (hint, hover, curve) = if grip.is_some() {
+        let on_bar = self.in_tips(p);
+        let grip = if on_bar { None } else { self.grip_under(p) };
+        let (hint, hover, curve) = if grip.is_some() || on_bar {
             (None, None, None)
         } else {
             match self.hit(p, true) {
@@ -3079,6 +3254,13 @@ impl Editor {
             self.vkc0_alone = false;
             if let Some((_, used)) = self.lwin.as_mut() {
                 *used = true;
+            }
+            if self.in_tips(self.cursor) {
+                // The tips bar: "More on cheat sheet" opens the cheat sheet; nothing else is done there.
+                if m == Main::Btn(Btn::L) && self.tips_more.is_some_and(|r| self.cursor.x >= r[0] && self.cursor.x < r[2] && self.cursor.y >= r[1] && self.cursor.y < r[3]) {
+                    self.toggle_cheat();
+                }
+                return;
             }
         }
         let c = self.combo_now();
@@ -5958,6 +6140,7 @@ impl Editor {
             labels.push(('i', "Import an idex (its drawdoos and pictures)...".into(), true));
             labels.push(('d', "Import drawdoos...".into(), true));
             labels.push(('p', "Import pictures...".into(), true));
+            labels.push(('t', format!("Tips bar: {} (the keys that matter now, at the bottom)", if self.tips { "On" } else { "Off" }), true));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Rename {
@@ -6139,6 +6322,11 @@ impl Editor {
                     _ => c,
                 };
                 self.mirror(x, c);
+            }
+            MenuKind::File if key == 't' => {
+                let on = !self.tips;
+                self.set_tips(on);
+                self.toast(if on { "Tips bar on: the keys that matter now, at the bottom (F3: off)" } else { "Tips bar off (F3: on)" }, 1400);
             }
             MenuKind::File => self.effects.push(Effect::Dialog(match key {
                 'o' => Dialog::OpenIdex,

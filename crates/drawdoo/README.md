@@ -105,6 +105,21 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
   object's lowest point in the names' looks, stacked, three at most then "..."; Tab+C on / off; RButton on the object:
   delete them. Names and comments stay on the screen when their object is pushed off it.
 
+**The tips bar (2026-12-02)**: while Drawdoo is on, a bar two lines high (22 px each) covers the bottom of the
+screen under the pointer, taskbar included (its own window, left out of screen captures like the editing marks).
+It shows the keys that matter now, the likeliest first, each in a slightly darker rounded section: keys as keycaps
+(CapsLock is "Caps"), Lmouse / Mmouse / Rmouse as the top of a small mouse with that button lit, the wheel as the
+same mouse with an up / down arrow; how a key is used as a dark circle with a letter (Q a quick press, H held, D
+dragged; none for a plain key press); a text of at most 60 characters. What matters now: what the pointer is over
+(a point, an end's or a curve's insert zone, a handle's tip, a tick) first, then what is selected, then the general
+keys; while something is under way (creating, dragging, a bar, deleting, batch mode), only its keys; in a menu,
+panel or text field, its keys; a leading key held with nothing under way (Space, Tab, Ctrl, Alt, Shift, vkC0, LWin,
+F1, F2): only its combinations. When they do not all fit, the last section is "More on cheat sheet" (a click opens
+the cheat sheet); clicks elsewhere on the bar do nothing. Menus, bars, text fields and the cheat sheet keep above it.
+F3's menu (T) turns it on or off (remembered; on by default). Two lines, not three: laid out on a full-HD screen,
+every context that needs "More" with two lines (the idle ones) needs it with three too, and every other context fits
+in two (`tipsreport` in a replay script writes the numbers).
+
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
 | Key | Does |

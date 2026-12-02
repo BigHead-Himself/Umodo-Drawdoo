@@ -410,3 +410,46 @@ fn rmouse_on_a_tick_a_handle_or_a_point_brings_their_menus() {
     tap(&mut e, vk::Z);
     assert!(e.doc.objects[0].points[1].handles.is_some());
 }
+
+#[test]
+fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
+    let mut e = ed();
+    // F3's menu: the tips bar on; menus and bars keep above it.
+    tap(&mut e, vk::F3);
+    tap(&mut e, vk::T);
+    assert!(e.tips);
+    e.set_screen([0.0, 0.0, 1920.0, 1040.0], [0.0, 0.0, 1920.0, 1080.0], 1.0);
+    let bar = e.tips_rect().unwrap();
+    assert_eq!(bar, [0.0, 1036.0, 1920.0, 1080.0]);
+    assert_eq!(e.screen[3], 1036.0);
+    // Nothing under way: drawing first; on a point: what a press does there.
+    mv(&mut e, 300.0, 300.0);
+    assert_eq!(e.tips_now()[0].text, "Draw a line (or what F1 chose); a click: a point");
+    rect(&mut e, -2.0);
+    mv(&mut e, 400.0, 440.0);
+    assert_eq!(e.tips_now()[0].text, "Move the selected points (this one too)");
+    // Tab held: its combinations only.
+    key(&mut e, vk::TAB, true);
+    let t = e.tips_now();
+    assert!(t.iter().all(|x| x.keys.contains(&drawdoo_core::tips::TipKey::Key("Tab"))), "{t:?}");
+    key(&mut e, vk::TAB, false);
+    // Creating: an Lmouse click ends it.
+    mv(&mut e, 900.0, 300.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 950.0, 350.0);
+    assert_eq!(e.tips_now()[0].text, "Done: the new object ends here");
+    key(&mut e, vk::D, false);
+    end_creating(&mut e);
+    // A click on the bar draws nothing; on "More on cheat sheet" the cheat sheet opens.
+    let n = e.doc.objects.len();
+    e.tips_more = Some([1700.0, 1060.0, 1840.0, 1078.0]);
+    mv(&mut e, 900.0, 1060.0);
+    assert_eq!(e.cursor_shape(), CursorShape::Arrow);
+    click(&mut e, Btn::L);
+    end_creating(&mut e);
+    assert_eq!(e.doc.objects.len(), n);
+    assert!(!e.cheat);
+    mv(&mut e, 1750.0, 1070.0);
+    click(&mut e, Btn::L);
+    assert!(e.cheat);
+}
