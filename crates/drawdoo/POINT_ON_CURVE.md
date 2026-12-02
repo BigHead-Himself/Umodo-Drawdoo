@@ -155,34 +155,46 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
 
 Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build, copied to LOCALAPPDATA/Umodo/Drawdoo).
 
-1. [ ] Roundness changed -> curvature 0; curvature changed -> roundness 0 (one or the other). Squares/rectangles
-       start with curvature 0 (stored curv_mid of old rects may carry curvature: force 0) so the wheel rounds.
-2. [ ] Handles always drawn below points (now they flicker above/below: grips drawn in the dyn layer after marks).
-3. [ ] Toasts: at least 6 s, at most 12 s; a key press between 6 and 12 s hides it (mouse moves do not).
-4. [ ] LWin+Rmouse click: selected points curvature 0 and custom handles aligned (wherever the click is).
-       LWin+Lmouse no longer does that.
-5. [ ] LAlt+Lmouse drag on a handle: breaks it (as LWin+Lmouse).
-6. [ ] LWin+Lmouse click (anywhere): align all selected points' handles (not just the clicked one).
-7. [ ] RButton menus for handles and ticks; handle and roundness options in the points' menu.
-8. [ ] Points with curvature 0 and roundness 0 show handles too (when shown) -- zero-length now: show stubs.
-9. [ ] Hover in a tick / handle tip's zone: pointer hidden, blue/green dots hidden, tick/handle bigger, brighter.
-10. [ ] Shift+Lmouse drag on a tick: free; Ctrl+Lmouse drag: even with its pair; Ctrl/Shift before or after.
-11. [ ] heythere drawdoo, rectangle-5: no roundness at some corners although curvature 0 and roundness 1. Find why.
-12. [ ] Selected and active point marks fully opaque.
-13. [ ] Changing curvature or roundness of a point with custom handles makes them automatic again.
-14. [ ] LWin hiding the handles sometimes leaves one shown (the last edited: sel_handle). Fix.
-15. [ ] Points with automatic handles: pale purple border (custom: pale orange, as now).
-16. [ ] LAlt+wheel changes one side, LWin+wheel the OTHER side. Bug: insert (green dot), drag, LAlt+wheel: one side
-        changes, but moving the mouse reverts to automatic (keep_beside re-applied in gesture_move). Keep custom.
-17. [ ] Tab+Y: invert the selection of points on objects with a selected point.
-18. [ ] 1, 2, 3, E, R tapped quickly: the popup bar stays (follows the pointer) until a click confirms it.
-19. [ ] E tapped then E again: scaling locked to X; again: Y; again: normal. Ctrl held: constrains X/Y.
-20. [ ] Same with E held: Ctrl held constrains X/Y.
-21. [ ] Space+M: the mirror menu: Duplicate (on/off, menu stays), Mirror X / Y on centre, on the active point (it
-        is mirrored too), on the cursor (by hotkey).
-22. [ ] Ctrl+Shift+V: paste copied objects where they were, on upper layers.
-23. [ ] Space+C: add a comment to the active point's object; Tab+C: comments on/off. Same look as names
-        (multi-line), below the bottom-most point; stacked; the 4th and more as "...".
-24. [ ] Names and comments clamped to the screen when the object is pushed off.
+1. [x] Roundness changed -> curvature 0, curvature changed -> roundness 0 (`Point::set_round`, `set_curvature`,
+       `step_curvature` in model.rs, used by every setter: wheel, bars, ticks, menus, vkC0 copies). D/S/G start at
+       curvature 0 (stored curv_mid ignored); the wheel's roundness on D/S sets the gesture's curvature to 0 and its
+       curvature job takes the roundness off.
+2. [x] Handles under points: main.rs draws grips first in the editing layer's dynamic part, then the marks of the
+       objects whose grips show (`Grips::objs`, kept out of the base; the base key includes that set).
+3. [x] Toasts 6..12 s (`TOAST_MIN_MS`, `TOAST_MAX_MS`, `Editor::toast_from`): a key down after 6 s hides it.
+4. [x] LWin+Rmouse (anywhere): `sharpen_selected` (curvature 0, hand-set handles aligned). LWin+Lmouse no longer
+       aligns-then-automatic on a point.
+5. [x] LAlt+Lmouse on a handle's tip: alone (main_down's Alt branch checks `grip_under` first).
+6. [x] LWin+Lmouse anywhere (also a click without drag on a tip): `align_selected`.
+7. [x] RButton menus: MenuKind::Handle (a align, u automatic, z length 0, k sharp, m smooth), MenuKind::Tick (e even,
+       f free, x side off, o off, b two points); the object menu on a point adds h u k m o e r (b) for the selected
+       points when the point is one of them (`points_action`, `grip_action`).
+8. [x] Length-0 handles shown as 18 px stubs along their side (`STUB_PX`), draggable.
+9. [x] `hover_grip` / `hot_grip`: CursorShape::Hidden (a blank cursor), no hint dots, the grip bigger and brighter
+       (Grips entries carry a hovered flag); also while dragging it.
+10. [x] Tick drag: Shift held -> that side alone, free; Ctrl -> both sides this side's reach, even; checked on every
+        move, Shift/Ctrl pressed or let go re-apply; Ctrl+Lmouse / Shift+Lmouse on a tick start the drag.
+11. [x] Cause: curvature 0.0033 (fractional wheel steps) on three corners, shown as 0.00 and saved rounded to 0.0:
+        smooth points, not rounded. Fixed by 1 and the stop at 0 (`step_curvature`, `snap_curvature`).
+12. [x] Selected and active marks fully opaque (render::mark).
+13. [x] set_curvature / set_round make handles automatic (curv_one_side and LWin+Rmouse excepted: they set or keep
+        hand-set handles on purpose).
+14. [x] Handles show only while shown (or the one being dragged); hiding them clears the selected handle
+        (`handles_toggled`).
+15. [x] Pale purple ring round points with automatic handles, pale orange for hand-set (render::handles_ring).
+16. [x] `one_side()` -> Some(0) LAlt (incoming), Some(1) LWin (outgoing); D/S: LAlt horizontal, LWin vertical.
+        `keep_beside_inserted` keeps the point's own handles once its far handles are known; the Insert wheel
+        records them first, so one-sided handles survive moving on.
+17. [x] Tab+Y `invert_selection`.
+18. [x] Bar `t0`, `sticky`: let go within HOLD_MS with the bar not moved -> sticky; `popup_key`: click / Enter
+        confirm, 2 again even/free, E again axis, 1/3/R again confirm.
+19. [x] Bar `axis` (X: left/right movement drives it, Y), `scale_axis`, `axis_scaled`; title "Scale X/Y".
+20. [x] Bar `ctrl`: E with Ctrl held (held or sticky): X or Y by the pointer's movement since Ctrl went down.
+21. [x] Space+M: MenuKind::Mirror, `mirror_dup`, `mirror` (duplicates via `selected_parts` + `add_copies`).
+22. [x] Ctrl+Shift+V: `paste_at(true)`.
+23. [x] `Object::comments`; Space+C (RenameTarget::Comment, Shift+Enter new line, the field grows); Tab+C
+        (`Editor::comments`, on by default); render::comment_boxes / comment_labels (3 then "...").
+24. [x] render::name_rect / comment_boxes clamped to `Editor::screen_of(o)` (the screen nearest the object's points;
+        `Editor::screens` set by the host).
 
 - 2026-12-02: round 2 handed off (persist): C:/Users/Anon/claude-persist/handoffs/2026-12-02_000211_5954138a.md

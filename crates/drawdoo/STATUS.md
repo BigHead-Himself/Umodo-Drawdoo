@@ -416,6 +416,35 @@ Decisions taken without asking:
 - Space+G acts on the object with selected points, else the nearest; only closed shapes.
 - Ctrl+C empties the Windows clipboard so Ctrl+V pastes the copied objects rather than an older image.
 
+## Ninth round (2026-12-02, persist-m, same branch): round 2, the user's 24 points
+
+Checklist with what each became: `POINT_ON_CURVE.md`, "Round 2". Unit-tested (36 core + 76 editor + 13 round-2
+tests). Rectangle-5 of the heythere drawdoo (item 11): three corners had curvature 0.0033 left by the wheel's
+fractional steps (shown 0.00, the snapshot rounded it to 0.0), so they were smooth points, which roundness does not
+round; only the corner at exactly 0 was rounded. Fixed three ways: the curvature stops at 0 on its way across and
+values within 0.005 of 0 are 0; D/S/G start at curvature 0; curvature and roundness exclude each other.
+Decisions taken without asking:
+- LAlt + wheel: a point's incoming side (towards the point before it), LWin: its outgoing side; D/S: LAlt horizontal,
+  LWin vertical sides. An open end's one handle answers either key.
+- LWin+Rmouse: curvature 0 for every selected point, and hand-set handles aligned (they stay set by hand: an explicit
+  exception to "changing the curvature makes handles automatic"). LWin+Lmouse: align only; the old "again:
+  automatic" is gone (automatic: the point's or handle's RButton menu, or changing the curvature).
+- A tap of 1/2/3/E/R means let go within 250 ms with the bar not moved yet (a quick flick that set a value still
+  just sets it). 2 tapped no longer switches even/free by itself: 2 again on the sticky bar does. Any mouse click or
+  Enter confirms the sticky bar; 1, 3 and R again confirm too.
+- E with Ctrl: X or Y by how the pointer moved since Ctrl went down (right / up: bigger); let go of Ctrl: both ways
+  again at the same factor. E's X lock moves with left / right movement, Y with up / down.
+- Toasts: every note (not only help) shows 6 to 12 s; any key down after 6 s hides it.
+- Mirror X = left-right (x mirrored), Y = upside down; pictures are never mirrored; a mirror turns hand-set handles'
+  turns round too. The menu stays open only for Duplicate; the mirror items close it. Keys 1-6 (5/6: the pointer).
+- Comments: Shift+Enter makes a new line; shown for every object that has some (not only selected ones), on by
+  default; the object's RButton menu deletes them all (Y). They are drawn in the drawing layer, like names (so they
+  appear in recordings).
+- Handle stubs (length-0 handles) are 18 px long, along their side; dragging one pulls the handle to the pointer.
+- The objects whose handles or ticks show get their point marks drawn in the editing layer's dynamic part, over the
+  handles; the base is redrawn when that set of objects changes.
+Not tried live: everything of round 2 (built, installed for the user to try).
+
 ## Next
 
 

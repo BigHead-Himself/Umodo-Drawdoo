@@ -1,0 +1,412 @@
+//! Round 2 of the point-on-curve branch: curvature or roundness, handles and ticks, sticky bars, mirror,
+//! paste in place, comments (`crates/drawdoo/POINT_ON_CURVE.md`).
+
+use drawdoo_core::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
+use drawdoo_core::geom::v;
+use drawdoo_core::model::{Doc, Space};
+
+fn ed() -> Editor {
+    let doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
+    let mut e = Editor::new(doc, Vec::new(), Config::default());
+    e.now = 1_000_000;
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e
+}
+
+fn mv(e: &mut Editor, x: f64, y: f64) {
+    e.now += 4;
+    e.input(Input::Move { x, y });
+}
+
+fn key(e: &mut Editor, k: u16, down: bool) {
+    e.now += 4;
+    e.input(Input::Key { vk: k, down });
+}
+
+fn tap(e: &mut Editor, k: u16) {
+    key(e, k, true);
+    key(e, k, false);
+}
+
+fn btn(e: &mut Editor, b: Btn, down: bool) {
+    e.now += 4;
+    e.input(Input::Button { b, down });
+}
+
+fn click(e: &mut Editor, b: Btn) {
+    btn(e, b, true);
+    btn(e, b, false);
+}
+
+fn wheel(e: &mut Editor, n: f64) {
+    e.now += 4;
+    e.input(Input::Wheel { notches: n });
+}
+
+fn end_creating(e: &mut Editor) {
+    if e.creating() {
+        click(e, Btn::L);
+    }
+}
+
+fn select_all(e: &mut Editor) {
+    key(e, vk::CTRL, true);
+    tap(e, vk::A);
+    key(e, vk::CTRL, false);
+}
+
+/// A rectangle 400..600 x 440..560 (D from its centre), its corners rounded by `notches` of the wheel.
+fn rect(e: &mut Editor, notches: f64) {
+    mv(e, 500.0, 500.0);
+    key(e, vk::D, true);
+    mv(e, 600.0, 560.0);
+    if notches != 0.0 {
+        wheel(e, notches);
+    }
+    key(e, vk::D, false);
+    end_creating(e);
+}
+
+/// A line 100,300 .. 500,300 through a middle point, bent by the wheel (smooth middle point).
+fn bent_line(e: &mut Editor) {
+    mv(e, 100.0, 300.0);
+    btn(e, Btn::L, true);
+    mv(e, 300.0, 300.0);
+    mv(e, 500.0, 300.0);
+    wheel(e, 6.0);
+    btn(e, Btn::L, false);
+    end_creating(e);
+}
+
+#[test]
+fn rectangles_start_sharp_so_the_wheel_rounds_them_and_curvature_and_roundness_exclude_each_other() {
+    let mut e = ed();
+    rect(&mut e, 3.0);
+    let o = &e.doc.objects[0];
+    assert!(o.points.iter().all(|p| p.curvature == 0.0 && p.round[0] > 0.0), "{:?}", o.points);
+    // 1 held, the wheel turned while a point is pressed: its curvature, and its roundness goes.
+    let p0 = e.doc.objects[0].points[0].p();
+    select_all(&mut e);
+    mv(&mut e, p0.x, p0.y);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::K1, true);
+    wheel(&mut e, 2.0);
+    key(&mut e, vk::K1, false);
+    btn(&mut e, Btn::L, false);
+    let o = &e.doc.objects[0];
+    assert!(o.points.iter().all(|p| p.round == [0.0; 2] && (p.curvature - 0.2).abs() < 1e-9), "{:?}", o.points);
+    // And roundness back: the curvature goes to 0.
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::K2, true);
+    wheel(&mut e, 3.0);
+    key(&mut e, vk::K2, false);
+    btn(&mut e, Btn::L, false);
+    let o = &e.doc.objects[0];
+    assert!(o.points.iter().all(|p| p.round[0] > 0.0 && p.curvature == 0.0), "{:?}", o.points);
+}
+
+#[test]
+fn the_curvature_stops_at_zero_on_its_way_across_and_tiny_values_are_zero() {
+    use drawdoo_core::model::{snap_curvature, step_curvature};
+    assert_eq!(step_curvature(0.05, -0.1), 0.0);
+    assert_eq!(step_curvature(0.0, -0.1), -0.1);
+    assert_eq!(step_curvature(-0.03, 0.1), 0.0);
+    // What a wheel's small steps leave near 0 (the heythere drawdoo's rectangle-5: 0.0033, shown 0.00).
+    assert_eq!(snap_curvature(0.0033333333333334103), 0.0);
+    assert_eq!(snap_curvature(1.7), 1.0);
+}
+
+#[test]
+fn changing_the_curvature_of_hand_set_handles_makes_them_automatic() {
+    let mut e = ed();
+    bent_line(&mut e);
+    let mid = e.doc.objects[0].points[1].p();
+    // LAlt and the wheel on the pressed middle point: its incoming side only (set by hand).
+    mv(&mut e, mid.x, mid.y);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::LALT, true);
+    wheel(&mut e, -3.0);
+    key(&mut e, vk::LALT, false);
+    btn(&mut e, Btn::L, false);
+    let h = e.doc.objects[0].points[1].handles.expect("set by hand");
+    assert!(h.len[0] < h.len[1] - 0.2, "LAlt: the incoming side {h:?}");
+    // LWin and the wheel: the outgoing side.
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::LWIN, true);
+    wheel(&mut e, -3.0);
+    key(&mut e, vk::LWIN, false);
+    btn(&mut e, Btn::L, false);
+    let h2 = e.doc.objects[0].points[1].handles.unwrap();
+    assert!((h2.len[0] - h.len[0]).abs() < 1e-9 && h2.len[1] < h.len[1] - 0.2, "LWin: the outgoing side {h2:?}");
+    // The wheel alone: the curvature, the handles automatic again.
+    btn(&mut e, Btn::L, true);
+    wheel(&mut e, 1.0);
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points[1].handles.is_none());
+}
+
+#[test]
+fn an_inserted_point_keeps_the_handles_one_sided_wheel_gave_it_while_it_moves_on() {
+    let mut e = ed();
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 300.0, 300.0);
+    mv(&mut e, 500.0, 300.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    // The green dot on the line: insert, drag, LAlt and the wheel, drag on.
+    mv(&mut e, 300.0, 310.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 300.0, 330.0);
+    mv(&mut e, 300.0, 350.0);
+    key(&mut e, vk::LALT, true);
+    wheel(&mut e, 4.0);
+    key(&mut e, vk::LALT, false);
+    let h = e.doc.objects[0].points[1].handles.expect("one side set by hand");
+    mv(&mut e, 310.0, 360.0);
+    mv(&mut e, 320.0, 370.0);
+    let h2 = e.doc.objects[0].points[1].handles.expect("still set by hand after moving");
+    assert_eq!(h, h2);
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points[1].handles.is_some());
+}
+
+#[test]
+fn toasts_show_six_to_twelve_seconds_and_a_key_after_six_hides_them() {
+    let mut e = ed();
+    e.toast("hello", 900);
+    e.now += 2000;
+    mv(&mut e, 10.0, 10.0);
+    tap(&mut e, vk::SHIFT);
+    assert!(e.toast.is_some(), "a key before 6 s: still shown");
+    e.now += 5000;
+    mv(&mut e, 20.0, 20.0);
+    assert!(e.toast.is_some(), "moves do not hide it");
+    key(&mut e, vk::SHIFT, true);
+    assert!(e.toast.is_none(), "a key after 6 s hides it");
+    key(&mut e, vk::SHIFT, false);
+    e.toast("again", 900);
+    e.now += 12_500;
+    mv(&mut e, 30.0, 30.0);
+    assert!(e.toast.is_none(), "gone after 12 s");
+}
+
+#[test]
+fn sharp_points_show_handle_stubs_and_hovering_a_grip_hides_the_pointer_and_dots() {
+    let mut e = ed();
+    rect(&mut e, -2.0);
+    // Sharp corners (curvature 0, no roundness): LWin shows stubs to pull the handles out.
+    mv(&mut e, 410.0, 450.0);
+    tap(&mut e, vk::LWIN);
+    let g = e.grips();
+    let corner = v(400.0, 440.0);
+    let stubs: Vec<_> = g.handles.iter().filter(|h| h.0.dist(corner) < 0.5).collect();
+    assert_eq!(stubs.len(), 2, "{:?}", g.handles);
+    // On a stub's tip: no pointer, no dot, it grows.
+    let tip = stubs[0].1;
+    mv(&mut e, tip.x, tip.y);
+    assert_eq!(e.cursor_shape(), CursorShape::Hidden);
+    assert!(e.hint.is_none());
+    assert!(e.grips().handles.iter().any(|h| h.4), "hovered");
+    // Pulled out: a handle with a length.
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, tip.x + 20.0, tip.y + 10.0);
+    mv(&mut e, tip.x + 40.0, tip.y + 20.0);
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points[0].handles.is_some());
+    // LWin again: hidden, none stays (not the one just dragged either).
+    mv(&mut e, 410.0, 450.0);
+    tap(&mut e, vk::LWIN);
+    assert!(e.grips().handles.is_empty());
+}
+
+#[test]
+fn shift_drags_a_tick_free_and_ctrl_even_with_its_pair() {
+    let mut e = ed();
+    rect(&mut e, 3.0);
+    // Point 0 (400, 440) rounded 27 px both ways, even. Shift and a drag of its top tick: that side alone.
+    mv(&mut e, 427.0, 440.0);
+    key(&mut e, vk::SHIFT, true);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 440.0, 441.0);
+    mv(&mut e, 450.0, 441.0);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::SHIFT, false);
+    let p = &e.doc.objects[0].points[0];
+    assert!(!p.even && (p.round[1] - 50.0).abs() < 1e-6 && (p.round[0] - 27.0).abs() < 1e-6, "{:?} {}", p.round, p.even);
+    // Ctrl pressed after the press: even again, both sides as this one.
+    mv(&mut e, 450.0, 440.0);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::CTRL, true);
+    mv(&mut e, 445.0, 441.0);
+    mv(&mut e, 440.0, 441.0);
+    key(&mut e, vk::CTRL, false);
+    btn(&mut e, Btn::L, false);
+    let p = &e.doc.objects[0].points[0];
+    assert!(p.even && (p.round[0] - 40.0).abs() < 1e-6 && (p.round[1] - 40.0).abs() < 1e-6, "{:?} {}", p.round, p.even);
+}
+
+#[test]
+fn tab_y_swaps_the_selection_within_the_objects_with_a_selected_point() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    mv(&mut e, 900.0, 900.0);
+    key(&mut e, vk::ALT, true);
+    click(&mut e, Btn::L);
+    key(&mut e, vk::ALT, false);
+    mv(&mut e, 400.0, 440.0);
+    click(&mut e, Btn::L);
+    let first = e.doc.objects[0].points[0].id;
+    assert_eq!(e.selected(), &[first]);
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::Y);
+    key(&mut e, vk::TAB, false);
+    let sel = e.selected().to_vec();
+    assert_eq!(sel.len(), 3);
+    assert!(!sel.contains(&first));
+}
+
+#[test]
+fn e_tapped_stays_and_e_again_scales_x_only_then_y_only() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    select_all(&mut e);
+    mv(&mut e, 900.0, 600.0);
+    tap(&mut e, vk::E);
+    assert!(e.popup().is_some(), "tapped: it stays");
+    tap(&mut e, vk::E);
+    assert_eq!(e.popup().unwrap().title, "Scale X");
+    // Right: wider only.
+    e.input(Input::Delta { dx: 60.0, dy: 0.0 });
+    let xs: Vec<f64> = e.doc.objects[0].points.iter().map(|p| p.x).collect();
+    let ys: Vec<f64> = e.doc.objects[0].points.iter().map(|p| p.y).collect();
+    assert!(xs[1] - xs[0] > 201.0, "{xs:?}");
+    assert_eq!(ys, vec![440.0, 440.0, 560.0, 560.0]);
+    click(&mut e, Btn::L);
+    assert!(e.popup().is_none());
+    assert_eq!(e.history.ops.last().unwrap().action, "scaled");
+    // E held with Ctrl: held to the axis the pointer moves along (up: taller only).
+    let w = e.doc.objects[0].points[1].x - e.doc.objects[0].points[0].x;
+    key(&mut e, vk::E, true);
+    key(&mut e, vk::CTRL, true);
+    e.input(Input::Delta { dx: 0.0, dy: -60.0 });
+    e.now += 300;
+    key(&mut e, vk::E, false);
+    key(&mut e, vk::CTRL, false);
+    let o = &e.doc.objects[0];
+    assert!((o.points[1].x - o.points[0].x - w).abs() < 1e-6);
+    assert!(o.points[2].y - o.points[0].y > 121.0);
+}
+
+#[test]
+fn space_m_mirrors_the_selected_points_or_with_duplicate_on_a_copy() {
+    let mut e = ed();
+    // A line 100,300 -> 300,400 selected; mirrored left-right on its centre.
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 200.0, 350.0);
+    mv(&mut e, 300.0, 400.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    select_all(&mut e);
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::M);
+    key(&mut e, vk::SPACE, false);
+    assert!(matches!(&e.ui, Ui::Context(_)));
+    tap(&mut e, vk::K1);
+    let o = &e.doc.objects[0];
+    assert_eq!((o.points[0].x, o.points[0].y, o.points[1].x, o.points[1].y), (300.0, 300.0, 100.0, 400.0));
+    // Duplicate on (the menu stays), then Y on the pointer (pressed with the pointer there).
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::M);
+    key(&mut e, vk::SPACE, false);
+    tap(&mut e, vk::D);
+    assert!(matches!(&e.ui, Ui::Context(_)), "the menu stays");
+    mv(&mut e, 900.0, 500.0);
+    tap(&mut e, vk::K6);
+    assert_eq!(e.doc.objects.len(), 2);
+    let c = &e.doc.objects[1];
+    assert_eq!((c.points[0].x, c.points[0].y, c.points[1].x, c.points[1].y), (300.0, 700.0, 100.0, 600.0));
+    assert_eq!(e.selected().len(), 2);
+    assert!(e.selected().contains(&c.points[0].id));
+}
+
+#[test]
+fn ctrl_shift_v_pastes_where_copied_on_top() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    select_all(&mut e);
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::C);
+    key(&mut e, vk::CTRL, false);
+    mv(&mut e, 1200.0, 900.0);
+    key(&mut e, vk::CTRL, true);
+    key(&mut e, vk::SHIFT, true);
+    tap(&mut e, vk::V);
+    key(&mut e, vk::SHIFT, false);
+    key(&mut e, vk::CTRL, false);
+    assert_eq!(e.doc.objects.len(), 2);
+    let (a, b) = (&e.doc.objects[0], &e.doc.objects[1]);
+    assert_eq!(a.points.iter().map(|p| p.p()).collect::<Vec<_>>(), b.points.iter().map(|p| p.p()).collect::<Vec<_>>());
+    assert!(e.selected().contains(&b.points[0].id));
+}
+
+#[test]
+fn space_c_adds_a_comment_with_lines_and_tab_c_hides_them() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::C);
+    key(&mut e, vk::SPACE, false);
+    assert!(e.wants_text());
+    for ch in "first".chars() {
+        e.input(Input::Char(ch));
+    }
+    key(&mut e, vk::SHIFT, true);
+    tap(&mut e, vk::ENTER);
+    key(&mut e, vk::SHIFT, false);
+    for ch in "second".chars() {
+        e.input(Input::Char(ch));
+    }
+    tap(&mut e, vk::ENTER);
+    assert!(!e.wants_text());
+    assert_eq!(e.doc.objects[0].comments, vec!["first\nsecond".to_string()]);
+    assert!(e.comments_shown(&e.doc.objects[0]));
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::C);
+    key(&mut e, vk::TAB, false);
+    assert!(!e.comments_shown(&e.doc.objects[0]));
+}
+
+#[test]
+fn rmouse_on_a_tick_a_handle_or_a_point_brings_their_menus() {
+    let mut e = ed();
+    rect(&mut e, 3.0);
+    // On a tick: the rounded corner's menu; O: its roundness off.
+    mv(&mut e, 427.0, 440.0);
+    click(&mut e, Btn::R);
+    let Ui::Context(cm) = &e.ui else { panic!("no menu") };
+    assert!(cm.menu.title.starts_with("A rounded corner"), "{}", cm.menu.title);
+    tap(&mut e, vk::O);
+    assert_eq!(e.doc.objects[0].points[0].round, [0.0; 2]);
+    // On a point: its handles and roundness too; M: smooth.
+    mv(&mut e, 600.0, 440.0);
+    click(&mut e, Btn::R);
+    let Ui::Context(cm) = &e.ui else { panic!("no menu") };
+    assert!(cm.menu.items.iter().any(|i| i.key == 'm'));
+    tap(&mut e, vk::M);
+    let p = &e.doc.objects[0].points[1];
+    assert!(p.curvature == 1.0 && p.round == [0.0; 2], "{p:?}");
+    // On a handle's tip (LWin shows them): its menu; Z: that handle's length 0.
+    mv(&mut e, 590.0, 450.0);
+    tap(&mut e, vk::LWIN);
+    let mid = e.doc.objects[0].points[1].p();
+    let tip = e.grips().handles.iter().find(|h| h.0.dist(mid) < 0.5).unwrap().1;
+    mv(&mut e, tip.x, tip.y);
+    click(&mut e, Btn::R);
+    let Ui::Context(cm) = &e.ui else { panic!("no menu") };
+    assert!(cm.menu.title.starts_with("A handle"), "{}", cm.menu.title);
+    tap(&mut e, vk::Z);
+    assert!(e.doc.objects[0].points[1].handles.is_some());
+}

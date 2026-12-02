@@ -74,6 +74,37 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
   picture has no border and sharp corners; pictures take border thickness only from pictures.
 - Drawdoos made before this branch are not converted (they may look different or be discarded).
 
+**Since 2026-12-02 (round 2 of the branch)**, where the rows above or below say otherwise, this holds:
+
+- A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature
+  takes its roundness off; either makes hand-set handles automatic again. The curvature stops at 0 on its way across
+  and what the wheel's small steps leave near 0 is 0 (a curvature of 0.003 showed as 0.00 but kept a corner from
+  rounding). D, S and G start sharp (curvature 0), so the wheel rounds them.
+- LAlt with the wheel changes a point's incoming side (towards the point before it), LWin its outgoing side; D / S
+  being drawn: LAlt the horizontal sides, LWin the vertical ones. A point inserted and dragged on keeps the handles
+  LAlt or LWin gave it while it moves.
+- Handles are drawn under the points. Selected and active points are fully opaque; every shown point has a pale
+  purple ring (automatic handles) or a pale orange one (set by hand). A sharp point's handles (length 0) show as short
+  stubs to pull out. On a handle's tip or a tick the pointer hides, the blue / green dots go, and it grows brighter.
+- LWin+LButton, wherever it is: the selected points' hand-set handles aligned again (no longer "again: automatic").
+  LWin+RButton, wherever it is: the selected points' curvature 0, their hand-set handles aligned. LAlt+drag on a
+  tip: alone (broken), as LWin+drag. Ctrl+drag on a tip: held to the X or Y axis.
+- Ticks: Shift+drag sets that side alone (the corner goes free), Ctrl+drag both sides alike (even); Shift / Ctrl
+  before or after the press. RButton on a tick, a handle's tip or a point: its menu (even / free, roundness off, the
+  corner as two points; align, automatic, a handle's length 0, sharp, smooth; on a point, for the selected points
+  when it is one of them).
+- 1, 2, 3, E, R tapped (let go within 250 ms, nothing moved): the bar stays, following the pointer, until a click
+  (or Enter) confirms it; Esc cancels. 2 again: even / free (2 no longer switches them by itself); E again: X only
+  (the pointer moves it left / right), again Y only, again both; 1, 3, R again: done. E held or tapped with Ctrl held:
+  X only or Y only, by how the pointer moves (right / up: bigger).
+- Notes at the top show 6 s at least (a key pressed after that hides them; the mouse does not), 12 s at most.
+- Tab+Y: the selection swapped within the objects with a selected point. Ctrl+Shift+V: the copied points pasted where
+  they were copied, on top. Space+M: the mirror menu (Duplicate on / off, the menu staying; X left-right or Y upside
+  down, on the selected points' centre, the active point, or the pointer: 5 / 6 pressed with the pointer there).
+- Space+C: a comment for the active point's object (Enter adds it, Shift+Enter a new line); comments show below the
+  object's lowest point in the names' looks, stacked, three at most then "..."; Tab+C on / off; RButton on the object:
+  delete them. Names and comments stay on the screen when their object is pushed off it.
+
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
 | Key | Does |

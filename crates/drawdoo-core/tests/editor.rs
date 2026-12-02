@@ -1092,12 +1092,18 @@ fn key_2_switches_even_and_free_roundness_and_d_starts_even() {
     let o = &e.doc.objects[1];
     assert!(o.points.iter().all(|p| !p.even));
     assert_eq!(o.kind, drawdoo_core::model::Kind::Ellipse);
-    // 2 tapped with nothing under way: the selected points (all 4 corners of the ellipse), one operation.
+    // 2 tapped with nothing under way: its bar stays; 2 again: the selected points (all 4 corners of the
+    // ellipse) even; a click confirms, one operation.
     let n = e.history.ops.len();
     tap(&mut e, vk::K2);
+    assert!(e.popup().is_some(), "a tap: the bar stays");
+    tap(&mut e, vk::K2);
     assert!(e.doc.objects[1].points.iter().all(|p| p.even));
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(e.popup().is_none());
     assert_eq!(e.history.ops.len(), n + 1);
-    assert_eq!(e.history.ops[n].action, "corners");
+    assert_eq!(e.history.ops[n].action, "roundness");
     // An arrow: free by default; while drawing it, 2 (the wheel rounds) and 2 again: even.
     mv(&mut e, 100.0, 900.0);
     key(&mut e, vk::Z, true);
@@ -1968,16 +1974,26 @@ fn v_held_with_the_wheel_while_drawing_gives_more_or_fewer_points() {
 }
 
 #[test]
-fn two_tapped_switches_even_and_free_and_held_shows_the_roundness_bar() {
+fn two_tapped_keeps_its_bar_until_a_click_and_two_again_switches_even_and_free() {
     let mut e = ed();
     e.desktop = [0.0, 0.0, 1920.0, 1080.0];
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
     drag_key(&mut e, vk::D, (500.0, 500.0), (600.0, 560.0));
     assert!(e.doc.objects[0].points.iter().all(|p| p.even));
     mv(&mut e, 900.0, 600.0);
+    let n = e.history.ops.len();
     tap(&mut e, vk::K2);
-    assert!(e.doc.objects[0].points.iter().all(|p| !p.even), "a quick tap: free");
+    assert!(e.popup().is_some(), "a quick tap: the bar stays");
+    tap(&mut e, vk::K2);
+    assert!(e.doc.objects[0].points.iter().all(|p| !p.even), "2 again: free");
+    // The bar follows the pointer until a click confirms it.
+    e.input(Input::Delta { dx: 0.0, dy: -30.0 });
+    assert!(e.popup().is_some());
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
     assert!(e.popup().is_none());
+    assert_eq!(e.history.ops.len(), n + 1);
+    assert_eq!(e.history.ops[n].action, "roundness");
     // Held: the bar shows after a moment, and the pointer sets the roundness.
     key(&mut e, vk::K2, true);
     assert!(e.popup().is_none(), "not yet");
@@ -2120,15 +2136,38 @@ fn lwin_shows_handles_which_drag_aligned_or_alone_and_lwin_click_aligns_them() {
     btn(&mut e, Btn::L, false);
     let h = e.doc.objects[0].points[1].handles.unwrap();
     assert!(!h.aligned(), "{h:?}");
-    // LWin+click on the point: aligned again; again: automatic.
-    mv(&mut e, mid.x, mid.y);
-    btn(&mut e, Btn::L, true);
-    btn(&mut e, Btn::L, false);
-    assert!(e.doc.objects[0].points[1].handles.unwrap().aligned());
-    btn(&mut e, Btn::L, true);
-    btn(&mut e, Btn::L, false);
+    // LWin+click, wherever it is: the selected points' handles aligned again (still set by hand).
     key(&mut e, vk::LWIN, false);
-    assert!(e.doc.objects[0].points[1].handles.is_none());
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::CTRL, false);
+    key(&mut e, vk::LWIN, true);
+    mv(&mut e, 900.0, 900.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    let h = e.doc.objects[0].points[1].handles.unwrap();
+    assert!(h.aligned(), "{h:?}");
+    // LAlt+drag on a tip: alone too (they break again).
+    key(&mut e, vk::LWIN, false);
+    mv(&mut e, mid.x, mid.y + 30.0);
+    let inn = e.grips().handles.iter().find(|h| h.0.dist(mid) < 0.5 && h.1.x < mid.x).unwrap().1;
+    mv(&mut e, inn.x, inn.y);
+    key(&mut e, vk::LALT, true);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, inn.x, inn.y + 20.0);
+    mv(&mut e, inn.x, inn.y + 40.0);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::LALT, false);
+    assert!(!e.doc.objects[0].points[1].handles.unwrap().aligned());
+    // LWin+Rmouse, wherever it is: the selected points sharp (curvature 0), hand-set handles aligned.
+    key(&mut e, vk::LWIN, true);
+    mv(&mut e, 900.0, 900.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    key(&mut e, vk::LWIN, false);
+    assert!(matches!(e.ui, Ui::None), "no menu");
+    assert!(e.doc.objects[0].points.iter().all(|p| p.curvature == 0.0));
+    assert!(e.doc.objects[0].points[1].handles.unwrap().aligned());
     assert!(e.show_handles, "LWin used: still shown");
 }
 

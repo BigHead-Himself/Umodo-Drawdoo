@@ -99,18 +99,32 @@ pub fn make_point_cursor(scale: f64) -> W::HCURSOR {
     }
 }
 
-/// The three cursors, the point one made for the screen's scale.
+/// A cursor that shows nothing (on a handle's tip or a tick, which grows instead).
+pub fn make_blank_cursor() -> W::HCURSOR {
+    unsafe {
+        let n = 32;
+        let row = ((n + 15) / 16 * 2) as usize;
+        // AND mask all ones (keep the screen), XOR mask all zeros (add nothing).
+        let and = vec![0xFFu8; row * n as usize];
+        let xor = vec![0u8; row * n as usize];
+        let cur = W::CreateCursor(null_mut(), 0, 0, n, n, and.as_ptr() as *const _, xor.as_ptr() as *const _);
+        if cur.is_null() { W::LoadCursorW(null_mut(), W::IDC_CROSS) } else { cur }
+    }
+}
+
+/// The cursors, the point one made for the screen's scale.
 pub struct Cursors {
     cross: W::HCURSOR,
     arrow: W::HCURSOR,
     point: W::HCURSOR,
+    blank: W::HCURSOR,
     point_scale: f64,
     shown: Option<CursorShape>,
 }
 
 impl Cursors {
     pub fn new() -> Cursors {
-        unsafe { Cursors { cross: W::LoadCursorW(null_mut(), W::IDC_CROSS), arrow: W::LoadCursorW(null_mut(), W::IDC_ARROW), point: null_mut(), point_scale: 0.0, shown: None } }
+        unsafe { Cursors { cross: W::LoadCursorW(null_mut(), W::IDC_CROSS), arrow: W::LoadCursorW(null_mut(), W::IDC_ARROW), point: null_mut(), blank: make_blank_cursor(), point_scale: 0.0, shown: None } }
     }
 
     /// Shows `shape` (while the pointer is over our window), when it changed.
@@ -131,6 +145,7 @@ impl Cursors {
             CursorShape::Cross => self.cross,
             CursorShape::Arrow => self.arrow,
             CursorShape::Point => self.point,
+            CursorShape::Hidden => self.blank,
         };
         CURRENT.store(h as isize, SeqCst);
         unsafe { W::SetCursor(h) };

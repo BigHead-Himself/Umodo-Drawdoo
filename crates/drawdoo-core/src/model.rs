@@ -63,6 +63,47 @@ impl Point {
         self.x = p.x;
         self.y = p.y;
     }
+    /// The curvature set by the user: a point is curved or rounded, never both, so its roundness goes, and
+    /// its handles become automatic again (set by hand they would hide the change). See `snap_curvature`.
+    pub fn set_curvature(&mut self, c: f64) {
+        self.curvature = snap_curvature(c);
+        self.round = [0.0; 2];
+        self.handles = None;
+    }
+    /// The curvature moved by `d` (a wheel notch, a bar's step): it stops at 0 on its way across (see
+    /// `step_curvature`), then as `set_curvature`.
+    pub fn step_curvature(&mut self, d: f64) {
+        let c = step_curvature(self.curvature, d);
+        self.set_curvature(c);
+    }
+    /// The roundness set by the user (reaches back along the incoming side and on along the outgoing
+    /// one): when it changes, the curvature goes to 0 (a corner rounds only when sharp) and the handles
+    /// become automatic again.
+    pub fn set_round(&mut self, r: [f64; 2]) {
+        let r = [r[0].max(0.0), r[1].max(0.0)];
+        if r != self.round {
+            self.round = r;
+            self.curvature = 0.0;
+            self.handles = None;
+        }
+    }
+}
+
+/// A curvature as stored: within [-1, 1], with what is left of a wheel's many small steps near 0 made 0
+/// (shown as 0.00, it must be a sharp corner, or a roundness would not show).
+pub fn snap_curvature(c: f64) -> f64 {
+    let c = c.clamp(-1.0, 1.0);
+    if c.abs() < 0.005 { 0.0 } else { (c * 1e6).round() / 1e6 }
+}
+
+/// A curvature moved by `d`: crossing 0 (or landing near it) it stops at 0 first, so a sharp corner is
+/// always one of the steps.
+pub fn step_curvature(c: f64, d: f64) -> f64 {
+    let n = c + d;
+    if (c > 0.0 && n < 0.0) || (c < 0.0 && n > 0.0) {
+        return 0.0;
+    }
+    snap_curvature(n)
 }
 
 /// What an object was when it was made: the first part of its automatic name.
@@ -140,6 +181,9 @@ pub struct Object {
     /// As it was made (LAlt and a quick 1, 2, 3, 4, E or R put that setting back).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub born: Option<Box<Born>>,
+    /// Comments (Space+C), oldest first; shown below the object (Tab+C).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<String>,
 }
 
 /// An object as it was made: its colours and points.
@@ -234,7 +278,7 @@ pub fn auto_name(kind: Kind, id: Id) -> String {
 
 impl Object {
     pub fn new(id: Id, kind: Kind, now: i64) -> Object {
-        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new(), parent: None, picture: None, born: None }
+        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new(), parent: None, picture: None, born: None, comments: Vec::new() }
     }
 
     /// Closed with at least 3 corners (fewer are drawn as an open object).

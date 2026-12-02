@@ -504,14 +504,14 @@ impl Renderer {
 }
 
 /// One point mark, `d` pixels wide: subtle grey (unselected, 6 to 12 px as
-/// the pointer comes near), brighter (selected, 16 px), pale yellow (active,
-/// 16 px), with a thin dark ring; `insert`: the pale blue dot of an extremity
-/// whose insert zone the pointer is in.
+/// the pointer comes near), light grey (selected, 16 px), pale yellow (active,
+/// 16 px), those two fully opaque, with a thin dark ring; `insert`: the pale
+/// blue dot of an extremity whose insert zone the pointer is in.
 pub fn mark(c: &Canvas, p: V, d: f64, state: PointState, insert: bool, s: f64) {
     let (fill, border, edge) = match state {
         PointState::Unselected => (rgba(0.62, 0.62, 0.62, 0.45), rgba(0.80, 0.80, 0.80, 0.75), rgba(0.30, 0.30, 0.30, 0.55)),
-        PointState::Selected => (rgba(0.85, 0.85, 0.85, 0.80), rgba(0.97, 0.97, 0.97, 0.95), rgba(0.30, 0.30, 0.30, 0.75)),
-        PointState::Active => (rgba(0.98, 0.92, 0.55, 0.85), rgba(1.0, 0.97, 0.75, 1.0), rgba(0.30, 0.28, 0.17, 0.80)),
+        PointState::Selected => (rgba(0.85, 0.85, 0.85, 1.0), rgba(0.97, 0.97, 0.97, 1.0), rgba(0.30, 0.30, 0.30, 1.0)),
+        PointState::Active => (rgba(0.98, 0.92, 0.55, 1.0), rgba(1.0, 0.97, 0.75, 1.0), rgba(0.30, 0.28, 0.17, 1.0)),
     };
     let r = (d / 2.0) as f32;
     if state == PointState::Unselected {
@@ -569,9 +569,7 @@ pub fn marks(c: &Canvas, o: &Object, ed: &Editor, near: bool, s: f64) {
             let d = ed.mark_size(o, i);
             if d > 0.0 {
                 mark(c, p.p(), d, st, ext.is_some_and(|e| e.dist(p.p()) < 0.5), s);
-                if p.handles.is_some() {
-                    pinned_ring(c, p.p(), d, s);
-                }
+                handles_ring(c, p.p(), d, p.handles.is_some(), s);
             }
         }
     }
@@ -585,19 +583,17 @@ pub fn near_marks(c: &Canvas, near: &[(Id, V, f64)], ed: &Editor, s: f64) {
     };
     for &(id, p, d) in near {
         mark(c, p, d, PointState::Unselected, ext.is_some_and(|e| e.dist(p) < 0.5), s);
-        if ed.pinned(id) {
-            pinned_ring(c, p, d, s);
-        }
+        handles_ring(c, p, d, ed.pinned(id), s);
     }
 }
 
 const PALE_PURPLE: (f32, f32, f32) = (0.80, 0.72, 1.0);
 const PALE_ORANGE: (f32, f32, f32) = (1.0, 0.76, 0.50);
 
-/// A pale orange ring round a point mark `d` wide: its handles are set by hand.
-pub fn pinned_ring(c: &Canvas, p: V, d: f64, s: f64) {
-    let (r, g, b) = PALE_ORANGE;
-    let mut ring = paint(rgba(r, g, b, 0.95));
+/// A ring round a point mark `d` wide: pale orange, its handles are set by hand; pale purple, automatic.
+pub fn handles_ring(c: &Canvas, p: V, d: f64, pinned: bool, s: f64) {
+    let (r, g, b) = if pinned { PALE_ORANGE } else { PALE_PURPLE };
+    let mut ring = paint(rgba(r, g, b, if pinned { 0.95 } else { 0.80 }));
     ring.set_style(PaintStyle::Stroke);
     ring.set_stroke_width(1.6 * s as f32);
     c.draw_circle(pt(p), (d / 2.0 + 1.8 * s) as f32, &ring);
@@ -605,11 +601,16 @@ pub fn pinned_ring(c: &Canvas, p: V, d: f64, s: f64) {
 
 /// Handles (`Editor::grips`: from the point to the tip) and ticks (short strokes across the curve where a
 /// rounded corner's would-be points are): automatic handles and even ticks pale purple, hand-set handles
-/// and free ticks pale orange; selected ones bigger.
+/// and free ticks pale orange; selected ones bigger; the one under the pointer bigger still and brighter.
 pub fn grips(c: &Canvas, g: &drawdoo_core::editor::Grips, s: f64) {
-    let col = |purple: bool| {
+    let col = |purple: bool, hot: bool| {
         let (r, g, b) = if purple { PALE_PURPLE } else { PALE_ORANGE };
-        rgba(r, g, b, 0.95)
+        if hot {
+            let up = |x: f32| x + (1.0 - x) * 0.55;
+            rgba(up(r), up(g), up(b), 1.0)
+        } else {
+            rgba(r, g, b, 0.95)
+        }
     };
     let dark = rgba(0.04, 0.04, 0.06, 0.65);
     let line = |a: V, b: V, col: Color4f, w: f64| {
@@ -618,23 +619,23 @@ pub fn grips(c: &Canvas, g: &drawdoo_core::editor::Grips, s: f64) {
         p.set_stroke_width(w as f32);
         c.draw_line(pt(a), pt(b), &p);
     };
-    for &(from, tip, auto, sel) in &g.handles {
-        line(from, tip, dark, 2.8 * s);
-        line(from, tip, col(auto), 1.3 * s);
-        let r = if sel { 4.6 } else { 3.4 } * s;
+    for &(from, tip, auto, sel, hot) in &g.handles {
+        line(from, tip, dark, if hot { 3.4 } else { 2.8 } * s);
+        line(from, tip, col(auto, hot), if hot { 1.8 } else { 1.3 } * s);
+        let r = if hot { 6.2 } else if sel { 4.6 } else { 3.4 } * s;
         c.draw_circle(pt(tip), (r + 1.2 * s) as f32, &paint(dark));
-        c.draw_circle(pt(tip), r as f32, &paint(col(auto)));
+        c.draw_circle(pt(tip), r as f32, &paint(col(auto, hot)));
     }
-    for &(at, dir, even, sel) in &g.ticks {
-        let n = geom::v(-dir.y, dir.x) * (if sel { 9.0 } else { 7.0 } * s);
-        line(at - n, at + n, dark, if sel { 4.8 } else { 3.6 } * s);
-        line(at - n, at + n, col(even), if sel { 2.8 } else { 1.7 } * s);
+    for &(at, dir, even, sel, hot) in &g.ticks {
+        let n = geom::v(-dir.y, dir.x) * (if hot { 12.0 } else if sel { 9.0 } else { 7.0 } * s);
+        line(at - n, at + n, dark, if hot { 6.0 } else if sel { 4.8 } else { 3.6 } * s);
+        line(at - n, at + n, col(even, hot), if hot { 3.8 } else if sel { 2.8 } else { 1.7 } * s);
     }
 }
 
 /// Where `grips` draws (for the editing layer's changed area).
 pub fn grips_rect(g: &drawdoo_core::editor::Grips, s: f64) -> Option<[f64; 4]> {
-    let m = 12.0 * s;
+    let m = 16.0 * s;
     let mut r: Option<[f64; 4]> = None;
     let mut add = |p: V| {
         let b = [p.x - m, p.y - m, p.x + m, p.y + m];
@@ -653,10 +654,33 @@ pub fn grips_rect(g: &drawdoo_core::editor::Grips, s: f64) -> Option<[f64; 4]> {
     r
 }
 
+/// How far a box must move to be on the screen `bounds` (a margin of `m` kept).
+fn onto(r: [f64; 4], bounds: [f64; 4], m: f64) -> (f64, f64) {
+    let shift = |lo: f64, hi: f64, blo: f64, bhi: f64| {
+        if hi - lo > bhi - blo - 2.0 * m {
+            blo + m - lo
+        } else if lo < blo + m {
+            blo + m - lo
+        } else if hi > bhi - m {
+            bhi - m - hi
+        } else {
+            0.0
+        }
+    };
+    (shift(r[0], r[2], bounds[0], bounds[2]), shift(r[1], r[3], bounds[1], bounds[3]))
+}
+
 /// Where an object's name goes when it is shown (Space+N): centred above its
 /// highest point (between them when several are as high, as a rectangle's
-/// top corners), clear of the stroke. Left, top, right, bottom of the label.
-pub fn name_rect(o: &Object, g: &Geo, s: f64) -> Option<[f64; 4]> {
+/// top corners), clear of the stroke, kept on the screen `bounds` when the
+/// object goes off it. Left, top, right, bottom of the label.
+pub fn name_rect(o: &Object, g: &Geo, s: f64, bounds: [f64; 4]) -> Option<[f64; 4]> {
+    let r = name_rect_free(o, g, s)?;
+    let (dx, dy) = onto(r, bounds, 2.0 * s);
+    Some([r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy])
+}
+
+fn name_rect_free(o: &Object, g: &Geo, s: f64) -> Option<[f64; 4]> {
     if o.points.is_empty() {
         return None;
     }
@@ -675,15 +699,84 @@ pub fn name_rect(o: &Object, g: &Geo, s: f64) -> Option<[f64; 4]> {
 /// The object's name above it, in the drawing: the text in the object's
 /// colour on a rounded box of the same hue and saturation, 80 % opaque, its
 /// value 40 away from the text's.
-pub fn name_label(c: &Canvas, o: &Object, g: &Geo, s: f64) {
-    let Some(r) = name_rect(o, g, s) else { return };
-    let col = o.color;
+pub fn name_label(c: &Canvas, o: &Object, g: &Geo, s: f64, bounds: [f64; 4]) {
+    let Some(r) = name_rect(o, g, s, bounds) else { return };
+    label_box(c, o.color, r, &[o.name.clone()], s);
+}
+
+/// A label in an object's colour on a rounded box of the same hue and saturation, 80 % opaque, its value
+/// 40 away from the text's: a name, or a comment's lines.
+fn label_box(c: &Canvas, col: [f64; 4], r: [f64; 4], lines: &[String], s: f64) {
     let box_v = if col[2] >= 50.0 { col[2] - 40.0 } else { col[2] + 40.0 };
     let rect = Rect::from_ltrb(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
     c.draw_round_rect(rect, 5.0 * s as f32, 5.0 * s as f32, &paint(hsv(col[0], col[1], box_v, 80.0)));
     let size = 13.0 * s as f32;
-    let w = text_w(&o.name, size, true);
-    text(c, &o.name, rect.center_x() - w / 2.0, rect.bottom - 5.5 * s as f32, size, hsv(col[0], col[1], col[2], 100.0), true);
+    for (k, l) in lines.iter().enumerate() {
+        let w = text_w(l, size, true);
+        let y = rect.top + 14.5 * s as f32 + k as f32 * LABEL_LINE * s as f32;
+        text(c, l, rect.center_x() - w / 2.0, y, size, hsv(col[0], col[1], col[2], 100.0), true);
+    }
+}
+
+/// A label's lines are this far apart (full-HD pixels).
+const LABEL_LINE: f32 = 16.0;
+
+/// Where an object's comments go (Tab+C): stacked below its lowest point (centred under it, between them
+/// when several are as low), clear of the stroke; at most three, then a box "..." for the rest; kept on the
+/// screen `bounds` when the object goes off it. Each box and its lines.
+pub fn comment_boxes(o: &Object, g: &Geo, s: f64, bounds: [f64; 4]) -> Vec<([f64; 4], Vec<String>)> {
+    if o.points.is_empty() || o.comments.is_empty() {
+        return Vec::new();
+    }
+    let bot_y = o.points.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+    let (lo, hi) = o.points.iter().filter(|p| p.y >= bot_y - 1.0).fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let cx = (lo + hi) / 2.0;
+    let size = 13.0 * s as f32;
+    let mut texts: Vec<Vec<String>> = o
+        .comments
+        .iter()
+        .take(3)
+        .map(|c| {
+            let l: Vec<String> = c.lines().map(|l| l.to_string()).collect();
+            if l.is_empty() { vec![String::new()] } else { l }
+        })
+        .collect();
+    if o.comments.len() > 3 {
+        texts.push(vec!["...".to_string()]);
+    }
+    let widths: Vec<f64> = texts.iter().map(|t| t.iter().map(|l| text_w(l, size, true) as f64).fold(0.0, f64::max) + 12.0 * s).collect();
+    let widest = widths.iter().copied().fold(0.0, f64::max);
+    // The stroke may sink below its points (a curve bulging down): stay below it under the labels.
+    let stroke_bot = g.samples.iter().filter(|x| (x.p.x - cx).abs() <= widest / 2.0 + x.w).map(|x| x.p.y + x.w / 2.0).fold(bot_y, f64::max);
+    let mut top = stroke_bot + 6.0 * s;
+    let mut out = Vec::new();
+    for (t, w) in texts.into_iter().zip(widths) {
+        let h = 20.0 * s + LABEL_LINE as f64 * s * (t.len() as f64 - 1.0);
+        out.push(([cx - w / 2.0, top, cx + w / 2.0, top + h], t));
+        top += h + 4.0 * s;
+    }
+    let block = out.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, (r, _)| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]);
+    let (dx, dy) = onto(block, bounds, 2.0 * s);
+    for (r, _) in &mut out {
+        *r = [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+    }
+    out
+}
+
+/// Where `comment_labels` draws (left, top, right, bottom), if anywhere.
+pub fn comments_rect(o: &Object, g: &Geo, s: f64, bounds: [f64; 4]) -> Option<[f64; 4]> {
+    let b = comment_boxes(o, g, s, bounds);
+    if b.is_empty() {
+        return None;
+    }
+    Some(b.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, (r, _)| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]))
+}
+
+/// An object's comments below it (Tab+C), in the names' looks.
+pub fn comment_labels(c: &Canvas, o: &Object, g: &Geo, s: f64, bounds: [f64; 4]) {
+    for (r, lines) in comment_boxes(o, g, s, bounds) {
+        label_box(c, o.color, r, &lines, s);
+    }
 }
 
 /// One laid-out line of the cheat sheet (`y` from the top of its content).
@@ -1310,7 +1403,8 @@ pub fn text_field(c: &Canvas, t: &TextField, s: f64) {
     let r = r4(t.rect);
     panel(c, r, s);
     text(c, &t.title, r.left + 12.0 * s, r.top + 22.0 * s, 12.5 * s, DIM, false);
-    let fr = Rect::from_xywh(r.left + 10.0 * s, r.top + 30.0 * s, r.width() - 20.0 * s, 30.0 * s);
+    let lines: Vec<&str> = t.text.split('\n').collect();
+    let fr = Rect::from_xywh(r.left + 10.0 * s, r.top + 30.0 * s, r.width() - 20.0 * s, 30.0 * s + 20.0 * s * (lines.len() as f32 - 1.0));
     c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &paint(KEYBOX));
     let mut b = paint(ACCENT);
     b.set_style(PaintStyle::Stroke);
@@ -1321,10 +1415,16 @@ pub fn text_field(c: &Canvas, t: &TextField, s: f64) {
         let w = text_w(&t.text, size, false);
         c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s, fr.top + 5.0 * s, w + 2.0 * s, fr.height() - 10.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
     }
-    text(c, &t.text, fr.left + 8.0 * s, fr.bottom - 9.0 * s, size, TEXT, false);
+    // Lines 20 px apart (a comment's: Shift+Enter), the caret on its own line.
+    for (k, l) in lines.iter().enumerate() {
+        text(c, l, fr.left + 8.0 * s, fr.top + 21.0 * s + 20.0 * s * k as f32, size, TEXT, false);
+    }
     let before: String = t.text.chars().take(t.caret).collect();
-    let cx = fr.left + 8.5 * s + text_w(&before, size, false);
-    c.draw_line((cx, fr.top + 6.0 * s), (cx, fr.bottom - 6.0 * s), &paint(ACCENT));
+    let row = before.matches('\n').count() as f32;
+    let col = before.rsplit('\n').next().unwrap_or("");
+    let cx = fr.left + 8.5 * s + text_w(col, size, false);
+    let ty = fr.top + 20.0 * s * row;
+    c.draw_line((cx, ty + 6.0 * s), (cx, ty + 24.0 * s), &paint(ACCENT));
 }
 
 /// A short note at the top of the screen under the pointer.

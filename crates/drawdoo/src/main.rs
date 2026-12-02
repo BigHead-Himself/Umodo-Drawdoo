@@ -586,6 +586,9 @@ impl App {
         }
         let d = self.desktop;
         self.editor.desktop = [d[0] as f64, d[1] as f64, d[2] as f64, d[3] as f64];
+        if self.editor.screens.len() != self.screens.len() {
+            self.editor.screens = self.screens.iter().map(|s| [s.rect[0] as f64, s.rect[1] as f64, s.rect[2] as f64, s.rect[3] as f64]).collect();
+        }
     }
 
     /// The screens changed: new layers the size of the new desktop.
@@ -605,6 +608,7 @@ impl App {
             }
         }
         self.editor.doc.space = screen_space(&self.screens, self.desktop);
+        self.editor.screens = self.screens.iter().map(|s| [s.rect[0] as f64, s.rect[1] as f64, s.rect[2] as f64, s.rect[3] as f64]).collect();
         self.editor.dirty = true;
         self.draw_p.invalidate();
         self.edit_p.invalidate();
@@ -1507,8 +1511,13 @@ impl App {
                 for id in &dynamic {
                     if let Some(g) = e.geo(*id) {
                         dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
-                        if let Some(r) = e.doc.get(*id).filter(|o| e.name_shown(o)).and_then(|o| render::name_rect(o, g, s)) {
-                            dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
+                        if let Some(o) = e.doc.get(*id) {
+                            let b = e.screen_of(o);
+                            let name = if e.name_shown(o) { render::name_rect(o, g, s, b) } else { None };
+                            let notes = if e.comments_shown(o) { render::comments_rect(o, g, s, b) } else { None };
+                            for r in [name, notes].into_iter().flatten() {
+                                dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
+                            }
                         }
                     }
                 }
@@ -1543,11 +1552,19 @@ impl App {
                     if room {
                         render::holes(c, &base_room, s, veil);
                     }
-                    // Names shown (Space+N) sit over every stroke.
+                    // Names shown (Tab+N) and comments (Tab+C) sit over every stroke.
                     for o in &e.doc.objects {
-                        if e.name_shown(o) && !dynamic.contains(&o.id) {
-                            if let Some(g) = e.geo(o.id) {
-                                render::name_label(c, o, g, s);
+                        if dynamic.contains(&o.id) {
+                            continue;
+                        }
+                        let (name, notes) = (e.name_shown(o), e.comments_shown(o));
+                        if let (Some(g), true) = (e.geo(o.id), name || notes) {
+                            let b = e.screen_of(o);
+                            if name {
+                                render::name_label(c, o, g, s, b);
+                            }
+                            if notes {
+                                render::comment_labels(c, o, g, s, b);
                             }
                         }
                     }
@@ -1580,8 +1597,14 @@ impl App {
                         }
                     }
                     for o in &objs {
-                        if let (Some(g), true) = (e.geo(o.id), e.name_shown(o)) {
-                            render::name_label(c, o, g, s);
+                        if let Some(g) = e.geo(o.id) {
+                            let b = e.screen_of(o);
+                            if e.name_shown(o) {
+                                render::name_label(c, o, g, s, b);
+                            }
+                            if e.comments_shown(o) {
+                                render::comment_labels(c, o, g, s, b);
+                            }
                         }
                     }
                     if let Some((raw, w)) = preview {
@@ -1606,8 +1629,18 @@ impl App {
             self.edit.hide();
             return;
         }
-        let key = e.base_version;
+        // Handles and ticks lie under the point marks: the marks of the objects that show some are drawn
+        // over them, on top (the base, which has them under, is drawn again when that set changes).
+        let grips = e.grips();
+        let over: Vec<u64> = grips.objs.iter().copied().filter(|id| !dynamic.contains(id)).collect();
+        let key = over.iter().fold(e.base_version, |k, id| k.wrapping_mul(0x100000001b3).wrapping_add(*id).rotate_left(7));
         let mut dyn_rect: Option<[f64; 4]> = None;
+        for id in &over {
+            if let Some(o) = e.doc.get(*id) {
+                let b = o.point_bounds();
+                dyn_rect = rect_union(dyn_rect, [b[0] - 12.0 * s, b[1] - 12.0 * s, b[2] + 12.0 * s, b[3] + 12.0 * s]);
+            }
+        }
         // In a curve's insert zone all its points show, however far from the pointer.
         if let Some(o) = e.hover_curve().and_then(|id| e.doc.get(id)) {
             let b = o.point_bounds();
@@ -1634,7 +1667,6 @@ impl App {
         if let Some((c, r, _)) = &batch {
             dyn_rect = rect_union(dyn_rect, render::batch_rect(*c, *r, s));
         }
-        let grips = e.grips();
         if let Some(r) = render::grips_rect(&grips, s) {
             dyn_rect = rect_union(dyn_rect, r);
         }
@@ -1682,7 +1714,7 @@ impl App {
             let still: Vec<(u64, drawdoo_core::geom::V, u64, drawdoo_core::geom::V, bool)> = links.iter().copied().filter(|l| !dynamic.contains(&l.0) && !dynamic.contains(&l.2)).collect();
             render::parent_links(c, &still, None, s);
             for o in &e.doc.objects {
-                if !dynamic.contains(&o.id) {
+                if !dynamic.contains(&o.id) && !over.contains(&o.id) {
                     render::marks(c, o, e, false, s);
                 }
             }
@@ -1696,8 +1728,13 @@ impl App {
             c.save();
             c.translate((-lx, -ly));
             render::parent_links(c, &links, Some(&dynamic), s);
-            render::near_marks(c, &near, e, s);
             render::grips(c, &grips, s);
+            render::near_marks(c, &near, e, s);
+            for id in &over {
+                if let Some(o) = e.doc.get(*id) {
+                    render::marks(c, o, e, false, s);
+                }
+            }
             for id in &dynamic {
                 if let Some(o) = e.doc.get(*id) {
                     render::marks(c, o, e, true, s);
@@ -1809,6 +1846,7 @@ fn key_code(name: &str) -> Option<u16> {
         "shift" => ed::vk::LSHIFT,
         "alt" => ed::vk::LALT,
         "vkc0" => ed::vk::OEM3,
+        "lwin" => ed::vk::LWIN,
         "delete" => ed::vk::DELETE,
         "insert" => ed::vk::INSERT,
         "backspace" => ed::vk::BACK,
