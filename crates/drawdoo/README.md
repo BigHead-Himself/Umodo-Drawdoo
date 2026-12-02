@@ -57,7 +57,9 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
   wheel gives 3 to 12 points (triangle, pentagon, hexagon, polygon). F1 with Q / A / Z / S / D: what an LButton drag on
   the empty screen draws; F2 with S / D: S / D grow from a corner and Space+S / Space+D from the centre (again: back).
 - LWin tapped (or held): handles of the points near the pointer show (automatic pale purple; set by hand pale orange,
-  their points ringed pale orange). Drag a tip: the other turns with it; LWin+drag: alone (broken); LWin+click on a
+  their points ringed pale orange). Drag a tip: on a smooth point (handles in line)
+  the other turns with it; on a corner or pinch (automatic handles not in line) the other stays where it was, so the
+  handles set by hand carry on from the automatic ones; LWin+drag: alone (broken); LWin+click on a
   point: aligned again, again: automatic; LWin+click on a tick: the corner becomes two points. LWin with a keyboard
   key still reaches Windows (Win+D, Win+Shift+S). R / E with one point selected turn / scale its handles (a rounded
   corner: E scales its roundness).

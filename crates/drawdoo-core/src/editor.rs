@@ -398,7 +398,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("1/2/3/4/E/R (Lmouse held)", "On points pressed or dragged, or a point being extended or inserted: the wheel changes the selected points' curvature / roundness / thickness / their objects' hue / size / turn (held: while held; tapped: until tapped again)"),
     ("Wheel (Lmouse held on points)", "Several points dragged (or one not at a line's end): their curvature (LAlt or LWin: one side). One line end: bends its segment"),
     ("LAlt+1/2/3/4/E/R (quick tap)", "Back to what it was when the object was made: curvature and handles / roundness / thickness / colour / size / turn"),
-    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again); a sharp point's (length 0) as short stubs to pull out. Drag a tip: the other handle turns with it; LWin+drag or LAlt+drag: alone (broken); Ctrl: held to the X or Y axis. On a tip or a tick the pointer hides and it grows. LWin with a keyboard key goes to Windows (Win+D, Win+Shift+S)"),
+    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again); a sharp point's (length 0) as short stubs to pull out. Drag a tip: on a smooth point the other handle turns with it, on a corner or pinch it stays where it was; LWin+drag or LAlt+drag: alone (broken); Ctrl: held to the X or Y axis. On a tip or a tick the pointer hides and it grows. LWin with a keyboard key goes to Windows (Win+D, Win+Shift+S)"),
     ("LWin+Lmouse (click)", "Wherever it is: the selected points' hand-set handles aligned again"),
     ("LWin+Rmouse (click)", "Wherever it is: the selected points' curvature 0 (sharp), their hand-set handles aligned"),
     ("Ticks", "A rounded corner's would-be points. Click: select; drag or Wheel: that side's roundness (both if even); Shift+drag: that side alone (free); Ctrl+drag: both sides alike (even); Shift / Ctrl before or after the press. X: that side's roundness off; LWin+click: the corner becomes two points"),
@@ -7668,8 +7668,14 @@ impl Editor {
                     p
                 };
                 if side == 0 { win = tip } else { wout = tip }
-                if !alone && g[i].handles.is_none_or(|h| h.aligned()) {
-                    // Aligned: the other handle turns with it (keeping its length).
+                // Aligned (set by hand so, or automatic and smooth): the other handle turns with it (keeping
+                // its length). Broken, or automatic at a corner or pinch: the other stays where it was, so the
+                // handles set by hand carry on from the automatic ones without a jump.
+                let aligned = match g[i].handles {
+                    Some(h) => h.aligned(),
+                    None => geom::in_line(q, hs[i].0, hs[i].1),
+                };
+                if !alone && aligned {
                     let d = (tip - q).norm();
                     if side == 0 {
                         wout = q - d * (hs[i].1 - q).len();

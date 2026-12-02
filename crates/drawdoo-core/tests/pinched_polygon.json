@@ -1,0 +1,83 @@
+{
+  "arrow": false,
+  "closed": true,
+  "color": [
+    290.0,
+    0.0,
+    100.0,
+    100.0
+  ],
+  "created": 1796198111957,
+  "fill": null,
+  "id": 6,
+  "kind": "polygon",
+  "layer": 4,
+  "modified": 1796198420398,
+  "name": "polygon-6",
+  "points": [
+    {
+      "created": 1796198111957,
+      "curvature": -1.0,
+      "id": 49,
+      "modified": 1796198371557,
+      "thickness": 4.56,
+      "x": 670.0,
+      "y": 209.05
+    },
+    {
+      "created": 1796198111957,
+      "curvature": -1.0,
+      "id": 50,
+      "modified": 1796198371557,
+      "thickness": 4.56,
+      "x": 726.76,
+      "y": 431.96
+    },
+    {
+      "created": 1796198111957,
+      "curvature": -1.0,
+      "id": 51,
+      "modified": 1796198371557,
+      "thickness": 4.56,
+      "x": 587.88,
+      "y": 615.32
+    },
+    {
+      "created": 1796198111957,
+      "curvature": -1.0,
+      "id": 52,
+      "modified": 1796198402380,
+      "thickness": 4.56,
+      "x": 349.92,
+      "y": 755.05
+    },
+    {
+      "created": 1796198195777,
+      "curvature": -1.0,
+      "id": 53,
+      "modified": 1796198420398,
+      "thickness": 4.56,
+      "x": 210.07,
+      "y": 444.85
+    },
+    {
+      "created": 1796198197225,
+      "curvature": -1.0,
+      "id": 54,
+      "modified": 1796198371557,
+      "thickness": 4.56,
+      "x": 255.65,
+      "y": 219.38
+    },
+    {
+      "created": 1796198200913,
+      "curvature": -1.0,
+      "id": 56,
+      "modified": 1796198371557,
+      "thickness": 4.56,
+      "x": 460.34,
+      "y": 114.45
+    }
+  ],
+  "renamed": false
+}

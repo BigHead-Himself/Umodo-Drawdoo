@@ -169,7 +169,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (ON_CURVE, "Rmouse", 'Q', "A menu for this object", 60),
     (ON_CURVE, "Space+X", 'Q', "Delete the segment nearest the pointer", 44),
     // On a handle's tip, on a tick.
-    (ON_HANDLE, "Lmouse", 'D', "Move the handle (the other turns with it)", 96),
+    (ON_HANDLE, "Lmouse", 'D', "Move the handle (a smooth point's other turns with it)", 96),
     (ON_HANDLE, "Alt+Lmouse", 'D', "Move it alone (the handles break)", 88),
     (ON_HANDLE, "Rmouse", 'Q', "Its menu: align, automatic, length 0, sharp", 78),
     (ON_HANDLE, "Ctrl+Lmouse", 'D', "Move it held to the X or Y axis", 74),

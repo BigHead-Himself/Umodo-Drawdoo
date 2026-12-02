@@ -114,7 +114,7 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
 - commit 4: grips. `Grip` (handle tip / tick), `grip_items` (handles: LWin held or tapped, within 70 px of
   the point or its tips, or the selected handle's point; ticks: rounded corners, reach >= 8 px, point
   selected/near or tick selected), `grip_at`, `press_grip` (tick: select + `Gesture::Tick` drag along the
-  side, LWin: `bake_under`; handle: `Gesture::Handle`, aligned -> the other turns with it, LWin -> alone),
+  side, LWin: `bake_under`; handle: `Gesture::Handle`, aligned or automatic in line -> the other turns with it, automatic corner/pinch -> the other stays, LWin -> alone),
   `align_handles` (LWin+click on a point: aligned, again: automatic), `zero_ticks` (X), Alt+X on a rounded
   point bakes it, `wheel_ticks`. Item 8: `one_side()` (LAlt/ALT/LWin) -> `curv_one_side` (handle len on
   the side towards the pointer) / `round_one_side`; Rect gesture `round: [f64; 2]` (horizontal sides,

@@ -464,6 +464,17 @@ the tips bar (F3: T), the wheel over the sheet. Unit-tested (38 core + 76 editor
 replay screenshots (idle, a rectangle being drawn, points selected, on a point, Tab held, a sticky bar). Not tried
 live: the bar over the real taskbar, several screens.
 
+## Eleventh round (2026-12-02): automatic handles become set by hand without a jump
+
+Recodoo 00004 (polygon-6 of "No handle visible", every point pinched, curvature -1): dragging a tip of automatic
+handles treated them as aligned (`grip_move`: `handles.is_none_or(aligned)`), so the other handle jumped into line
+with the dragged one (equal turns right after each drag: points 51, 52, 53). Now automatic handles count as aligned
+only when their tips are in one line through the point (`geom::in_line`: a smooth point); at a corner or pinch the
+other handle stays exactly where the automatic one was and the handles set by hand are broken. Hand-set handles,
+LWin/LAlt (alone) and Ctrl (axis) as before. Unit-tested (round-2 tests: the pinched corner, the smooth point).
+Decision taken without asking: on a smooth point the other handle still turns with the dragged one (no jump there
+either, and the point stays smooth).
+
 ## Next
 
 

@@ -453,6 +453,18 @@ fn is_middle(i: usize, n: usize, cyc: bool) -> bool {
     cyc || (i > 0 && i + 1 < n)
 }
 
+/// Whether a point at `p` with handle tips `hin` (incoming) and `hout` (outgoing) is smooth: both handles
+/// there and in one line through it, on opposite sides. Not for a cusp, a pinch (both on one side) or a
+/// handle of no length.
+pub fn in_line(p: V, hin: V, hout: V) -> bool {
+    let (a, b) = (p - hin, hout - p);
+    if a.len() < 1e-9 || b.len() < 1e-9 {
+        return false;
+    }
+    let (a, b) = (a.norm(), b.norm());
+    a.dot(b) > 0.0 && a.cross(b).abs() < 1e-6
+}
+
 /// Every point's handles as points: (incoming, outgoing); an end's missing one is the point itself.
 pub fn handle_points(pts: &[GPt], closed: bool) -> Vec<(V, V)> {
     let n = pts.len();

@@ -486,3 +486,93 @@ fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change(
     // Point 7, a real rounded corner, keeps its roundness.
     assert!(e.doc.objects[0].points.iter().find(|p| p.id == 7).unwrap().round != [0.0; 2]);
 }
+
+/// polygon-6 of the user's "No handle visible" drawdoo, its handles automatic: a pinched closed shape
+/// (every point at curvature -1), point 50 smooth instead (curvature 0.8) when `smooth_50`.
+fn pinched_polygon(smooth_50: bool) -> Editor {
+    let mut o: drawdoo_core::model::Object = serde_json::from_str(include_str!("pinched_polygon.json")).unwrap();
+    assert!(o.points.iter().all(|p| p.curvature == -1.0 && p.handles.is_none()));
+    if smooth_50 {
+        o.points.iter_mut().find(|p| p.id == 50).unwrap().curvature = 0.8;
+    }
+    let mut doc = Doc::new(1, "No handle visible".into(), 0, Space::default());
+    doc.ids.next_object = 10;
+    doc.ids.next_point = 100;
+    doc.objects.push(o);
+    let mut e = Editor::new(doc, Vec::new(), Config::default());
+    e.now = 1_000_000;
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e
+}
+
+/// Point `id`'s handle tips (incoming, outgoing) and its index.
+fn tips(e: &Editor, id: u64) -> (usize, (drawdoo_core::geom::V, drawdoo_core::geom::V)) {
+    let o = &e.doc.objects[0];
+    let i = o.points.iter().position(|p| p.id == id).unwrap();
+    (i, drawdoo_core::geom::handle_points(&o.gpts(), o.is_closed_shape())[i])
+}
+
+/// A handle's tip dragged by `by` with Lmouse (the handles shown with a LWin tap).
+fn drag_tip(e: &mut Editor, near: drawdoo_core::geom::V, tip: drawdoo_core::geom::V, by: drawdoo_core::geom::V) {
+    mv(e, near.x + 25.0, near.y + 25.0);
+    if !e.show_handles {
+        tap(e, vk::LWIN);
+    }
+    assert!(e.grips().handles.iter().any(|h| h.1.dist(tip) < 0.5), "the tip at {tip:?} is shown");
+    mv(e, tip.x, tip.y);
+    btn(e, Btn::L, true);
+    mv(e, tip.x + by.x * 0.5, tip.y + by.y * 0.5);
+    mv(e, tip.x + by.x, tip.y + by.y);
+    btn(e, Btn::L, false);
+}
+
+/// The user's recodoo 00004: dragging an automatic handle of a pinched corner made the other handle jump
+/// into line with it. The other stays where the automatic one was; the handles set by hand are broken.
+#[test]
+fn an_automatic_handle_dragged_at_a_pinched_corner_leaves_the_other_where_it_was() {
+    let mut e = pinched_polygon(false);
+    // Point 52, the bottom spike.
+    let (i, (hin, hout)) = tips(&e, 52);
+    let p = e.doc.objects[0].points[i].p();
+    assert!(!drawdoo_core::geom::in_line(p, hin, hout), "a pinch: {hin:?} {hout:?} around {p:?}");
+    // The longer handle dragged, square to itself.
+    let (side, tip) = if hout.dist(p) >= hin.dist(p) { (1, hout) } else { (0, hin) };
+    let other = if side == 1 { hin } else { hout };
+    assert!(tip.dist(p) > 15.0 && tip.dist(other) > 15.0, "{tip:?} {other:?} {p:?}");
+    let by = (tip - p).norm().perp() * 30.0;
+    drag_tip(&mut e, p, tip, by);
+    let h = e.doc.objects[0].points[i].handles.expect("set by hand");
+    assert!(!h.aligned(), "broken: {h:?}");
+    let (_, (hin2, hout2)) = tips(&e, 52);
+    let (moved, kept) = if side == 1 { (hout2, hin2) } else { (hin2, hout2) };
+    assert!(kept.dist(other) < 1e-6, "the other handle stays: {other:?} -> {kept:?}");
+    assert!(moved.dist(tip + by) < 1e-6, "the dragged one follows the pointer: {:?} -> {moved:?}", tip + by);
+    // And now the other one dragged: it alone moves.
+    let by2 = (other - p).norm().perp() * -20.0;
+    drag_tip(&mut e, p, other, by2);
+    let (_, (hin3, hout3)) = tips(&e, 52);
+    let (moved3, kept3) = if side == 1 { (hout3, hin3) } else { (hin3, hout3) };
+    assert!(moved3.dist(moved) < 1e-6, "the first stays: {moved:?} -> {moved3:?}");
+    assert!(kept3.dist(other + by2) < 1e-6, "{:?} -> {kept3:?}", other + by2);
+    // The rest of the shape untouched.
+    assert!(e.doc.objects[0].points.iter().filter(|q| q.id != 52).all(|q| q.handles.is_none()));
+}
+
+/// A smooth point's automatic handles are in line: dragging one turns the other with it (its length kept),
+/// as before.
+#[test]
+fn an_automatic_handle_dragged_at_a_smooth_point_turns_the_other_with_it() {
+    let mut e = pinched_polygon(true);
+    let (i, (hin, hout)) = tips(&e, 50);
+    let p = e.doc.objects[0].points[i].p();
+    assert!(drawdoo_core::geom::in_line(p, hin, hout), "smooth: {hin:?} {hout:?} around {p:?}");
+    let by = (hout - p).norm().perp() * 25.0;
+    drag_tip(&mut e, p, hout, by);
+    let h = e.doc.objects[0].points[i].handles.expect("set by hand");
+    assert!(h.aligned(), "{h:?}");
+    let (_, (hin2, hout2)) = tips(&e, 50);
+    assert!(hout2.dist(hout + by) < 1e-6, "{:?} -> {hout2:?}", hout + by);
+    assert!((hin2.dist(p) - hin.dist(p)).abs() < 1e-6, "the other keeps its length");
+    assert!(drawdoo_core::geom::in_line(p, hin2, hout2) && hin2.dist(hin) > 1.0, "and turns with it: {hin:?} -> {hin2:?}");
+}
