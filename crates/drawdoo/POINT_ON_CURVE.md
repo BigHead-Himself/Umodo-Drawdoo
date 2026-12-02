@@ -150,3 +150,37 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
   fan: creases on strong distortion; subdivide if it shows), Mirror/Edge tiling, the grips layer's redraw area.
   Small leftovers: E (scale bar) does not scale roundness reaches (px) with the shape; a selected handle's point
   mark is not forced visible (its handles are).
+
+## Round 2 (user, 2026-12-02, persist-m): 24 changes
+
+Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build, copied to LOCALAPPDATA/Umodo/Drawdoo).
+
+1. [ ] Roundness changed -> curvature 0; curvature changed -> roundness 0 (one or the other). Squares/rectangles
+       start with curvature 0 (stored curv_mid of old rects may carry curvature: force 0) so the wheel rounds.
+2. [ ] Handles always drawn below points (now they flicker above/below: grips drawn in the dyn layer after marks).
+3. [ ] Toasts: at least 6 s, at most 12 s; a key press between 6 and 12 s hides it (mouse moves do not).
+4. [ ] LWin+Rmouse click: selected points curvature 0 and custom handles aligned (wherever the click is).
+       LWin+Lmouse no longer does that.
+5. [ ] LAlt+Lmouse drag on a handle: breaks it (as LWin+Lmouse).
+6. [ ] LWin+Lmouse click (anywhere): align all selected points' handles (not just the clicked one).
+7. [ ] RButton menus for handles and ticks; handle and roundness options in the points' menu.
+8. [ ] Points with curvature 0 and roundness 0 show handles too (when shown) -- zero-length now: show stubs.
+9. [ ] Hover in a tick / handle tip's zone: pointer hidden, blue/green dots hidden, tick/handle bigger, brighter.
+10. [ ] Shift+Lmouse drag on a tick: free; Ctrl+Lmouse drag: even with its pair; Ctrl/Shift before or after.
+11. [ ] heythere drawdoo, rectangle-5: no roundness at some corners although curvature 0 and roundness 1. Find why.
+12. [ ] Selected and active point marks fully opaque.
+13. [ ] Changing curvature or roundness of a point with custom handles makes them automatic again.
+14. [ ] LWin hiding the handles sometimes leaves one shown (the last edited: sel_handle). Fix.
+15. [ ] Points with automatic handles: pale purple border (custom: pale orange, as now).
+16. [ ] LAlt+wheel changes one side, LWin+wheel the OTHER side. Bug: insert (green dot), drag, LAlt+wheel: one side
+        changes, but moving the mouse reverts to automatic (keep_beside re-applied in gesture_move). Keep custom.
+17. [ ] Tab+Y: invert the selection of points on objects with a selected point.
+18. [ ] 1, 2, 3, E, R tapped quickly: the popup bar stays (follows the pointer) until a click confirms it.
+19. [ ] E tapped then E again: scaling locked to X; again: Y; again: normal. Ctrl held: constrains X/Y.
+20. [ ] Same with E held: Ctrl held constrains X/Y.
+21. [ ] Space+M: the mirror menu: Duplicate (on/off, menu stays), Mirror X / Y on centre, on the active point (it
+        is mirrored too), on the cursor (by hotkey).
+22. [ ] Ctrl+Shift+V: paste copied objects where they were, on upper layers.
+23. [ ] Space+C: add a comment to the active point's object; Tab+C: comments on/off. Same look as names
+        (multi-line), below the bottom-most point; stacked; the 4th and more as "...".
+24. [ ] Names and comments clamped to the screen when the object is pushed off.
