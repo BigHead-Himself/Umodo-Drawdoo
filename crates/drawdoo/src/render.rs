@@ -539,6 +539,9 @@ pub fn marks(c: &Canvas, o: &Object, ed: &Editor, near: bool, s: f64) {
             let d = ed.mark_size(o, i);
             if d > 0.0 {
                 mark(c, p.p(), d, st, ext.is_some_and(|e| e.dist(p.p()) < 0.5), s);
+                if p.handles.is_some() {
+                    pinned_ring(c, p.p(), d, s);
+                }
             }
         }
     }
@@ -550,9 +553,74 @@ pub fn near_marks(c: &Canvas, near: &[(Id, V, f64)], ed: &Editor, s: f64) {
         Some(Hint::Extremity(at)) => Some(at),
         _ => None,
     };
-    for &(_, p, d) in near {
+    for &(id, p, d) in near {
         mark(c, p, d, PointState::Unselected, ext.is_some_and(|e| e.dist(p) < 0.5), s);
+        if ed.pinned(id) {
+            pinned_ring(c, p, d, s);
+        }
     }
+}
+
+const PALE_PURPLE: (f32, f32, f32) = (0.80, 0.72, 1.0);
+const PALE_ORANGE: (f32, f32, f32) = (1.0, 0.76, 0.50);
+
+/// A pale orange ring round a point mark `d` wide: its handles are set by hand.
+pub fn pinned_ring(c: &Canvas, p: V, d: f64, s: f64) {
+    let (r, g, b) = PALE_ORANGE;
+    let mut ring = paint(rgba(r, g, b, 0.95));
+    ring.set_style(PaintStyle::Stroke);
+    ring.set_stroke_width(1.6 * s as f32);
+    c.draw_circle(pt(p), (d / 2.0 + 1.8 * s) as f32, &ring);
+}
+
+/// Handles (`Editor::grips`: from the point to the tip) and ticks (short strokes across the curve where a
+/// rounded corner's would-be points are): automatic handles and even ticks pale purple, hand-set handles
+/// and free ticks pale orange; selected ones bigger.
+pub fn grips(c: &Canvas, g: &drawdoo_core::editor::Grips, s: f64) {
+    let col = |purple: bool| {
+        let (r, g, b) = if purple { PALE_PURPLE } else { PALE_ORANGE };
+        rgba(r, g, b, 0.95)
+    };
+    let dark = rgba(0.04, 0.04, 0.06, 0.65);
+    let line = |a: V, b: V, col: Color4f, w: f64| {
+        let mut p = paint(col);
+        p.set_style(PaintStyle::Stroke);
+        p.set_stroke_width(w as f32);
+        c.draw_line(pt(a), pt(b), &p);
+    };
+    for &(from, tip, auto, sel) in &g.handles {
+        line(from, tip, dark, 2.8 * s);
+        line(from, tip, col(auto), 1.3 * s);
+        let r = if sel { 4.6 } else { 3.4 } * s;
+        c.draw_circle(pt(tip), (r + 1.2 * s) as f32, &paint(dark));
+        c.draw_circle(pt(tip), r as f32, &paint(col(auto)));
+    }
+    for &(at, dir, even, sel) in &g.ticks {
+        let n = geom::v(-dir.y, dir.x) * (if sel { 9.0 } else { 7.0 } * s);
+        line(at - n, at + n, dark, if sel { 4.8 } else { 3.6 } * s);
+        line(at - n, at + n, col(even), if sel { 2.8 } else { 1.7 } * s);
+    }
+}
+
+/// Where `grips` draws (for the editing layer's changed area).
+pub fn grips_rect(g: &drawdoo_core::editor::Grips, s: f64) -> Option<[f64; 4]> {
+    let m = 12.0 * s;
+    let mut r: Option<[f64; 4]> = None;
+    let mut add = |p: V| {
+        let b = [p.x - m, p.y - m, p.x + m, p.y + m];
+        r = Some(match r {
+            None => b,
+            Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+        });
+    };
+    for &(from, tip, ..) in &g.handles {
+        add(from);
+        add(tip);
+    }
+    for &(at, ..) in &g.ticks {
+        add(at);
+    }
+    r
 }
 
 /// Where an object's name goes when it is shown (Space+N): centred above its

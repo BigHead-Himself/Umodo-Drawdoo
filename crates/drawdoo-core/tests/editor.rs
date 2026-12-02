@@ -2027,3 +2027,176 @@ fn r_and_e_with_one_point_selected_turn_and_scale_its_handles() {
     assert!(h.turn[0].abs() > 0.05 && (h.turn[0] - h.turn[1]).abs() < 1e-9, "{h:?}");
     assert_eq!(e.history.ops.last().unwrap().action, "handles");
 }
+
+#[test]
+fn ticks_show_on_rounded_corners_and_drag_wheel_x_and_lwin_change_them() {
+    let mut e = ed();
+    // A rectangle 200 x 120, rounded 0.45 (27 px), even.
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 600.0, 560.0);
+    e.input(Input::Wheel { notches: 3.0 });
+    key(&mut e, vk::D, false);
+    end_creating(&mut e);
+    let close = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+    assert!(close(e.doc.objects[0].points[0].round, [27.0, 27.0]));
+    assert_eq!(e.grips().ticks.len(), 8, "its points are selected: all their ticks show");
+    // A press on a tick selects it; dragged along its side, both sides (even) follow.
+    mv(&mut e, 427.0, 440.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 440.0, 441.0);
+    mv(&mut e, 450.0, 442.0);
+    btn(&mut e, Btn::L, false);
+    assert!(close(e.doc.objects[0].points[0].round, [50.0, 50.0]), "{:?}", e.doc.objects[0].points[0].round);
+    assert_eq!(e.history.ops.last().unwrap().action, "roundness");
+    assert!(e.selected().is_empty());
+    assert_eq!(e.grips().ticks.iter().filter(|t| t.3).count(), 1);
+    // The wheel: a notch less (0.1 of the bar).
+    e.input(Input::Wheel { notches: -1.0 });
+    assert!(close(e.doc.objects[0].points[0].round, [44.0, 44.0]), "{:?}", e.doc.objects[0].points[0].round);
+    // LAlt and the wheel: that side only, and the corner goes free.
+    key(&mut e, vk::LALT, true);
+    e.input(Input::Wheel { notches: -1.0 });
+    key(&mut e, vk::LALT, false);
+    let r = e.doc.objects[0].points[0].round;
+    assert!(!e.doc.objects[0].points[0].even && (r[0] - 44.0).abs() < 1e-6 && r[1] < 44.0, "{r:?}");
+    // X on a tick: its side's roundness goes.
+    mv(&mut e, 400.0, 484.0);
+    tap(&mut e, vk::X);
+    assert_eq!(e.doc.objects[0].points[0].round[0], 0.0);
+    assert_eq!(e.doc.objects[0].points.len(), 4);
+    // LWin+click on a tick: the corner becomes two points on the curve.
+    mv(&mut e, 590.0, 450.0);
+    let at = e.grips().ticks.iter().map(|t| t.0).find(|p| p.dist(drawdoo_core::geom::v(600.0, 440.0)) < 60.0).unwrap();
+    mv(&mut e, at.x, at.y);
+    key(&mut e, vk::LWIN, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::LWIN, false);
+    assert_eq!(e.doc.objects[0].points.len(), 5);
+    assert_eq!(e.history.ops.last().unwrap().action, "baked");
+    assert!(!e.show_handles, "LWin used with a click: no tap");
+}
+
+#[test]
+fn lwin_shows_handles_which_drag_aligned_or_alone_and_lwin_click_aligns_them() {
+    let mut e = ed();
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 300.0, 300.0);
+    mv(&mut e, 500.0, 300.0);
+    e.input(Input::Wheel { notches: 6.0 });
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    let mid = e.doc.objects[0].points[1].p();
+    mv(&mut e, mid.x, mid.y + 30.0);
+    assert!(e.grips().handles.is_empty());
+    tap(&mut e, vk::LWIN);
+    assert!(e.show_handles);
+    let hs = e.grips().handles;
+    let out = hs.iter().find(|h| h.0.dist(mid) < 0.5 && h.1.x > mid.x).unwrap().1;
+    assert!(hs.iter().all(|h| h.2), "automatic");
+    // Dragged: the other handle turns with it.
+    mv(&mut e, out.x, out.y);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, out.x, out.y - 15.0);
+    mv(&mut e, out.x, out.y - 30.0);
+    btn(&mut e, Btn::L, false);
+    let h = e.doc.objects[0].points[1].handles.expect("set by hand");
+    assert!(h.aligned() && h.turn[0].abs() > 0.05, "{h:?}");
+    assert!(e.pinned(e.doc.objects[0].points[1].id));
+    // With LWin: alone (they break).
+    mv(&mut e, mid.x, mid.y + 30.0);
+    let inn = e.grips().handles.iter().find(|h| h.0.dist(mid) < 0.5 && h.1.x < mid.x).unwrap().1;
+    key(&mut e, vk::LWIN, true);
+    mv(&mut e, inn.x, inn.y);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, inn.x, inn.y + 20.0);
+    mv(&mut e, inn.x, inn.y + 40.0);
+    btn(&mut e, Btn::L, false);
+    let h = e.doc.objects[0].points[1].handles.unwrap();
+    assert!(!h.aligned(), "{h:?}");
+    // LWin+click on the point: aligned again; again: automatic.
+    mv(&mut e, mid.x, mid.y);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points[1].handles.unwrap().aligned());
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::LWIN, false);
+    assert!(e.doc.objects[0].points[1].handles.is_none());
+    assert!(e.show_handles, "LWin used: still shown");
+}
+
+#[test]
+fn lalt_with_the_wheel_changes_one_side_and_lalt_tapped_3_puts_the_thickness_back() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 300.0, 300.0);
+    mv(&mut e, 500.0, 300.0);
+    e.input(Input::Wheel { notches: 6.0 });
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    // The middle point pressed, LAlt, the wheel: one side's curvature (towards the nearer neighbour).
+    let mid = e.doc.objects[0].points[1].p();
+    mv(&mut e, mid.x, mid.y);
+    btn(&mut e, Btn::L, true);
+    key(&mut e, vk::LALT, true);
+    e.input(Input::Wheel { notches: -3.0 });
+    key(&mut e, vk::LALT, false);
+    btn(&mut e, Btn::L, false);
+    let h = e.doc.objects[0].points[1].handles.expect("one side changed");
+    assert!((h.len[0] - h.len[1]).abs() > 0.2, "{h:?}");
+    // 3's bar: thicker; LAlt and a quick 3: as made.
+    let t0: Vec<f64> = e.doc.objects[0].points.iter().map(|p| p.thickness).collect();
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::CTRL, false);
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::K3, true);
+    e.input(Input::Delta { dx: 0.0, dy: -100.0 });
+    key(&mut e, vk::K3, false);
+    assert!(e.doc.objects[0].points[0].thickness > t0[0] + 1.0);
+    key(&mut e, vk::LALT, true);
+    tap(&mut e, vk::K3);
+    key(&mut e, vk::LALT, false);
+    assert_eq!(e.doc.objects[0].points.iter().map(|p| p.thickness).collect::<Vec<_>>(), t0);
+    assert_eq!(e.history.ops.last().unwrap().action, "reset");
+    // LAlt and a quick 1: the curvature and handles as made.
+    key(&mut e, vk::LALT, true);
+    tap(&mut e, vk::K1);
+    key(&mut e, vk::LALT, false);
+    assert!(e.doc.objects[0].points[1].handles.is_none());
+}
+
+#[test]
+fn f1_with_a_key_sets_what_lmouse_draws_and_f2_flips_s_and_d() {
+    let mut e = ed();
+    key(&mut e, vk::F1, true);
+    tap(&mut e, vk::Q);
+    key(&mut e, vk::F1, false);
+    assert_eq!(e.defaults.lmouse, drawdoo_core::stored::Make::Free);
+    assert!(!e.effects.contains(&Effect::ListRecent), "F1 with a key: not its own job");
+    mv(&mut e, 100.0, 100.0);
+    btn(&mut e, Btn::L, true);
+    for k in 1..=30 {
+        mv(&mut e, 100.0 + k as f64 * 5.0, 100.0 + (k as f64 * 0.3).sin() * 20.0);
+    }
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    assert_eq!(e.doc.objects[0].kind, Kind::Free);
+    key(&mut e, vk::F1, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::F1, false);
+    tap(&mut e, vk::F1);
+    assert!(e.effects.contains(&Effect::ListRecent), "F1 alone: the recent idexes");
+    // F2 and S: S grows from a corner.
+    key(&mut e, vk::F2, true);
+    tap(&mut e, vk::S);
+    key(&mut e, vk::F2, false);
+    drag_key(&mut e, vk::S, (500.0, 500.0), (550.0, 550.0));
+    assert_eq!(xy(&e, 1)[0], (500.0, 500.0));
+}

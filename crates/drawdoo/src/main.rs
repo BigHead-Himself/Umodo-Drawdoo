@@ -1504,6 +1504,10 @@ impl App {
         if let Some((c, r, _)) = &batch {
             dyn_rect = rect_union(dyn_rect, render::batch_rect(*c, *r, s));
         }
+        let grips = e.grips();
+        if let Some(r) = render::grips_rect(&grips, s) {
+            dyn_rect = rect_union(dyn_rect, r);
+        }
         let popup = e.popup();
         if let Some(p) = &popup {
             dyn_rect = rect_union(dyn_rect, render::popup_rect(p, s));
@@ -1563,6 +1567,7 @@ impl App {
             c.translate((-lx, -ly));
             render::parent_links(c, &links, Some(&dynamic), s);
             render::near_marks(c, &near, e, s);
+            render::grips(c, &grips, s);
             for id in &dynamic {
                 if let Some(o) = e.doc.get(*id) {
                     render::marks(c, o, e, true, s);

@@ -6,7 +6,10 @@
 //! - keys Drawdoo has no use for (the Windows keys, other letters and function
 //!   keys, media keys...) go on to the program in front, as if Drawdoo were
 //!   not there; while a text field is open (renaming) every key is Drawdoo's;
-//! - while a Windows key is held, everything goes on (Win+D, Win+Shift+S...);
+//! - while a Windows key is held, everything goes on (Win+D, Win+Shift+S...),
+//!   except LWin alone or with the mouse and the wheel while active: Drawdoo's
+//!   (its handles). A keyboard key pressed with it hands it to Windows after
+//!   all: LWin and that key are sent again, in order, and the rest passes;
 //! - CapsLock, and whatever is pressed while it is held, go on to AutoHotkey
 //!   (CapsLock & d/f/g reach Drawdoo through AutoHotkey; Mindoo's CapsLock
 //!   keys keep working while you draw);
@@ -75,13 +78,17 @@ struct State {
     caps: bool,
     /// A Windows key is held (passed on): everything goes on with it.
     win: bool,
+    /// LWin is down and Drawdoo's (swallowed); `lwin_sent`: a keyboard key came with it, so it went to
+    /// Windows after all (and its going up passes too).
+    lwin: bool,
+    lwin_sent: bool,
     swallowed: HashSet<u16>,
     buttons: HashSet<u8>,
     want_unhook: bool,
 }
 
 thread_local! {
-    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
+    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
 }
 
 fn push(e: Raw) {
@@ -197,6 +204,36 @@ fn key(vk: u16, down: bool) -> bool {
             s.caps = down;
             return false;
         }
+        if vk == 0x5B && (s.lwin || (down && ACTIVE.load(SeqCst) && !s.caps && !s.win && !TEXT.load(SeqCst) && !stale())) {
+            // LWin alone (or with the mouse) is Drawdoo's: its handles.
+            if down {
+                if !s.lwin {
+                    s.lwin = true;
+                    s.lwin_sent = false;
+                    push(Raw::Key { vk, down: true });
+                }
+                return true;
+            }
+            s.lwin = false;
+            if std::mem::take(&mut s.lwin_sent) {
+                // Windows had it go down: it has it go up.
+                s.win = false;
+                return false;
+            }
+            push(Raw::Key { vk, down: false });
+            maybe_unhook(&mut s);
+            return true;
+        }
+        if down && s.lwin && !s.lwin_sent {
+            // A keyboard key with LWin: both go to Windows (Win+Shift+S, Win+D), in order; Drawdoo lets go
+            // of LWin, and what follows passes as with any Windows key.
+            s.lwin_sent = true;
+            s.win = true;
+            push(Raw::Key { vk: 0xE8, down: true });
+            push(Raw::Key { vk: 0x5B, down: false });
+            send_keys(&[(0x5B, true), (vk, true)]);
+            return true;
+        }
         if vk == 0x5B || vk == 0x5C {
             // The Windows keys are not Drawdoo's: they, and whatever goes with them, pass.
             s.win = down;
@@ -225,6 +262,23 @@ fn key(vk: u16, down: bool) -> bool {
         maybe_unhook(&mut s);
         swallow
     })
+}
+
+/// Sends keys to Windows as if typed (marked as injected, so these hooks let them pass).
+fn send_keys(keys: &[(u16, bool)]) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse as K;
+    let inputs: Vec<K::INPUT> = keys
+        .iter()
+        .map(|&(vk, down)| {
+            let ext = matches!(vk, 0x5B | 0x5C | 0x21..=0x28 | 0x2D | 0x2E);
+            let mut flags = if down { 0 } else { K::KEYEVENTF_KEYUP };
+            if ext {
+                flags |= K::KEYEVENTF_EXTENDEDKEY;
+            }
+            K::INPUT { r#type: K::INPUT_KEYBOARD, Anonymous: K::INPUT_0 { ki: K::KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+        })
+        .collect();
+    unsafe { K::SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<K::INPUT>() as i32) };
 }
 
 unsafe extern "system" fn kbd_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {

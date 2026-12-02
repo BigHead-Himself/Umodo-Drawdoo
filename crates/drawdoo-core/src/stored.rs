@@ -285,6 +285,38 @@ pub struct Defaults {
     /// 0 to 1 (the slider's 0 to 100 %): how far each new object's colour strays from its kind's last.
     #[serde(default)]
     pub vary: f64,
+    /// F1 and Q, A, Z, S or D: what an Lmouse drag on the empty screen draws.
+    #[serde(default)]
+    pub lmouse: Make,
+    /// F2 and S / F2 and D: S / D alone grow from a corner, and with Space from the centre (switched).
+    #[serde(default)]
+    pub s_flip: bool,
+    #[serde(default)]
+    pub d_flip: bool,
+}
+
+/// What an Lmouse drag on the empty screen draws (F1 and Q, A, Z, S or D).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Make {
+    #[default]
+    Line,
+    Free,
+    Arrow,
+    Square,
+    Rect,
+}
+
+impl Make {
+    pub fn word(self) -> &'static str {
+        match self {
+            Make::Line => "a line",
+            Make::Free => "a free-hand line",
+            Make::Arrow => "an arrow",
+            Make::Square => "a square",
+            Make::Rect => "a rectangle",
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -345,7 +377,7 @@ impl Defaults {
             kinds.insert(g.word().to_string(), factory(g, thickness, arrow, free, free_end, rect_curv));
             copy_kind.insert(g.word().to_string(), true);
         }
-        Defaults { kinds, copy_kind, copy_any: true, vary: 0.0 }
+        Defaults { kinds, copy_kind, copy_any: true, vary: 0.0, lmouse: Make::Line, s_flip: false, d_flip: false }
     }
     /// A kind's stored defaults (its factory ones filling what is missing).
     pub fn get(&self, g: Group, factory_of: &dyn Fn(Group) -> Stored) -> Stored {

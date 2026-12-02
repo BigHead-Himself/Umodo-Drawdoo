@@ -137,6 +137,18 @@ pub struct Object {
     /// A picture's image and its settings (pictures only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// As it was made (LAlt and a quick 1, 2, 3, 4, E or R put that setting back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<Box<Born>>,
+}
+
+/// An object as it was made: its colours and points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Born {
+    pub color: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 4]>,
+    pub points: Vec<Point>,
 }
 
 fn yes() -> bool {
@@ -198,7 +210,7 @@ pub fn auto_name(kind: Kind, id: Id) -> String {
 
 impl Object {
     pub fn new(id: Id, kind: Kind, now: i64) -> Object {
-        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new(), parent: None, picture: None }
+        Object { id, name: auto_name(kind, id), renamed: false, kind, closed: false, arrow: kind == Kind::Arrow, color: DEFAULT_COLOR, fill: None, created: now, modified: now, points: Vec::new(), parent: None, picture: None, born: None }
     }
 
     /// Closed with at least 3 corners (fewer are drawn as an open object).

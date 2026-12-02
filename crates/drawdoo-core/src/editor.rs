@@ -19,10 +19,10 @@
 //! (`Effect::Warp`): on the dragged point's centre, or on the bar, held at
 //! its end while the values go on moving.
 
-use crate::geom::{self, GPt, Sample, V, v};
-use crate::model::{self, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
+use crate::geom::{self, GPt, Handles, Sample, V, v};
+use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
 use crate::ops::{self, History, Op};
-use crate::stored;
+use crate::stored::{self, Make};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -66,6 +66,8 @@ pub mod vk {
     pub const Y: u16 = 0x59;
     pub const Z: u16 = 0x5A;
     pub const LWIN: u16 = 0x5B;
+    /// Not a key: LWin went to Windows with another key (Win+D...), so its going up is no tap.
+    pub const LWIN_SENT: u16 = 0xE8;
     pub const RWIN: u16 = 0x5C;
     pub const F1: u16 = 0x70;
     pub const F2: u16 = 0x71;
@@ -766,7 +768,7 @@ enum Gesture {
     /// wheel job); `k`, `angle`: the wheel's size and turn jobs (E, R), on top of what the pointer gives;
     /// `even`: even roundness (2 switches it).
     /// `sides`: how many points (V and the wheel: 3 a triangle, 4, 5 a pentagon...).
-    Rect { main: Main, square: bool, from_centre: bool, start: V, round: f64, curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize },
+    Rect { main: Main, square: bool, from_centre: bool, start: V, round: [f64; 2], curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
@@ -781,6 +783,10 @@ enum Gesture {
     /// back (`undo`: the object before each, and whether its point was selected); `acc`: wheel notches
     /// not used yet.
     Simplify { main: Main, obj: Id, undo: Vec<(Object, Option<Id>)>, acc: f64 },
+    /// A handle's tip dragged (`alone`: LWin held, the other handle stays: they break).
+    Handle { main: Main, obj: Id, pt: Id, side: usize, alone: bool, start: V, moved: bool },
+    /// A tick dragged along its side: that side's roundness (both sides if even).
+    Tick { main: Main, obj: Id, pt: Id, side: usize, start: V, moved: bool },
 }
 
 impl Gesture {
@@ -801,7 +807,9 @@ impl Gesture {
             | Gesture::Slider { main, .. }
             | Gesture::VarySlider { main }
             | Gesture::RClick { main, .. }
-            | Gesture::Simplify { main, .. } => *main,
+            | Gesture::Simplify { main, .. }
+            | Gesture::Handle { main, .. }
+            | Gesture::Tick { main, .. } => *main,
         })
     }
 }
@@ -976,6 +984,33 @@ pub struct Editor {
     pub idex_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
     followers: HashSet<Id>,
+    /// LWin tapped: the handles of the points near the pointer show (LWin held: while it is held).
+    pub show_handles: bool,
+    /// LWin is down: since when, and whether a click or the wheel used it (then it is no tap).
+    lwin: Option<(i64, bool)>,
+    /// The selected ticks (point, side) and handle (point, side).
+    sel_ticks: Vec<(Id, usize)>,
+    sel_handle: Option<(Id, usize)>,
+    /// LAlt held and 1, 2, 3, 4, E or R pressed: which, when and where (a quick tap puts the setting back).
+    alt_tap: Option<(u16, i64, V)>,
+    /// F1 or F2 down (their own job comes when let go alone): which, and whether a key went with it.
+    fkey: Option<(u16, bool)>,
+}
+
+/// A handle's tip or a tick under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grip {
+    Handle { obj: Id, pt: Id, side: usize },
+    Tick { obj: Id, pt: Id, side: usize },
+}
+
+/// What the editing layer draws of handles and ticks (`Editor::grips`).
+#[derive(Clone, Debug, Default)]
+pub struct Grips {
+    /// From the point to the tip; automatic (pale purple) or set by hand (pale orange); selected.
+    pub handles: Vec<(V, V, bool, bool)>,
+    /// Where, the curve's direction there, even (pale purple) or free (pale orange), selected.
+    pub ticks: Vec<(V, V, bool, bool)>,
 }
 
 impl Editor {
@@ -1038,6 +1073,12 @@ impl Editor {
             parent_lines: true,
             idex_name: String::new(),
             followers: HashSet::new(),
+            show_handles: false,
+            lwin: None,
+            sel_ticks: Vec::new(),
+            sel_handle: None,
+            alt_tap: None,
+            fkey: None,
         };
         e.load_targets();
         e
@@ -1532,6 +1573,8 @@ impl Editor {
     /// The selection changed: the editing layer, and the drawing when names are shown (or glitch
     /// pixels, which leave room round the selected points).
     fn sel_changed(&mut self) {
+        self.sel_ticks.clear();
+        self.sel_handle = None;
         self.edit_changed();
         if self.names || self.art == Art::Glitch {
             self.draw_version += 1;
@@ -1723,6 +1766,14 @@ impl Editor {
         for o in &mut self.doc.objects {
             if o.parent.is_some_and(|p| !live.contains(&p) || p == o.id) {
                 o.parent = None;
+            }
+        }
+        if let Some(before) = &self.snap {
+            let old: HashSet<Id> = before.iter().map(|o| o.id).collect();
+            for o in &mut self.doc.objects {
+                if o.born.is_none() && !old.contains(&o.id) {
+                    o.born = Some(Box::new(Born { color: o.color, fill: o.fill, points: o.points.clone() }));
+                }
             }
         }
         let Some(before) = self.snap.take() else { return false };
@@ -1972,6 +2023,40 @@ impl Editor {
             self.text_key(k);
             return;
         }
+        if k == vk::LWIN_SENT {
+            self.held.remove(&k);
+            if let Some((_, used)) = self.lwin.as_mut() {
+                *used = true;
+            }
+            return;
+        }
+        if k == vk::LWIN {
+            // Held: the handles near the pointer show; tapped: they show until tapped again.
+            self.lwin = Some((self.now, false));
+            self.dirty = true;
+            self.edit_changed();
+            return;
+        }
+        if let Some((_, used)) = self.lwin.as_mut() {
+            *used = true;
+        }
+        let idle = !self.busy() && matches!(self.ui, Ui::None) && self.batch.is_none();
+        if idle && matches!(k, vk::K1 | vk::K2 | vk::K3 | vk::K4 | vk::E | vk::R) && (self.held.contains(&vk::LALT) || self.held.contains(&vk::ALT)) {
+            self.alt_tap = Some((k, self.now, self.cursor));
+            return;
+        }
+        if idle && (k == vk::F1 || k == vk::F2) {
+            self.fkey = Some((k, false));
+            return;
+        }
+        if let Some((fk, used)) = self.fkey {
+            if self.held.contains(&fk) && matches!(k, vk::Q | vk::A | vk::Z | vk::S | vk::D) {
+                self.fkey = Some((fk, true));
+                self.f_combo(fk, k);
+                return;
+            }
+            let _ = used;
+        }
         if let Some(m) = WheelMode::of_key(k) {
             if self.wheel_modes_apply() {
                 // 2 while the wheel already does roundness (D and S do by default): even / free instead.
@@ -2014,6 +2099,37 @@ impl Editor {
 
     fn key_up(&mut self, k: u16) {
         let was = self.held.remove(&k);
+        if k == vk::LWIN {
+            if let Some((t0, used)) = self.lwin.take() {
+                if !used && self.now - t0 < 250 {
+                    self.show_handles = !self.show_handles;
+                    self.toast(if self.show_handles { "Handles show near the pointer (LWin again: hidden)" } else { "Handles hidden" }, 1200);
+                }
+            }
+            self.dirty = true;
+            self.edit_changed();
+            return;
+        }
+        if let Some((tk, t0, at)) = self.alt_tap {
+            if tk == k {
+                self.alt_tap = None;
+                if self.now - t0 <= 400 && self.cursor.dist(at) <= self.sz(8.0) {
+                    self.reset_to_born(k);
+                }
+                return;
+            }
+        }
+        if k == vk::F1 || k == vk::F2 {
+            if let Some((fk, used)) = self.fkey {
+                if fk == k {
+                    self.fkey = None;
+                    if !used {
+                        self.main_down(Main::Key(k));
+                    }
+                    return;
+                }
+            }
+        }
         if let Some((mk, used)) = self.mode_key {
             if mk == k {
                 // Held while the wheel turned: only for as long as it was held. Tapped: it stays.
@@ -2191,6 +2307,13 @@ impl Editor {
                 return;
             }
         }
+        if let Some((_, used)) = self.lwin.as_mut() {
+            *used = true;
+        }
+        if matches!(self.gesture, Gesture::None) && matches!(self.ui, Ui::None) && !self.sel_ticks.is_empty() && !self.held.contains(&vk::TAB) {
+            self.wheel_ticks(notches);
+            return;
+        }
         let curv_step = self.cfg.curvature_step;
         let thick_step = 1.0 / (self.cfg.max_thickness - self.cfg.min_thickness);
         let mut again = false;
@@ -2210,6 +2333,13 @@ impl Editor {
             // keeping their far handles).
             let step = self.cfg.curvature_step;
             let now = self.now;
+            if self.one_side() {
+                self.curv_one_side(pt, notches);
+                if let Some(o) = self.owner(pt) {
+                    self.touched(o);
+                }
+                return;
+            }
             if let Some(p) = self.point_mut(pt) {
                 p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
                 p.handles = None;
@@ -2240,10 +2370,14 @@ impl Editor {
                     self.gesture_move(c);
                     return;
                 }
-                // Several points dragged (or one that is not an end): the wheel sets their curvature.
+                // Several points dragged (or one that is not an end): the wheel sets their curvature (LAlt or
+                // LWin: one side).
                 let (now, step) = (self.now, self.cfg.curvature_step);
+                let one = self.one_side();
                 for id in &ids {
-                    if let Some(p) = self.point_mut(*id) {
+                    if one {
+                        self.curv_one_side(*id, notches);
+                    } else if let Some(p) = self.point_mut(*id) {
                         p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
                         p.modified = now;
                     }
@@ -2270,8 +2404,16 @@ impl Editor {
                 *sides = n;
                 again = true;
             }
-            Gesture::Rect { round, .. } => {
-                *round = (*round + notches * curv_step).clamp(0.0, 1.0);
+            Gesture::Rect { round, even, .. } => {
+                // LAlt or LWin: the horizontal sides only (the corners go free).
+                if self.held.contains(&vk::LALT) || self.held.contains(&vk::ALT) || self.lwin.is_some() {
+                    round[0] = (round[0] + notches * curv_step).clamp(0.0, 1.0);
+                    *even = false;
+                } else {
+                    for r in round.iter_mut() {
+                        *r = (*r + notches * curv_step).clamp(0.0, 1.0);
+                    }
+                }
                 again = true;
             }
             Gesture::Popup { bar, .. } => {
@@ -2470,8 +2612,11 @@ impl Editor {
                     // A rectangle's corners all follow the gesture's curvature (its own wheel's job).
                     *curv = (*curv + notches * step).clamp(-1.0, 1.0);
                 } else {
+                    let one = self.one_side();
                     for id in &pts {
-                        if let Some(p) = self.point_mut(*id) {
+                        if one {
+                            self.curv_one_side(*id, notches);
+                        } else if let Some(p) = self.point_mut(*id) {
                             p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
                             p.modified = now;
                         }
@@ -2479,12 +2624,24 @@ impl Editor {
                 }
             }
             WheelMode::Roundness => {
-                if let Gesture::Rect { round, .. } = &mut self.gesture {
-                    *round = (*round + notches * step).clamp(0.0, 1.0);
+                let one = self.one_side();
+                if let Gesture::Rect { round, even, .. } = &mut self.gesture {
+                    if one {
+                        round[0] = (round[0] + notches * step).clamp(0.0, 1.0);
+                        *even = false;
+                    } else {
+                        for r in round.iter_mut() {
+                            *r = (*r + notches * step).clamp(0.0, 1.0);
+                        }
+                    }
                 } else {
                     for id in &pts {
-                        let f = (self.round_fraction(*id) + notches * step).clamp(0.0, 1.0);
-                        self.set_round_fraction(*id, f);
+                        if one {
+                            self.round_one_side(*id, None, notches);
+                        } else {
+                            let f = (self.round_fraction(*id) + notches * step).clamp(0.0, 1.0);
+                            self.set_round_fraction(*id, f);
+                        }
                     }
                 }
             }
@@ -2740,6 +2897,9 @@ impl Editor {
         }
         if matches!(m, Main::Btn(_)) {
             self.vkc0_alone = false;
+            if let Some((_, used)) = self.lwin.as_mut() {
+                *used = true;
+            }
         }
         let c = self.combo_now();
         let (l, mouse) = logical(m);
@@ -2796,8 +2956,8 @@ impl Editor {
                 // Ctrl+F: close keeping the points where they are (the curve moves in).
                 (L::F, false) => self.close_or_join(true),
                 // Ctrl+S / Ctrl+D: a square / rectangle (Ctrl let go and pressed again holds its scaling to an axis).
-                (L::S, false) => self.begin_rect(m, true, !c.space),
-                (L::D, false) => self.begin_rect(m, false, !c.space),
+                (L::S, false) => self.begin_rect(m, true, !c.space != self.defaults.s_flip),
+                (L::D, false) => self.begin_rect(m, false, !c.space != self.defaults.d_flip),
                 _ => {}
             }
             return;
@@ -2811,7 +2971,16 @@ impl Editor {
                     _ => self.deselect_all(),
                 },
                 L::Q => self.deselect_other_objects(),
-                L::X => self.begin_delete(m, DelMode::Dissolve),
+                L::X => {
+                    // On a rounded corner: it becomes its two ticks as points (the curve stays).
+                    if let Hit::Point { pt, .. } = self.hit(p, false) {
+                        if self.point(pt).is_some_and(|q| q.round != [0.0, 0.0]) {
+                            self.bake_under(pt, None);
+                            return;
+                        }
+                    }
+                    self.begin_delete(m, DelMode::Dissolve)
+                }
                 _ => {}
             }
             return;
@@ -2849,8 +3018,8 @@ impl Editor {
                 L::A => self.begin_new(m, p),
                 L::Z => self.toggle_arrow(),
                 L::X => self.begin_delete(m, DelMode::Segments),
-                L::S => self.begin_rect(m, true, false),
-                L::D => self.begin_rect(m, false, false),
+                L::S => self.begin_rect(m, true, self.defaults.s_flip),
+                L::D => self.begin_rect(m, false, self.defaults.d_flip),
                 L::N => self.open_menu(MenuKind::Rename, None, self.cursor),
                 _ => {}
             }
@@ -2879,9 +3048,19 @@ impl Editor {
                 let even = false;
                 self.gesture = Gesture::Arrow { main: m, start: p, obj: None, notches: 0.0, even };
             }
-            L::D => self.begin_rect(m, false, true),
-            L::S => self.begin_rect(m, true, true),
-            L::X => self.begin_delete(m, DelMode::Points),
+            L::D => self.begin_rect(m, false, !self.defaults.d_flip),
+            L::S => self.begin_rect(m, true, !self.defaults.s_flip),
+            L::X => {
+                // On a tick (or with ticks selected): that side's roundness goes.
+                if let Some((_, Grip::Tick { pt, side, .. })) = self.grip_at(p) {
+                    self.zero_ticks(vec![(pt, side)]);
+                } else if !self.sel_ticks.is_empty() && self.sel.is_empty() {
+                    let t = self.sel_ticks.clone();
+                    self.zero_ticks(t);
+                } else {
+                    self.begin_delete(m, DelMode::Points);
+                }
+            }
             L::K1 => self.begin_popup(m, BarKind::Curvature, false),
             L::K2 => self.begin_popup(m, BarKind::Roundness, false),
             L::K3 => self.begin_popup(m, BarKind::Thickness, false),
@@ -2955,6 +3134,18 @@ impl Editor {
     fn press_a(&mut self, m: Main) {
         let p = self.cursor;
         let hit = self.hit(p, false);
+        // A handle's tip or a tick nearer than the point under the pointer.
+        let pd = if let Hit::Point { pt, .. } = hit { self.point(pt).map(|q| q.p().dist(p)) } else { None };
+        if let Some((d, g)) = self.grip_at(p) {
+            if pd.is_none_or(|pd| d < pd) {
+                self.press_grip(m, g);
+                return;
+            }
+        }
+        if let (true, Hit::Point { pt, .. }) = (self.lwin.is_some(), hit) {
+            self.align_handles(pt);
+            return;
+        }
         if let Hit::Point { pt, .. } = hit {
             let was = self.sel_set.contains(&pt);
             if !was {
@@ -2970,7 +3161,7 @@ impl Editor {
         match self.hit(p, true) {
             Hit::Extend { obj, at_start, at } => self.begin_extend(m, obj, at_start, at, None),
             Hit::Curve { obj, edge, at } => self.begin_insert(m, obj, edge, at, None),
-            _ => self.begin_new(m, p),
+            _ => self.begin_made(m, p),
         }
     }
 
@@ -3179,7 +3370,7 @@ impl Editor {
     fn begin_rect(&mut self, m: Main, square: bool, from_centre: bool) {
         self.begin_edit();
         let st = self.settings_for(if square { Group::Square } else { Group::Rect }, self.doc.ids.next_object);
-        let round = st.round.unwrap_or(self.cfg.rect_curvature);
+        let round = [st.round.unwrap_or(self.cfg.rect_curvature); 2];
         let curv = st.curv_mid.unwrap_or(0.0);
         self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true), sides: 4 };
     }
@@ -3365,6 +3556,10 @@ impl Editor {
     // ------------------------------------------------------------------ gestures under way
 
     fn gesture_move(&mut self, p: V) {
+        if matches!(self.gesture, Gesture::Handle { .. } | Gesture::Tick { .. }) {
+            self.grip_move(p);
+            return;
+        }
         let now = self.now;
         let scale = self.scale;
         let drag = self.sz(self.cfg.drag_start);
@@ -3662,10 +3857,23 @@ impl Editor {
                             pt.even = even;
                             pt.modified = now;
                         }
-                        // The corners' roundness: the fraction as a reach along each side.
+                        // The corners' roundness: the fraction as a reach along each side (the horizontal sides
+                        // and the others may differ: LAlt or LWin with the wheel).
                         let g = o.gpts();
+                        let n = g.len();
                         for (i, pt) in o.points.iter_mut().enumerate() {
-                            pt.round = if curv < 0.0 { [0.0; 2] } else { geom::reach_of(&g, true, i, round) };
+                            pt.round = if curv < 0.0 {
+                                [0.0; 2]
+                            } else if round[0] == round[1] {
+                                geom::reach_of(&g, true, i, round[0])
+                            } else {
+                                let mut free = g.clone();
+                                free[i].even = false;
+                                let one = geom::reach_of(&free, true, i, 1.0);
+                                let (a, q, b) = (g[(i + n - 1) % n].p, g[i].p, g[(i + 1) % n].p);
+                                let f = |d: V| if d.x.abs() >= d.y.abs() { round[0] } else { round[1] };
+                                [one[0] * f(q - a), one[1] * f(b - q)]
+                            };
                         }
                     }
                     // The corner under the pointer is the active one.
@@ -3718,6 +3926,10 @@ impl Editor {
     }
 
     fn finish_gesture(&mut self) {
+        if matches!(self.gesture, Gesture::Handle { .. } | Gesture::Tick { .. }) {
+            self.grip_finish();
+            return;
+        }
         let g = std::mem::replace(&mut self.gesture, Gesture::None);
         match g {
             Gesture::Press { pt, was_selected, .. } => {
@@ -3779,7 +3991,7 @@ impl Editor {
                     let square = square != self.shift();
                     // Rounded all the way: a square is a circle, a rectangle with free corners an ellipse (with even
                     // ones a stadium, still a rectangle).
-                    let kind = match (sides, square, round >= 0.999 && curv.abs() < 1e-9 && (square || !even)) {
+                    let kind = match (sides, square, round[0] >= 0.999 && round[1] >= 0.999 && curv.abs() < 1e-9 && (square || !even)) {
                         (3, _, _) => Kind::Triangle,
                         (5, _, _) => Kind::Pentagon,
                         (6, _, _) => Kind::Hexagon,
@@ -3915,6 +4127,7 @@ impl Editor {
                 let pc = (self.defaults.vary * 100.0).round();
                 self.toast(format!("New objects' colours vary up to {pc} % from their kind's default"), 1600);
             }
+            Gesture::Handle { .. } | Gesture::Tick { .. } => {}
             Gesture::None => {}
         }
         self.end_gesture();
@@ -6349,4 +6562,509 @@ pub fn make_geo(o: &Object, scale: f64) -> Geo {
         }
     }
     Geo { samples, shaft, head, bbox }
+}
+
+
+// ------------------------------------------------------------------ handles, ticks, LWin, LAlt, F1 / F2
+
+impl Editor {
+    /// LAlt or LWin held with the wheel: one side of a point only.
+    fn one_side(&self) -> bool {
+        self.held.contains(&vk::LALT) || self.held.contains(&vk::ALT) || self.lwin.is_some()
+    }
+
+    /// The side of point `i` towards the pointer (0 the incoming, 1 the outgoing): the neighbour nearer it.
+    fn side_towards(&self, o: &Object, i: usize) -> usize {
+        let n = o.points.len();
+        let closed = o.is_closed_shape();
+        let prev = if i > 0 { Some(i - 1) } else if closed { Some(n - 1) } else { None };
+        let next = if i + 1 < n { Some(i + 1) } else if closed { Some(0) } else { None };
+        let c = self.cursor;
+        match (prev, next) {
+            (Some(a), Some(b)) => usize::from(o.points[a].p().dist(c) >= o.points[b].p().dist(c)),
+            (Some(_), None) => 0,
+            _ => 1,
+        }
+    }
+
+    /// One side of a point's curvature (LAlt or LWin with the wheel): its handle on the side towards the
+    /// pointer grows or shrinks; the handles are then set by hand (the sides differ).
+    fn curv_one_side(&mut self, pt: Id, notches: f64) {
+        let (step, now) = (self.cfg.curvature_step, self.now);
+        let Some((oi, i)) = self.doc.locate(pt) else { return };
+        let side = self.side_towards(&self.doc.objects[oi], i);
+        let q = &mut self.doc.objects[oi].points[i];
+        if q.round != [0.0; 2] {
+            return;
+        }
+        let mut h = q.handles.unwrap_or(Handles { turn: [0.0; 2], len: [q.curvature.max(0.0); 2] });
+        h.len[side] = (h.len[side] + notches * step).clamp(0.0, 2.0);
+        q.handles = Some(h);
+        q.modified = now;
+        self.doc.objects[oi].modified = now;
+    }
+
+    /// One side of a point's roundness (`side`, or the side towards the pointer): it goes free.
+    fn round_one_side(&mut self, pt: Id, side: Option<usize>, notches: f64) {
+        let (step, now) = (self.cfg.curvature_step, self.now);
+        let Some((oi, i)) = self.doc.locate(pt) else { return };
+        let side = side.unwrap_or_else(|| self.side_towards(&self.doc.objects[oi], i));
+        let o = &mut self.doc.objects[oi];
+        let closed = o.is_closed_shape();
+        o.points[i].even = false;
+        let g = o.gpts();
+        let f = (geom::fraction_of(&g, closed, i, side) + notches * step).clamp(0.0, 1.0);
+        o.points[i].round[side] = geom::reach_of(&g, closed, i, f)[side];
+        o.points[i].modified = now;
+        o.modified = now;
+    }
+
+    /// The handles and ticks that show (see `grip_items`), for the editing layer.
+    pub fn grips(&self) -> Grips {
+        let mut out = Grips::default();
+        for (g, from, at, dir, mark, selected) in self.grip_items() {
+            match g {
+                Grip::Handle { .. } => out.handles.push((from, at, mark, selected)),
+                Grip::Tick { .. } => out.ticks.push((at, dir, mark, selected)),
+            }
+        }
+        out
+    }
+
+    /// Whether a point's handles are set by hand (its mark gets a pale orange ring).
+    pub fn pinned(&self, pt: Id) -> bool {
+        self.point(pt).is_some_and(|p| p.handles.is_some())
+    }
+
+    /// Handles show for the points within 70 px of the pointer (they or their handles' tips) while LWin is
+    /// held or after it was tapped,
+    /// and for the point of the selected handle; ticks (the would-be points of a rounded corner, 8 px or
+    /// more from it) for the points selected or near the pointer, and selected ones. Each: what, from (the
+    /// point), where, the curve's direction, automatic / even, selected.
+    fn grip_items(&self) -> Vec<(Grip, V, V, V, bool, bool)> {
+        let mut out = Vec::new();
+        let showing = self.show_handles || self.lwin.is_some();
+        let (near, zone, short) = (self.sz(70.0), self.sz(self.cfg.show_zone), self.sz(8.0));
+        let c = self.cursor;
+        for o in &self.doc.objects {
+            if self.muted(o) || o.points.len() < 2 || o.picture.is_some() {
+                continue;
+            }
+            let closed = o.is_closed_shape();
+            let g = o.gpts();
+            let mine = self.sel_handle.filter(|(pt, _)| o.points.iter().any(|q| q.id == *pt));
+            if mine.is_some() || showing {
+                let hs = geom::handle_points(&g, closed);
+                for (i, q) in o.points.iter().enumerate() {
+                    // Within 70 px of the point or of one of its handles' tips.
+                    let close = q.p().dist(c).min(hs[i].0.dist(c)).min(hs[i].1.dist(c)) <= near;
+                    if q.round != [0.0; 2] || !(mine.is_some_and(|(pt, _)| pt == q.id) || (showing && close)) {
+                        continue;
+                    }
+                    for (side, tip) in [(0, hs[i].0), (1, hs[i].1)] {
+                        if tip.dist(q.p()) >= 0.5 {
+                            let sel = self.sel_handle == Some((q.id, side));
+                            out.push((Grip::Handle { obj: o.id, pt: q.id, side }, q.p(), tip, (tip - q.p()).norm(), q.handles.is_none(), sel));
+                        }
+                    }
+                }
+            }
+            if g.iter().any(|q| q.round != [0.0; 2]) {
+                for t in geom::ticks(&g, closed) {
+                    let q = &o.points[t.i];
+                    if t.at.dist(q.p()) < short {
+                        continue;
+                    }
+                    let sel = self.sel_ticks.contains(&(q.id, t.side));
+                    if sel || self.sel_set.contains(&q.id) || q.p().dist(c) <= zone || t.at.dist(c) <= zone {
+                        out.push((Grip::Tick { obj: o.id, pt: q.id, side: t.side }, q.p(), t.at, t.dir, q.even, sel));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The handle tip or tick under the pointer (within 7 px), and how far.
+    pub fn grip_at(&self, p: V) -> Option<(f64, Grip)> {
+        let r = self.sz(7.0);
+        self.grip_items().into_iter().map(|(g, _, at, ..)| (at.dist(p), g)).filter(|(d, _)| *d <= r).min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// A handle or tick pressed: selected, and dragged from here. With LWin: a tick bakes its corner (two
+    /// points on the curve), a handle moves alone (the handles break).
+    fn press_grip(&mut self, m: Main, g: Grip) {
+        let lwin = self.lwin.is_some();
+        let c = self.cursor;
+        match g {
+            Grip::Tick { pt, side, .. } if lwin => self.bake_under(pt, Some(side)),
+            Grip::Tick { obj, pt, side } => {
+                if !self.sel.is_empty() {
+                    self.select_only(&[], None);
+                }
+                self.sel_ticks = vec![(pt, side)];
+                self.sel_handle = None;
+                self.begin_edit();
+                self.set_dynamic(vec![obj]);
+                self.gesture = Gesture::Tick { main: m, obj, pt, side, start: c, moved: false };
+            }
+            Grip::Handle { obj, pt, side } => {
+                self.sel_ticks.clear();
+                self.sel_handle = Some((pt, side));
+                self.begin_edit();
+                self.set_dynamic(vec![obj]);
+                self.gesture = Gesture::Handle { main: m, obj, pt, side, alone: lwin, start: c, moved: false };
+            }
+        }
+        self.edit_changed();
+        self.dirty = true;
+    }
+
+    fn grip_move(&mut self, p: V) {
+        let now = self.now;
+        let drag = self.sz(self.cfg.drag_start);
+        match self.gesture.clone() {
+            Gesture::Handle { obj, pt, side, alone, start, moved, .. } => {
+                if !moved && p.dist(start) < drag {
+                    return;
+                }
+                if let Gesture::Handle { moved, .. } = &mut self.gesture {
+                    *moved = true;
+                }
+                // From the object as it was when the drag began.
+                let Some(o0) = self.snap.as_ref().and_then(|s| s.iter().find(|o| o.id == obj)).cloned() else { return };
+                let Some(i) = o0.index_of(pt) else { return };
+                let closed = o0.is_closed_shape();
+                let mut g = o0.gpts();
+                let hs = geom::handle_points(&g, closed);
+                let q = g[i].p;
+                let (mut win, mut wout) = hs[i];
+                // Ctrl: held to the X or Y axis through the point.
+                let tip = if self.ctrl() {
+                    let d = p - q;
+                    if d.x.abs() >= d.y.abs() { v(p.x, q.y) } else { v(q.x, p.y) }
+                } else {
+                    p
+                };
+                if side == 0 { win = tip } else { wout = tip }
+                if !alone && g[i].handles.is_none_or(|h| h.aligned()) {
+                    // Aligned: the other handle turns with it (keeping its length).
+                    let d = (tip - q).norm();
+                    if side == 0 {
+                        wout = q - d * (hs[i].1 - q).len();
+                    } else {
+                        win = q - d * (hs[i].0 - q).len();
+                    }
+                }
+                geom::pin(&mut g, closed, i, Some(win), Some(wout));
+                if let Some(o) = self.doc.get_mut(obj) {
+                    if let Some(x) = o.points.get_mut(i) {
+                        x.take(&g[i]);
+                        x.modified = now;
+                    }
+                    o.modified = now;
+                }
+                self.touched(obj);
+            }
+            Gesture::Tick { obj, pt, side, start, moved, .. } => {
+                if !moved && p.dist(start) < drag {
+                    return;
+                }
+                if let Gesture::Tick { moved, .. } = &mut self.gesture {
+                    *moved = true;
+                }
+                let Some(o) = self.doc.get_mut(obj) else { return };
+                let Some(i) = o.index_of(pt) else { return };
+                let closed = o.is_closed_shape();
+                let g = o.gpts();
+                let n = g.len();
+                let q = g[i].p;
+                let nb = if side == 0 { g[(i + n - 1) % n].p } else { g[(i + 1) % n].p };
+                let max = geom::reach_of(&g, closed, i, 1.0)[side];
+                let r = (p - q).dot((nb - q).norm()).clamp(0.0, max);
+                let x = &mut o.points[i];
+                if x.even {
+                    x.round = [r, r];
+                } else {
+                    x.round[side] = r;
+                }
+                x.modified = now;
+                o.modified = now;
+                self.touched(obj);
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn grip_finish(&mut self) {
+        let g = std::mem::replace(&mut self.gesture, Gesture::None);
+        let (action, note) = match &g {
+            Gesture::Handle { obj, .. } => ("handles", format!("moved a handle of {}", self.names(&[*obj]))),
+            Gesture::Tick { obj, .. } => ("roundness", format!("set the roundness of {}", self.names(&[*obj]))),
+            _ => return,
+        };
+        self.base_changed();
+        self.commit(action, note, Vec::new());
+        self.end_gesture();
+    }
+
+    /// LWin+click on a point: its handles aligned again (aligned already: automatic again).
+    fn align_handles(&mut self, pt: Id) {
+        let Some(h) = self.point(pt).and_then(|p| p.handles) else {
+            self.toast("Automatic handles already", 1000);
+            return;
+        };
+        let now = self.now;
+        self.edit(|e| {
+            let obj = e.owner(pt)?;
+            let p = e.point_mut(pt)?;
+            let what = if h.aligned() {
+                p.handles = None;
+                "made the handles automatic again"
+            } else {
+                let t = (h.turn[0] + h.turn[1]) / 2.0;
+                p.handles = Some(Handles { turn: [t, t], len: h.len });
+                "aligned the handles"
+            };
+            p.modified = now;
+            Some(("handles".into(), format!("{what} of a point of {}", e.names(&[obj]))))
+        });
+    }
+
+    /// A rounded corner becomes its two ticks as points (the curve stays), selected (the one of `side`
+    /// active).
+    fn bake_under(&mut self, pt: Id, side: Option<usize>) {
+        let now = self.now;
+        self.edit(|e| {
+            let (oi, i) = e.doc.locate(pt)?;
+            let closed = e.doc.objects[oi].is_closed_shape();
+            let g = e.doc.objects[oi].gpts();
+            let (b, si) = geom::bake(&g, closed, i)?;
+            let ids = [e.doc.ids.point(), e.doc.ids.point()];
+            let o = &mut e.doc.objects[oi];
+            let mut pts = o.points.clone();
+            pts.remove(i);
+            for (k, id) in ids.iter().enumerate() {
+                let mut p = Point::at(*id, b[si + k].p, b[si + k].thick, b[si + k].curv, now);
+                p.even = b[si + k].even;
+                pts.insert(si + k, p);
+            }
+            for (p, gp) in pts.iter_mut().zip(&b) {
+                if p.gpt() != *gp {
+                    p.take(gp);
+                    p.modified = now;
+                }
+            }
+            o.points = pts;
+            o.modified = now;
+            let obj = o.id;
+            e.select_only(&ids, Some(ids[side.unwrap_or(1)]));
+            Some(("baked".into(), format!("made the rounded corner of {} two points", e.names(&[obj]))))
+        });
+    }
+
+    /// X on ticks: their sides' roundness goes (an even corner: both sides).
+    fn zero_ticks(&mut self, ticks: Vec<(Id, usize)>) {
+        let now = self.now;
+        self.edit(|e| {
+            let mut objs = Vec::new();
+            for (pt, side) in &ticks {
+                let Some(obj) = e.owner(*pt) else { continue };
+                let Some(p) = e.point_mut(*pt) else { continue };
+                if p.even {
+                    p.round = [0.0; 2];
+                } else {
+                    p.round[*side] = 0.0;
+                }
+                p.modified = now;
+                if !objs.contains(&obj) {
+                    objs.push(obj);
+                }
+            }
+            e.sel_ticks.clear();
+            if objs.is_empty() {
+                return None;
+            }
+            Some(("roundness".into(), format!("took the roundness off {} side{} of {}", ticks.len(), if ticks.len() == 1 { "" } else { "s" }, e.names(&objs))))
+        });
+    }
+
+    /// The wheel with ticks selected: their sides' roundness (an even corner: both sides; LAlt or LWin:
+    /// only the tick's side, and the corner goes free).
+    fn wheel_ticks(&mut self, notches: f64) {
+        let ticks = self.sel_ticks.clone();
+        let one = self.one_side();
+        let (step, now) = (self.cfg.curvature_step, self.now);
+        self.edit(|e| {
+            let mut objs = Vec::new();
+            for (pt, side) in &ticks {
+                if one {
+                    e.round_one_side(*pt, Some(*side), notches);
+                } else {
+                    let Some((oi, i)) = e.doc.locate(*pt) else { continue };
+                    let o = &mut e.doc.objects[oi];
+                    let closed = o.is_closed_shape();
+                    let g = o.gpts();
+                    let f = (geom::fraction_of(&g, closed, i, *side) + notches * step).clamp(0.0, 1.0);
+                    let r = geom::reach_of(&g, closed, i, f);
+                    let q = &mut o.points[i];
+                    if q.even { q.round = r } else { q.round[*side] = r[*side] }
+                    q.modified = now;
+                    o.modified = now;
+                }
+                if let Some(o) = e.owner(*pt) {
+                    if !objs.contains(&o) {
+                        objs.push(o);
+                    }
+                }
+            }
+            e.sel_ticks = ticks.clone();
+            if objs.is_empty() {
+                return None;
+            }
+            Some(("roundness".into(), format!("set the roundness of {}", e.names(&objs))))
+        });
+        self.sel_ticks = ticks;
+    }
+
+    /// LAlt and a quick 1, 2, 3, 4, E or R: that setting of the objects with a selected point back to what
+    /// it was when they were made (curvature and handles, roundness, thickness, colour, size, turn); objects
+    /// whose points were added or taken away keep theirs (but for colour and size).
+    fn reset_to_born(&mut self, k: u16) {
+        let objs = self.selected_objects();
+        if objs.is_empty() {
+            self.toast("Select points first: LAlt and a quick 1, 2, 3, 4, E or R put that setting back as it was made", 1800);
+            return;
+        }
+        let what = match k {
+            vk::K1 => "curvature",
+            vk::K2 => "roundness",
+            vk::K3 => "thickness",
+            vk::K4 => "colour",
+            vk::E => "size",
+            _ => "turn",
+        };
+        let now = self.now;
+        let mut kept = 0;
+        self.edit(|e| {
+            let mut done = Vec::new();
+            for id in &objs {
+                let Some(o) = e.doc.get_mut(*id) else { continue };
+                let Some(b) = o.born.clone() else {
+                    kept += 1;
+                    continue;
+                };
+                let same = b.points.len() == o.points.len();
+                let n = o.points.len().max(1) as f64;
+                let centre = |ps: &[Point]| ps.iter().fold(v(0.0, 0.0), |a, p| a + p.p()) * (1.0 / ps.len().max(1) as f64);
+                match k {
+                    vk::K4 => {
+                        o.color = b.color;
+                        o.fill = b.fill;
+                    }
+                    vk::E => {
+                        let (c, cb) = (centre(&o.points), centre(&b.points));
+                        let rms = |ps: &[Point], c: V| (ps.iter().map(|p| (p.p() - c).len().powi(2)).sum::<f64>() / ps.len().max(1) as f64).sqrt();
+                        let (r, rb) = (rms(&o.points, c), rms(&b.points, cb));
+                        if r < 1e-9 {
+                            continue;
+                        }
+                        for p in &mut o.points {
+                            let q = c + (p.p() - c) * (rb / r);
+                            p.set(q);
+                            p.modified = now;
+                        }
+                    }
+                    _ if !same => {
+                        kept += 1;
+                        continue;
+                    }
+                    vk::K1 => {
+                        for (p, q) in o.points.iter_mut().zip(&b.points) {
+                            p.curvature = q.curvature;
+                            p.handles = q.handles;
+                            p.modified = now;
+                        }
+                    }
+                    vk::K2 => {
+                        for (p, q) in o.points.iter_mut().zip(&b.points) {
+                            p.round = q.round;
+                            p.even = q.even;
+                            p.modified = now;
+                        }
+                    }
+                    vk::K3 => {
+                        for (p, q) in o.points.iter_mut().zip(&b.points) {
+                            p.thickness = q.thickness;
+                            p.modified = now;
+                        }
+                    }
+                    _ => {
+                        // The turn that best lays the points on how they were made, about their centre.
+                        let (c, cb) = (centre(&o.points), centre(&b.points));
+                        let (mut sx, mut sy) = (0.0, 0.0);
+                        for (p, q) in o.points.iter().zip(&b.points) {
+                            let (a, w) = (p.p() - c, q.p() - cb);
+                            sx += a.dot(w);
+                            sy += a.cross(w);
+                        }
+                        let ang = sy.atan2(sx);
+                        for p in &mut o.points {
+                            let q = c + (p.p() - c).rotate(ang);
+                            p.set(q);
+                            p.modified = now;
+                        }
+                    }
+                }
+                let _ = n;
+                o.modified = now;
+                done.push(*id);
+            }
+            if done.is_empty() {
+                return None;
+            }
+            Some(("reset".into(), format!("put back the {what} {} had when made", e.names(&done))))
+        });
+        if kept > 0 {
+            self.toast(format!("{kept} object{} kept {} (changed too much since made)", if kept == 1 { "" } else { "s" }, if kept == 1 { "its" } else { "theirs" }), 1600);
+        }
+    }
+
+    /// F1 and Q, A, Z, S or D: what an Lmouse drag on the empty screen draws; F2 and S or D: S or D alone
+    /// grow from a corner, with Space from the centre (and back).
+    fn f_combo(&mut self, fk: u16, k: u16) {
+        if fk == vk::F1 {
+            self.defaults.lmouse = match k {
+                vk::Q => Make::Free,
+                vk::Z => Make::Arrow,
+                vk::S => Make::Square,
+                vk::D => Make::Rect,
+                _ => Make::Line,
+            };
+            self.toast(format!("Lmouse on the empty screen draws {}", self.defaults.lmouse.word()), 1600);
+        } else if k == vk::S || k == vk::D {
+            let f = if k == vk::S { &mut self.defaults.s_flip } else { &mut self.defaults.d_flip };
+            *f = !*f;
+            let (key, flip) = (if k == vk::S { "S" } else { "D" }, *f);
+            self.toast(if flip { format!("{key} grows from a corner, Space+{key} from the centre") } else { format!("{key} grows from the centre, Space+{key} from a corner") }, 1600);
+        }
+    }
+
+    /// Lmouse on the empty screen: what F1 chose (a line unless changed); A: a line.
+    fn begin_made(&mut self, m: Main, p: V) {
+        if m != Main::Btn(Btn::L) {
+            return self.begin_new(m, p);
+        }
+        match self.defaults.lmouse {
+            Make::Line => self.begin_new(m, p),
+            Make::Free => self.begin_free(m),
+            Make::Arrow => {
+                self.begin_edit();
+                self.gesture = Gesture::Arrow { main: m, start: p, obj: None, notches: 0.0, even: false };
+            }
+            Make::Square => self.begin_rect(m, true, !self.defaults.s_flip),
+            Make::Rect => self.begin_rect(m, false, !self.defaults.d_flip),
+        }
+    }
 }

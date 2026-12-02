@@ -25,10 +25,10 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
       scaled down together if they overlap). `even` = the two sides linked (same reach). The bar and the wheel
       show/set a fraction 0..1 of half the shorter side (even) or half the own side (free); D/S at 1: stadium
       (even) / ellipse (free).
-- [ ] Ticks: the two would-be points of a rounded corner, drawn as short ticks across the curve (even: pale
+- [x] Ticks: the two would-be points of a rounded corner, drawn as short ticks across the curve (even: pale
       purple, free: pale orange); selectable; wheel / drag changes that side's roundness (both if even);
       X on a tick: that side's roundness 0; Lwin+click on a tick: bake the corner.
-- [~] Bake (exact): geom::bake done and used for insertion on an arc and for cuts; Lwin+click / Alt+X triggers to do. a rounded corner becomes its two ticks as real points (straight side | arc, arc handles
+- [x] Bake (exact): geom::bake done and used for insertion on an arc and for cuts; Lwin+click / Alt+X triggers to do. a rounded corner becomes its two ticks as real points (straight side | arc, arc handles
       4w/(3(1+w)) of the way to the control point), the corner point goes. Triggers: insertion between the
       ticks; the rounded point becoming an end (cut next to it, a copied run ending there); Alt+X on it;
       Lwin+click on a tick. X deletes the point with its arc.
@@ -38,15 +38,15 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
       would differ by more than 0.1 px.
 - [x] Closing (F, Ctrl+F the same): the ends keep their open handles (pinned). Opening (cutting a segment,
       deleting points): the new ends keep their handles.
-- [ ] Lwin: tap (< 250 ms, nothing else) toggles showing handles (points within 70 px of the pointer); held:
+- [x] Lwin: tap (< 250 ms, nothing else) toggles showing handles (points within 70 px of the pointer); held:
       handles show while held; Lwin+click: on a handle tip, break it; on a point, align its handles (aligned
       already: back to automatic); on a tick, bake. Lwin + a keyboard key: replayed to Windows (Win+Shift+S,
       Win+D keep working). RWin untouched. (hooks.rs passes Windows keys today: change.)
-- [ ] Handle tips (shown) are selectable; dragging one moves it (the other mirrors if aligned; its length too
+- [x] Handle tips (shown) are selectable; dragging one moves it (the other mirrors if aligned; its length too
       if even); a selected handle shows its point and the other handle. Ctrl holds the direction to X/Y.
-- [ ] R on one selected point: turn its handles (+-180); E: scale them (/3..x3); on a rounded point E scales
+- [x] R on one selected point: turn its handles (+-180); E: scale them (/3..x3); on a rounded point E scales
       its roundness, R does nothing; on an end, its one handle.
-- [ ] Display: automatic handles pale purple; non-automatic handles pale orange, and those points get a pale
+- [x] Display: automatic handles pale purple; non-automatic handles pale orange, and those points get a pale
       orange border. Even ticks pale purple, free ticks pale orange. Ticks hidden when the reach < 8 px.
 - [x] Remove the closed conic model: `corners`, `closed_pieces`, `fit_closed`, `insert_on_closed`, `Loop`,
       `closed_run_to_open` (bake replaces it), the corner-moving in `begin_insert`, F's fitting.
@@ -56,18 +56,18 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
 1. [x] Keys: 1 curvature, 2 roundness (tap: even/free; hold: bar), 3 thickness, 4 colour; their combinations
        move with them (vkC0+1..4 copy curvature/roundness/thickness/colour; wheel jobs during gestures
        1/2/3/4/E/R = curvature/roundness/thickness/hue/size/turn).
-2. [ ] Even ticks pale purple, free ticks pale orange.
-3. [ ] Automatic handles pale purple; non-automatic: pale orange handles and a pale orange border on the point.
+2. [x] Even ticks pale purple, free ticks pale orange.
+3. [x] Automatic handles pale purple; non-automatic: pale orange handles and a pale orange border on the point.
 4. [x] Creation is sticky: Lmouse (on empty), A, S, D, Q, Z pressed and released keep drawing; moving keeps
        moving/scaling; an Lmouse click ends it. Whatever relied on the key being held relies on "an object is
        being created".
 5. [x] V held + wheel while creating a square/rectangle: number of points (triangle, pentagon, hexagon...).
 6. [x] D during S creation: rectangle; S during D: square; Shift held: the other one while held.
-7. [ ] F1+q / F1+a / F1+z / F1+s / F1+d: what Lmouse-drag on empty screen creates (free-hand / line (default) /
+7. [x] F1+q / F1+a / F1+z / F1+s / F1+d: what Lmouse-drag on empty screen creates (free-hand / line (default) /
        arrow / square / rectangle). F2+s / F2+d: flip from-centre vs from-corner for S / D (Space+S, Space+D).
-8. [ ] LAlt or LWin held + wheel where the wheel changes curvature or roundness: one side only (the handle
+8. [x] LAlt or LWin held + wheel where the wheel changes curvature or roundness: one side only (the handle
        breaks; an even roundness goes free).
-9. [ ] LAlt held + a quick tap (little movement) of 1/2/3/4/E/R: that setting back to what it was when the
+9. [x] LAlt held + a quick tap (little movement) of 1/2/3/4/E/R: that setting back to what it was when the
        object was created, for objects with a selected point (ignored where not reversible).
 10. [ ] CapsLock+P picture: copies no settings; border thickness 0, opacity 0 (the border), points curvature 0
        and roundness 0.
@@ -110,3 +110,19 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
   square/rectangle; V held + wheel: 3..12 points (`polygon_in`, kinds Triangle/Pentagon/Hexagon/Polygon).
   Tests: helpers `drag_btn`/`drag_key` end creation with a click (`end_creating`); 22 editor tests still
   encode old flows (manual btn/key sequences for creation, old rectangles, F, keys) -> TEST PASS TO DO.
+- commit 3: tests follow sticky creation / keys / roundness (65 -> 70 tests); describe.rs reads roundness.
+- commit 4: grips. `Grip` (handle tip / tick), `grip_items` (handles: LWin held or tapped, within 70 px of
+  the point or its tips, or the selected handle's point; ticks: rounded corners, reach >= 8 px, point
+  selected/near or tick selected), `grip_at`, `press_grip` (tick: select + `Gesture::Tick` drag along the
+  side, LWin: `bake_under`; handle: `Gesture::Handle`, aligned -> the other turns with it, LWin -> alone),
+  `align_handles` (LWin+click on a point: aligned, again: automatic), `zero_ticks` (X), Alt+X on a rounded
+  point bakes it, `wheel_ticks`. Item 8: `one_side()` (LAlt/ALT/LWin) -> `curv_one_side` (handle len on
+  the side towards the pointer) / `round_one_side`; Rect gesture `round: [f64; 2]` (horizontal sides,
+  other sides) so LAlt/LWin+wheel during D/S rounds the horizontal sides only. Item 9: `Object.born`
+  (set in `commit` for objects new in the op) + `reset_to_born` (LAlt + quick 1/2/3/4/E/R; E by RMS
+  radius, R by best-fit turn; 1-3 and R need the same point count). Item 7: `Defaults.lmouse: Make`,
+  `s_flip`, `d_flip`; F1/F2 act on key-up alone (`fkey`), with Q/A/Z/S/D -> `f_combo`; `begin_made`.
+  hooks.rs: LWin alone/with mouse is Drawdoo's; with a keyboard key -> SendInput(LWin, key) and pass
+  the rest (pushes vk 0xE8 `LWIN_SENT` so the editor sees no tap). render.rs: `grips`, `grips_rect`,
+  `pinned_ring`; main.rs draws grips in the dynamic layer. 74 editor tests pass.
+  TODO next: pictures (items 10-16, 18), cheat sheet / README / STATUS, E scaling roundness reach.
