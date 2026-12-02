@@ -744,6 +744,8 @@ struct Bar {
     /// R or E with one point selected: its object as it was (its handles turn or scale, or, rounded, its
     /// roundness scales).
     single: Option<(Id, usize, Vec<GPt>)>,
+    /// 2 with ticks selected (and no points): their sides (the bar's values are those sides' roundness).
+    ticks: Vec<(Id, usize)>,
 }
 
 /// How long a key must be held before its bar shows (a quicker tap does the key's tap job).
@@ -4379,7 +4381,8 @@ impl Editor {
     // ------------------------------------------------------------------ popups (1, 2, r, e)
 
     fn begin_popup(&mut self, m: Main, kind: BarKind, around_active: bool) {
-        if self.sel.is_empty() {
+        let ticks = if kind == BarKind::Roundness && self.sel.is_empty() { self.sel_ticks.clone() } else { Vec::new() };
+        if self.sel.is_empty() && ticks.is_empty() {
             self.toast("Select points first", 1200);
             return;
         }
@@ -4388,7 +4391,15 @@ impl Editor {
             return;
         }
         self.begin_edit();
-        let pts: Vec<(Id, V, f64)> = self
+        let tick_pts: Vec<(Id, V, f64)> = ticks
+            .iter()
+            .filter_map(|(id, side)| {
+                let (oi, pi) = self.doc.locate(*id)?;
+                let o = &self.doc.objects[oi];
+                Some((*id, o.points[pi].p(), geom::fraction_of(&o.gpts(), o.is_closed_shape(), pi, *side)))
+            })
+            .collect();
+        let pts: Vec<(Id, V, f64)> = if !ticks.is_empty() { tick_pts } else { self
             .sel
             .iter()
             .filter_map(|id| {
@@ -4400,7 +4411,7 @@ impl Editor {
                 };
                 Some((*id, p.p(), v0))
             })
-            .collect();
+            .collect() };
         if pts.is_empty() {
             self.snap = None;
             return;
@@ -4460,7 +4471,7 @@ impl Editor {
             pts.iter().filter_map(|p| self.owner(p.0)).filter(|o| seen.insert(*o)).collect::<Vec<_>>()
         };
         self.set_dynamic(objs);
-        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, lo, hi, pts, pivot, various, pending, single } };
+        self.gesture = Gesture::Popup { main: m, bar: Bar { kind, x: c.x, top, h, f0, f: f0, lo, hi, pts, pivot, various, pending, single, ticks } };
         self.dirty = true;
     }
 
@@ -4521,9 +4532,20 @@ impl Editor {
             pt.modified = now;
         }
         if bar.kind == BarKind::Roundness {
-            for (id, _, v0) in &bar.pts {
+            for (k, (id, _, v0)) in bar.pts.iter().enumerate() {
                 let f = if bar.various { (v0 + df).clamp(0.0, 1.0) } else { bar.f.clamp(0.0, 1.0) };
-                self.set_round_fraction(*id, f);
+                match bar.ticks.get(k) {
+                    // A tick's side (an even corner: both sides).
+                    Some((_, side)) if self.point(*id).is_some_and(|p| !p.even) => {
+                        if let Some((oi, pi)) = self.doc.locate(*id) {
+                            let o = &mut self.doc.objects[oi];
+                            let g = o.gpts();
+                            o.points[pi].round[*side] = geom::reach_of(&g, o.is_closed_shape(), pi, f)[*side];
+                            o.points[pi].modified = now;
+                        }
+                    }
+                    _ => self.set_round_fraction(*id, f),
+                }
             }
         }
         for id in self.dynamic.clone() {

@@ -2245,3 +2245,31 @@ fn pictures_distort_with_the_aspect_free_and_mirror_mode_keeps_the_image_in_plac
     assert_eq!((after[0], after[1], after[3]), (before[0], before[1], before[3]));
     assert!(after[2].dist(before[2] + drawdoo_core::geom::v(40.0, -20.0)) < 0.5, "{:?}", after[2]);
 }
+
+#[test]
+fn two_held_with_a_tick_selected_sets_that_sides_roundness() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    // A free rectangle 200 x 120, rounded 0.45.
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 600.0, 560.0);
+    tap(&mut e, vk::K2);
+    e.input(Input::Wheel { notches: 3.0 });
+    key(&mut e, vk::D, false);
+    end_creating(&mut e);
+    let r0 = e.doc.objects[0].points[0].round;
+    assert!(!e.doc.objects[0].points[0].even && r0[1] > 40.0, "{r0:?}");
+    // The top left corner's outgoing tick (along the top side) selected, then 2 held: only that side.
+    let at = drawdoo_core::geom::v(400.0 + r0[1], 440.0);
+    mv(&mut e, at.x, at.y);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::K2, true);
+    e.input(Input::Delta { dx: 0.0, dy: 90.0 });
+    key(&mut e, vk::K2, false);
+    let r = e.doc.objects[0].points[0].round;
+    assert!(r[1] < r0[1] - 5.0 && (r[0] - r0[0]).abs() < 1e-9, "{r0:?} -> {r:?}");
+}
