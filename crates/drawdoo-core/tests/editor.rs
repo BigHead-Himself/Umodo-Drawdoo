@@ -62,6 +62,14 @@ fn drag_key(e: &mut Editor, k: u16, a: (f64, f64), to: (f64, f64)) {
     end_creating(e);
 }
 
+/// A point's roundness as the bar's fraction (the mean of its two sides).
+fn round_frac(e: &Editor, oi: usize, pi: usize) -> f64 {
+    let o = &e.doc.objects[oi];
+    let g = o.gpts();
+    let c = o.is_closed_shape();
+    (drawdoo_core::geom::fraction_of(&g, c, pi, 0) + drawdoo_core::geom::fraction_of(&g, c, pi, 1)) / 2.0
+}
+
 fn xy(e: &Editor, oi: usize) -> Vec<(f64, f64)> {
     e.doc.objects[oi].points.iter().map(|p| (p.x.round(), p.y.round())).collect()
 }
@@ -72,6 +80,7 @@ fn a_click_in_the_outer_zone_leaves_a_point_and_a_drag_a_line() {
     mv(&mut e, 100.0, 100.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects.len(), 1);
     assert_eq!(e.doc.objects[0].name, "point-1");
     drag_btn(&mut e, Btn::L, (400.0, 400.0), (700.0, 400.0));
@@ -96,6 +105,7 @@ fn an_extremity_extends_and_the_wheel_bends_the_new_segment() {
     mv(&mut e, 900.0, 400.0);
     e.input(Input::Wheel { notches: 2.0 });
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     let pts = xy(&e, 0);
     assert_eq!(pts.len(), 4, "{pts:?}");
     assert_eq!(pts[3], (900.0, 400.0));
@@ -119,6 +129,7 @@ fn a_press_on_the_curve_inserts_a_point_there() {
     assert_eq!(xy(&e, 0)[1], (300.0, 100.0));
     mv(&mut e, 300.0, 200.0);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects.len(), 1);
     assert_eq!(xy(&e, 0), vec![(100.0, 100.0), (300.0, 200.0), (500.0, 100.0)]);
 }
@@ -132,6 +143,7 @@ fn ctrl_after_the_press_locks_the_axis() {
     key(&mut e, vk::LCTRL, true);
     mv(&mut e, 300.0, 140.0);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::LCTRL, false);
     assert_eq!(xy(&e, 0), vec![(100.0, 100.0), (300.0, 100.0)]);
 }
@@ -147,6 +159,7 @@ fn space_a_ignores_insert_zones_and_space_may_be_let_go() {
     key(&mut e, vk::SPACE, false);
     mv(&mut e, 300.0, 300.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects.len(), 2);
     assert_eq!(xy(&e, 1), vec![(300.0, 105.0), (300.0, 300.0)]);
 }
@@ -174,14 +187,17 @@ fn d_grows_a_rectangle_from_its_centre_and_the_wheel_makes_it_an_ellipse() {
     mv(&mut e, 500.0, 500.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 600.0, 550.0);
-    // D starts with even corners (full curvature: a stadium); 4 makes them free: the ellipse.
+    // D starts with even roundness (all the way: a stadium); 2 tapped makes it free: the ellipse.
     tap(&mut e, vk::K2);
     e.input(Input::Wheel { notches: 9.0 });
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
     assert_eq!((o.kind, o.name.as_str(), o.closed), (Kind::Ellipse, "ellipse-1", true));
     assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (600.0, 450.0), (600.0, 550.0), (400.0, 550.0)]);
-    assert!(o.points.iter().all(|p| p.curvature == 1.0));
+    // Sharp corners rounded all the way, each side by itself: half of each side.
+    assert!(o.points.iter().all(|p| p.curvature == 0.0 && !p.even));
+    assert_eq!(o.points[0].round, [50.0, 100.0]);
     // All four corners are selected: a drag inside moves the whole shape.
     drag_btn(&mut e, Btn::L, (500.0, 500.0), (520.0, 530.0));
     assert_eq!(xy(&e, 0)[0], (420.0, 480.0));
@@ -196,13 +212,16 @@ fn space_s_grows_a_square_from_its_corner_and_s_remembers_its_rounding() {
     mv(&mut e, 180.0, 150.0);
     e.input(Input::Wheel { notches: 2.0 });
     key(&mut e, vk::S, false);
+    end_creating(&mut e);
     key(&mut e, vk::SPACE, false);
     assert_eq!(xy(&e, 0), vec![(100.0, 100.0), (180.0, 100.0), (180.0, 180.0), (100.0, 180.0)]);
     assert_eq!(e.doc.objects[0].kind, Kind::Square);
-    let c = e.doc.objects[0].points[0].curvature;
+    // The wheel rounds it: 0.15 and two notches.
+    let c = round_frac(&e, 0, 0);
     assert!((c - 0.35).abs() < 1e-9, "{c}");
+    assert_eq!(e.doc.objects[0].points[0].round, [14.0, 14.0]);
     drag_key(&mut e, vk::S, (500.0, 500.0), (550.0, 550.0));
-    assert!((e.doc.objects[1].points[0].curvature - 0.35).abs() < 1e-9);
+    assert!((round_frac(&e, 1, 0) - 0.35).abs() < 1e-9);
 }
 
 #[test]
@@ -215,6 +234,7 @@ fn q_draws_a_free_line_fitted_to_few_points() {
         mv(&mut e, 200.0 + 100.0 * a.cos(), 200.0 + 100.0 * a.sin());
     }
     key(&mut e, vk::Q, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
     assert_eq!((o.kind, o.name.as_str()), (Kind::Free, "free-1"));
     assert!(o.points.len() > 4 && o.points.len() < 30, "{}", o.points.len());
@@ -255,6 +275,7 @@ fn dragging_with_x_deletes_every_point_it_crosses() {
         mv(&mut e, x, 100.0);
         btn(&mut e, Btn::L, true);
         btn(&mut e, Btn::L, false);
+        end_creating(&mut e);
     }
     // Alt+A away from points: nothing selected (on a point it selects only that one).
     mv(&mut e, 1700.0, 1000.0);
@@ -274,10 +295,12 @@ fn space_x_deletes_a_segment_and_splits_the_line() {
     key(&mut e, vk::A, true);
     mv(&mut e, 500.0, 100.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     mv(&mut e, 525.0, 100.0);
     key(&mut e, vk::A, true);
     mv(&mut e, 700.0, 100.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects[0].points.len(), 4);
     // The middle segment (300 -> 500).
     mv(&mut e, 400.0, 110.0);
@@ -328,10 +351,12 @@ fn f_joins_two_lines_and_closes_one() {
     mv(&mut e, 500.0, 100.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     mv(&mut e, 300.0, 100.0);
     key(&mut e, vk::LCTRL, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::LCTRL, false);
     tap(&mut e, vk::F);
     assert_eq!(e.doc.objects.len(), 1);
@@ -349,11 +374,13 @@ fn copy_and_paste_the_selected_points_only() {
     key(&mut e, vk::A, true);
     mv(&mut e, 500.0, 100.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     // Select the last two points (300, 500) with Shift, copy, paste at (1000, 600).
     mv(&mut e, 300.0, 100.0);
     key(&mut e, vk::SHIFT, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::SHIFT, false);
     assert_eq!(e.selected().len(), 2);
     key(&mut e, vk::LCTRL, true);
@@ -373,6 +400,7 @@ fn batch_mode_selects_what_the_circle_passes_over() {
         mv(&mut e, x, 100.0);
         btn(&mut e, Btn::L, true);
         btn(&mut e, Btn::L, false);
+        end_creating(&mut e);
     }
     // Alt+A away from points: nothing selected (on a point it selects only that one).
     mv(&mut e, 1700.0, 1000.0);
@@ -438,11 +466,13 @@ fn line_ends_have_a_16_px_selection_zone_and_a_36_px_insert_zone() {
     mv(&mut e, 715.0, 400.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.selected(), &[e.doc.objects[0].points[1].id]);
     // 40 px away: outside both zones, a new point.
     mv(&mut e, 740.0, 400.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects.len(), 2);
     // A middle point selects from 18 px; 20 px from the curve is still its insert zone (36 px).
     drag_btn(&mut e, Btn::L, (400.0, 800.0), (700.0, 800.0));
@@ -450,6 +480,7 @@ fn line_ends_have_a_16_px_selection_zone_and_a_36_px_insert_zone() {
     key(&mut e, vk::A, true);
     mv(&mut e, 1000.0, 800.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     let mid = e.doc.objects[2].points[1].id;
     // (The extension kept the end it grew from selected: nothing selected first.)
     mv(&mut e, 1700.0, 1000.0);
@@ -459,6 +490,7 @@ fn line_ends_have_a_16_px_selection_zone_and_a_36_px_insert_zone() {
     mv(&mut e, 717.0, 800.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.selected(), &[mid]);
     mv(&mut e, 550.0, 835.0);
     assert!(matches!(e.hint, Some(drawdoo_core::editor::Hint::Curve(_))));
@@ -482,6 +514,7 @@ fn dragging_a_point_keeps_the_pointer_on_its_centre() {
     e.input(Input::Delta { dx: 0.0, dy: 50.0 });
     assert!(e.effects.contains(&Effect::Warp(700, 500)));
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(e.effects.contains(&Effect::Relative(false)));
     assert_eq!(xy(&e, 0), vec![(400.0, 400.0), (700.0, 500.0)]);
     assert_eq!((e.cursor.x, e.cursor.y), (700.0, 500.0));
@@ -556,6 +589,7 @@ fn shift_x_held_dissolves_the_least_useful_points_with_the_wheel() {
         mv(&mut e, x, 300.0 + 60.0 * (x / 90.0).sin());
     }
     key(&mut e, vk::Q, false);
+    end_creating(&mut e);
     let n0 = e.doc.objects[0].points.len();
     assert!(n0 >= 6, "{n0}");
     // The free line's last point is active. Shift+X pressed and let go: nothing.
@@ -665,6 +699,7 @@ fn tab_1_says_which_layer_the_object_is_on() {
     mv(&mut e, 300.0, 100.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::TAB, true);
     tap(&mut e, vk::K1);
     key(&mut e, vk::TAB, false);
@@ -768,6 +803,7 @@ fn in_a_curves_insert_zone_all_its_points_show_and_no_others() {
     key(&mut e, vk::TAB, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::TAB, false);
     assert_eq!(e.selected().len(), long.points.len());
     assert!(long.points.iter().all(|p| e.point_state(p.id) != PointState::Unselected));
@@ -782,6 +818,7 @@ fn a_short_free_line_keeps_a_middle_point() {
         mv(&mut e, 100.0 + k as f64 * 2.0, 100.0);
     }
     key(&mut e, vk::Q, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
     assert_eq!(o.points.len(), 3);
     assert_eq!(o.points.iter().map(|p| p.thickness).collect::<Vec<_>>(), vec![1.0, 4.0, 1.0]);
@@ -802,10 +839,12 @@ fn space_while_drawing_a_square_moves_it_and_the_wheel_still_rounds_it() {
     // Let go of Space: it grows again, from where it is now.
     mv(&mut e, 660.0, 610.0);
     key(&mut e, vk::S, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
     // Centre moved by (100, 50) to (600, 550); half size 50 + 10.
     assert_eq!(xy(&e, 0), vec![(540.0, 490.0), (660.0, 490.0), (660.0, 610.0), (540.0, 610.0)]);
-    assert!(o.points[0].curvature > Config::default().rect_curvature, "the wheel worked while moving");
+    assert!(o.points[0].curvature == 0.0);
+    assert!(round_frac(&e, 0, 0) > Config::default().rect_curvature + 0.2, "the wheel worked while moving");
 }
 
 #[test]
@@ -819,6 +858,7 @@ fn shift_x_keeps_a_free_line_smooth() {
         mv(&mut e, x, wave(x));
     }
     key(&mut e, vk::Q, false);
+    end_creating(&mut e);
     let n0 = e.doc.objects[0].points.len();
     key(&mut e, vk::LSHIFT, true);
     key(&mut e, vk::X, true);
@@ -869,15 +909,16 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     drag_key(&mut e, vk::D, (800.0, 500.0), (900.0, 560.0));
     let r = &e.doc.objects[2];
     assert_eq!(r.color, [200.0, 80.0, 80.0, 100.0]);
-    assert!(r.points.iter().all(|p| p.even && p.thickness == 2.0 && p.curvature == 0.15));
+    assert!(r.points.iter().all(|p| p.even && p.thickness == 2.0 && p.curvature == 0.0));
+    assert!((round_frac(&e, 2, 0) - 0.15).abs() < 1e-9);
     // F4: 3 (the active object is the rectangle) and 4 off: new rectangles start from their defaults.
     mv(&mut e, 600.0, 600.0);
     tap(&mut e, vk::F4);
     assert!(matches!(e.ui, Ui::Defaults(_)));
-    tap(&mut e, vk::K4);
+    tap(&mut e, vk::K3);
     assert!(!e.defaults.copies_kind(Group::Rect));
     assert!(e.defaults.copies_kind(line), "only the active object's kind");
-    tap(&mut e, vk::K2);
+    tap(&mut e, vk::K4);
     assert!(!e.defaults.copy_any);
     tap(&mut e, vk::F4);
     drag_key(&mut e, vk::D, (800.0, 800.0), (900.0, 860.0));
@@ -895,7 +936,7 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     assert_eq!(e.defaults_of(Group::Rect).thick_mid, Some(5.0));
     assert_eq!(e.defaults_of(Group::Square).thick_mid, fac(&e, Group::Square).thick_mid);
     // 2: every kind, as far as each stores the setting: a line's middle thickness, not its ends'.
-    tap(&mut e, vk::K3);
+    tap(&mut e, vk::K2);
     assert_eq!(e.defaults_of(line).thick_mid, Some(5.0));
     assert_eq!(e.defaults_of(line).thick_ends, fac(&e, line).thick_ends);
     assert_eq!(e.defaults_of(Group::Arrow).thick_mid, Some(5.0));
@@ -977,24 +1018,28 @@ fn ctrl_and_shift_in_an_insert_zone_make_sharp_and_smooth_points() {
     mv(&mut e, 100.0, 100.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
     assert!(e.selected().contains(&first));
 }
 
 #[test]
-fn keys_while_extending_change_the_selected_points_and_4_their_corners() {
+fn keys_while_extending_change_the_selected_points_and_2_twice_their_even_roundness() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
     mv(&mut e, 330.0, 100.0);
     btn(&mut e, Btn::L, true);
     mv(&mut e, 380.0, 130.0);
     mv(&mut e, 420.0, 160.0);
-    // 2 tapped: the wheel thickens the selected points (the end it grew from and the new one).
+    // 3 tapped: the wheel thickens the selected points (the end it grew from and the new one).
     tap(&mut e, vk::K3);
     e.input(Input::Wheel { notches: 3.0 });
+    // 2: the wheel rounds them; 2 again, with the wheel rounding already: even / free.
+    tap(&mut e, vk::K2);
     tap(&mut e, vk::K2);
     mv(&mut e, 440.0, 170.0);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
     let k = 1.1f64.powi(3);
     assert!((o.points[1].thickness - 2.0 * k).abs() < 1e-9, "{}", o.points[1].thickness);
@@ -1003,7 +1048,7 @@ fn keys_while_extending_change_the_selected_points_and_4_their_corners() {
     assert!(o.points[1].even && o.points[2].even && !o.points[0].even);
     assert_eq!((o.points[2].x.round(), o.points[2].y.round()), (440.0, 170.0));
     let n = e.history.ops.len();
-    assert!(e.history.ops[n - 1].note.contains("wheel: thickness") && e.history.ops[n - 1].note.contains("corners switched"), "{}", e.history.ops[n - 1].note);
+    assert!(e.history.ops[n - 1].note.contains("wheel: thickness") && e.history.ops[n - 1].note.contains("even / free switched"), "{}", e.history.ops[n - 1].note);
     // R while inserting: the selected points turn about their centre, the new one under the pointer.
     mv(&mut e, 200.0, 115.0);
     btn(&mut e, Btn::L, true);
@@ -1011,24 +1056,27 @@ fn keys_while_extending_change_the_selected_points_and_4_their_corners() {
     tap(&mut e, vk::R);
     e.input(Input::Wheel { notches: 2.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects[0].points.len(), 4);
 }
 
 #[test]
-fn key_4_switches_corners_and_d_starts_with_even_ones() {
+fn key_2_switches_even_and_free_roundness_and_d_starts_even() {
     let mut e = ed();
-    // D: even corners; the wheel up to full curvature gives a stadium, still a rectangle.
+    // D: even roundness; the wheel up to all the way round gives a stadium, still a rectangle.
     mv(&mut e, 500.0, 300.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 600.0, 330.0);
     mv(&mut e, 700.0, 350.0);
     e.input(Input::Wheel { notches: 10.0 });
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[0];
-    assert!(o.points.iter().all(|p| p.even && p.curvature == 1.0));
+    assert!(o.points.iter().all(|p| p.even && p.curvature == 0.0));
+    assert!((round_frac(&e, 0, 0) - 1.0).abs() < 1e-9);
     assert_eq!(o.kind, drawdoo_core::model::Kind::Rectangle);
     assert!(drawdoo_core::describe::looks_like(o).contains("stadium"), "{}", drawdoo_core::describe::looks_like(o));
-    // 4 while drawing the next: free corners, and full curvature is the ellipse.
+    // 2 while drawing the next: free roundness, and all the way round is the ellipse.
     mv(&mut e, 500.0, 700.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 600.0, 730.0);
@@ -1036,22 +1084,25 @@ fn key_4_switches_corners_and_d_starts_with_even_ones() {
     mv(&mut e, 700.0, 750.0);
     e.input(Input::Wheel { notches: 10.0 });
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
     let o = &e.doc.objects[1];
     assert!(o.points.iter().all(|p| !p.even));
     assert_eq!(o.kind, drawdoo_core::model::Kind::Ellipse);
-    // 4 with nothing under way: the selected points (all 4 corners of the ellipse), one operation.
+    // 2 tapped with nothing under way: the selected points (all 4 corners of the ellipse), one operation.
     let n = e.history.ops.len();
     tap(&mut e, vk::K2);
     assert!(e.doc.objects[1].points.iter().all(|p| p.even));
     assert_eq!(e.history.ops.len(), n + 1);
     assert_eq!(e.history.ops[n].action, "corners");
-    // An arrow: its default corners free; 4 while drawing it: even.
+    // An arrow: free by default; while drawing it, 2 (the wheel rounds) and 2 again: even.
     mv(&mut e, 100.0, 900.0);
     key(&mut e, vk::Z, true);
     mv(&mut e, 200.0, 900.0);
     tap(&mut e, vk::K2);
+    tap(&mut e, vk::K2);
     mv(&mut e, 300.0, 920.0);
     key(&mut e, vk::Z, false);
+    end_creating(&mut e);
     assert!(e.doc.objects[2].points.iter().all(|p| p.even));
 }
 
@@ -1069,6 +1120,7 @@ fn alt_click_on_a_point_selects_only_it() {
     mv(&mut e, 104.0, 103.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.selected(), &[p]);
     assert_eq!(e.active(), Some(p));
     // Away from points: nothing.
@@ -1129,6 +1181,7 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     mv(&mut e, t[0] + t[2] * 0.5, t[1] + t[3] / 2.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     let fill = e.doc.objects[1].fill.expect("filled");
     assert!((fill[0] - 180.0).abs() < 1.0 && fill[1] == 80.0 && fill[2] == 80.0 && fill[3] == 100.0, "{fill:?}");
     assert_eq!(e.doc.objects[1].color, drawdoo_core::model::DEFAULT_COLOR, "the line keeps its colour");
@@ -1136,6 +1189,7 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     mv(&mut e, sample[0] + 5.0, sample[1] + 5.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(e.sampling());
     assert_eq!(e.cursor_shape(), CursorShape::Cross);
     mv(&mut e, 50.0, 50.0);
@@ -1144,6 +1198,7 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     e.loupe = Some(Loupe { n: 3, at: (50, 50), rgb });
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(!e.sampling());
     assert_eq!(e.doc.objects[1].fill, Some([0.0, 100.0, 100.0, 100.0]));
     assert!(e.history.ops.last().unwrap().note.contains("#ff0000"));
@@ -1153,6 +1208,7 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     mv(&mut e, a[0] - 3.0, a[1] + a[3] / 2.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects[1].fill, None);
 }
 
@@ -1166,6 +1222,7 @@ fn the_curvature_bar_runs_from_minus_one_to_one() {
     key(&mut e, vk::A, true);
     mv(&mut e, 500.0, 400.0);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     // (The straight line's ends were sharp, so the extension's are too: make the middle one smooth.)
     e.doc.objects[0].points[1].curvature = 1.0;
     // The middle point (300, 500) alone (Alt+LButton), curvature 1: the pointer at the bar's top.
@@ -1173,6 +1230,7 @@ fn the_curvature_bar_runs_from_minus_one_to_one() {
     key(&mut e, vk::ALT, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::ALT, false);
     mv(&mut e, 700.0, 600.0);
     key(&mut e, vk::K1, true);
@@ -1185,15 +1243,25 @@ fn the_curvature_bar_runs_from_minus_one_to_one() {
     assert_eq!(e.popup().unwrap().label, "-1.00");
     key(&mut e, vk::K1, false);
     assert_eq!(e.doc.objects[0].points[1].curvature, -1.0);
-    // The rectangle's wheel goes below 0 too.
+    // A rectangle's wheel rounds it, down to 0 (sharp); with 1, its curvature goes below 0 (pinched).
     mv(&mut e, 900.0, 300.0);
     key(&mut e, vk::D, true);
     mv(&mut e, 1000.0, 360.0);
     e.input(Input::Wheel { notches: -5.0 });
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
     let r = e.doc.objects.last().unwrap();
-    assert!(r.points.iter().all(|p| (p.curvature - (Config::default().rect_curvature - 0.5)).abs() < 1e-9));
+    assert!(r.points.iter().all(|p| p.curvature == 0.0 && p.round == [0.0, 0.0]));
     assert_eq!(r.kind, Kind::Rectangle);
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 1000.0, 660.0);
+    tap(&mut e, vk::K1);
+    e.input(Input::Wheel { notches: -5.0 });
+    key(&mut e, vk::D, false);
+    end_creating(&mut e);
+    let r = e.doc.objects.last().unwrap();
+    assert!(r.points.iter().all(|p| (p.curvature + 0.5).abs() < 1e-9 && p.round == [0.0, 0.0]), "{:?}", r.points.iter().map(|p| (p.curvature, p.round)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1225,6 +1293,7 @@ fn keys_while_drawing_give_the_wheel_another_job_and_again_take_it_back() {
     e.input(Input::Wheel { notches: 1.0 });
     assert_eq!(e.doc.objects[0].points.len(), 3);
     key(&mut e, vk::A, false);
+    end_creating(&mut e);
     let op = e.history.ops.last().unwrap();
     assert_eq!(op.note, "drew line-1 (wheel: thickness, turn)");
     // 3 while drawing a rectangle: its hue (the padlock is locked: S and V 80).
@@ -1237,6 +1306,7 @@ fn keys_while_drawing_give_the_wheel_another_job_and_again_take_it_back() {
     tap(&mut e, vk::E);
     e.input(Input::Wheel { notches: 2.0 });
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
     let r = e.doc.objects.last().unwrap();
     assert_eq!(r.color, [30.0, 80.0, 80.0, 100.0]);
     let k = 1.06f64.powi(2);
@@ -1257,6 +1327,7 @@ fn holding_a_key_while_dragging_points_changes_them_with_the_wheel_while_held() 
     // 2 let go: the wheel's usual job on a dragged end, bending its segment.
     e.input(Input::Wheel { notches: 1.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     let t: Vec<f64> = e.doc.objects[0].points.iter().map(|p| (p.thickness * 1000.0).round() / 1000.0).collect();
     assert_eq!(t, vec![2.0, 2.1, 2.2], "only the selected point, only while 2 was held; then a bend's middle point");
     let op = e.history.ops.last().unwrap();
@@ -1275,6 +1346,7 @@ fn holding_a_key_while_dragging_points_changes_them_with_the_wheel_while_held() 
     e.input(Input::Wheel { notches: 18.0 });
     key(&mut e, vk::R, false);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(xy(&e, 0), vec![(200.0, 200.0), (200.0, 0.0)]);
 }
 
@@ -1295,6 +1367,7 @@ fn a_corner_far_from_its_curve_can_be_clicked() {
         mv(&mut e, x + 3.0, y - 2.0);
         btn(&mut e, Btn::L, true);
         btn(&mut e, Btn::L, false);
+        end_creating(&mut e);
         assert_eq!(e.selected(), &[id]);
     }
 }
@@ -1338,6 +1411,7 @@ fn a_straight_new_line_gets_sharp_ends_and_a_bent_one_keeps_them_smooth() {
     mv(&mut e, 300.0, 300.0);
     e.input(Input::Wheel { notches: 2.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(e.doc.objects[1].points.iter().all(|p| p.curvature == 1.0));
 }
 
@@ -1357,6 +1431,7 @@ fn ctrl_lbutton_elsewhere_draws_a_line_held_to_an_axis_while_ctrl_is_held() {
     mv(&mut e, 320.0, 170.0);
     assert_eq!(xy(&e, 0)[1], (320.0, 100.0), "and held again");
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
     assert_eq!(e.doc.objects.len(), 1);
     // Ctrl+LButton inserting: Ctrl let go, then pressed again, holds the point to the axis.
@@ -1373,6 +1448,7 @@ fn ctrl_lbutton_elsewhere_draws_a_line_held_to_an_axis_while_ctrl_is_held() {
     let p = e.doc.objects[1].points[1].p();
     assert_eq!((p.x.round(), p.y.round()), (300.0, 470.0), "held to the Y axis through where it was inserted");
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
 }
 
@@ -1386,6 +1462,7 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     mv(&mut e, 500.0, 300.0);
     e.input(Input::Wheel { notches: 6.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     let before = e.doc.objects[0].clone();
     let g = drawdoo_core::editor::make_geo(&before, 1.0);
     let on = g.samples.iter().find(|s| s.p.x > 190.0 && s.edge == 0).unwrap().p;
@@ -1407,6 +1484,7 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     e.input(Input::Wheel { notches: -2.0 });
     assert!((e.doc.objects[0].points[1].curvature - (c0 - 0.2).clamp(-1.0, 1.0)).abs() < 1e-9);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(e.history.ops.last().unwrap().note.contains("wheel: curvature"));
     // A closed shape: the new corner may go a little way, the pointer with it.
     drag_key(&mut e, vk::D, (900.0, 500.0), (1100.0, 600.0));
@@ -1421,6 +1499,7 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     assert!(c.dist(at) <= 60.0 + 1e-6);
     assert!(e.effects.contains(&Effect::Warp(c.x.round() as i32, c.y.round() as i32)));
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
 }
 
 #[test]
@@ -1434,6 +1513,7 @@ fn f_closes_keeping_the_curve_and_ctrl_f_keeps_the_points() {
         mv(&mut e, 500.0, 300.0);
         e.input(Input::Wheel { notches: 10.0 });
         btn(&mut e, Btn::L, false);
+        end_creating(&mut e);
         for p in &mut e.doc.objects[0].points {
             p.curvature = 1.0;
         }
@@ -1447,16 +1527,16 @@ fn f_closes_keeping_the_curve_and_ctrl_f_keeps_the_points() {
         }
         (before, e.doc.objects[0].clone())
     };
-    let (open, closed) = close_arc(false);
-    assert!(closed.closed);
-    let s = drawdoo_core::editor::make_geo(&closed, 1.0).samples;
-    for p in &open.points {
-        assert!(drawdoo_core::geom::nearest_on(&s, p.p(), true).0 < 1.0, "the closed curve passes {:?}", p.p());
+    // F and Ctrl+F alike: the points stay, and so does the curve through them; only the closing segment is new.
+    for ctrl in [false, true] {
+        let (open, closed) = close_arc(ctrl);
+        assert!(closed.closed);
+        assert_eq!(closed.points.iter().map(|p| p.p()).collect::<Vec<_>>(), open.points.iter().map(|p| p.p()).collect::<Vec<_>>());
+        let s = drawdoo_core::editor::make_geo(&closed, 1.0).samples;
+        for q in &drawdoo_core::editor::make_geo(&open, 1.0).samples {
+            assert!(drawdoo_core::geom::nearest_on(&s, q.p, true).0 < 0.5, "the old curve stays: {:?}", q.p);
+        }
     }
-    assert!(closed.points[1].y < open.points[1].y - 5.0, "the middle point moved out");
-    let (open, kept) = close_arc(true);
-    assert!(kept.closed);
-    assert_eq!(kept.points.iter().map(|p| p.p()).collect::<Vec<_>>(), open.points.iter().map(|p| p.p()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1475,6 +1555,7 @@ fn dragging_an_end_the_wheel_bends_its_segment() {
     assert_eq!(e.doc.objects[0].points.len(), 2);
     e.input(Input::Wheel { notches: -1.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects[0].points.len(), 3);
     assert_eq!(xy(&e, 0)[1], (250.0, 112.0));
 }
@@ -1489,6 +1570,7 @@ fn a_point_inserted_on_a_circle_keeps_it_a_circle() {
     mv(&mut e, 600.0, 600.0);
     e.input(Input::Wheel { notches: 10.0 });
     key(&mut e, vk::S, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.objects[0].kind, drawdoo_core::model::Kind::Circle);
     let round = |e: &Editor| {
         let g = drawdoo_core::editor::make_geo(&e.doc.objects[0], 1.0);
@@ -1502,6 +1584,7 @@ fn a_point_inserted_on_a_circle_keeps_it_a_circle() {
         let n = e.doc.objects[0].points.len();
         assert!(round(&e) < 2.0, "{} points: off the circle by {}", n, round(&e));
         btn(&mut e, Btn::L, false);
+        end_creating(&mut e);
     }
     assert_eq!(e.doc.objects[0].points.len(), 6);
 }
@@ -1518,6 +1601,7 @@ fn the_wheel_while_dragging_several_points_sets_their_curvature() {
     btn(&mut e, Btn::L, true);
     e.input(Input::Wheel { notches: -2.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert!(e.doc.objects[0].points.iter().all(|q| (q.curvature - (c0 - 0.2).max(-1.0)).abs() < 1e-9));
     assert!(e.history.ops.last().unwrap().note.contains("wheel: curvature"));
 }
@@ -1539,6 +1623,7 @@ fn ctrl_while_drawing_a_rectangle_holds_its_scaling_to_an_axis() {
     let b = e.doc.objects[0].point_bounds();
     assert_eq!((b[1].round(), b[3].round()), (400.0, 600.0), "free again");
     key(&mut e, vk::D, false);
+    end_creating(&mut e);
 }
 
 #[test]
@@ -1555,8 +1640,10 @@ fn align_centres_on_the_active_point_and_on_the_active_objects_centre() {
     key(&mut e, vk::CTRL, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
     let act = e.active().unwrap();
     assert_eq!(e.doc.locate(act).unwrap().0, 1);
@@ -1630,6 +1717,7 @@ fn parented_objects_move_and_turn_with_their_parent() {
     key(&mut e, vk::CTRL, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
     tap(&mut e, vk::T);
     assert_eq!(e.doc.get(kid).unwrap().parent, Some(pid));
@@ -1642,6 +1730,7 @@ fn parented_objects_move_and_turn_with_their_parent() {
     mv(&mut e, lp.x, lp.y);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::CTRL, false);
     // Space-drag the parent by (0, 100): the child too.
     let before: Vec<(f64, f64)> = xy(&e, 1);
@@ -1678,6 +1767,7 @@ fn parented_objects_move_and_turn_with_their_parent() {
     key(&mut e, vk::ALT, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     tap(&mut e, vk::T);
     key(&mut e, vk::ALT, false);
     assert_eq!(e.doc.get(kid).unwrap().parent, None);
@@ -1713,10 +1803,12 @@ fn a_pasted_picture_is_a_locked_rectangle_at_its_pixel_size() {
     key(&mut e, vk::ALT, true);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     key(&mut e, vk::ALT, false);
     btn(&mut e, Btn::L, true);
     e.input(Input::Delta { dx: 200.0, dy: 0.0 });
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     let q: Vec<drawdoo_core::geom::V> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
     let (w, h) = ((q[1] - q[0]).len(), (q[3] - q[0]).len());
     assert!((w / h - 4.0 / 3.0).abs() < 1e-6, "{w} x {h}");
@@ -1780,6 +1872,7 @@ fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
     mv(&mut e, t[0] - 3.0, t[1] + t[3] / 2.0);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
     assert_eq!(e.doc.get(id).unwrap().picture.as_ref().unwrap().hsv, [0.5, 0.0, 1.0]);
     tap(&mut e, vk::ESC);
     // Fit to screen: as large as fits, centred, its aspect kept.
@@ -1790,4 +1883,147 @@ fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
     tap(&mut e, vk::F);
     let b = e.doc.get(id).unwrap().point_bounds();
     assert_eq!((b[0].round(), b[1].round(), b[2].round(), b[3].round()), (0.0, 60.0, 1920.0, 1020.0));
+}
+
+#[test]
+fn creating_goes_on_after_the_key_is_let_go_until_a_click() {
+    let mut e = ed();
+    mv(&mut e, 100.0, 100.0);
+    key(&mut e, vk::S, true);
+    mv(&mut e, 150.0, 150.0);
+    key(&mut e, vk::S, false);
+    assert!(e.creating());
+    // Still growing (from its centre) with the pointer.
+    mv(&mut e, 200.0, 200.0);
+    assert_eq!(xy(&e, 0), vec![(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)]);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(!e.creating());
+    assert_eq!(e.doc.objects.len(), 1);
+    assert_eq!(e.doc.objects[0].kind, Kind::Square);
+    // A line: pressed, let go, still drawn; the click ends it where the pointer is.
+    mv(&mut e, 400.0, 400.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 450.0, 400.0);
+    btn(&mut e, Btn::L, false);
+    mv(&mut e, 600.0, 400.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(xy(&e, 1), vec![(400.0, 400.0), (600.0, 400.0)]);
+    // Clicked twice without moving: a point.
+    mv(&mut e, 800.0, 800.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert_eq!(e.doc.objects[2].name, "point-3");
+}
+
+#[test]
+fn d_while_drawing_a_square_makes_a_rectangle_and_shift_swaps_them_while_held() {
+    let mut e = ed();
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::S, true);
+    key(&mut e, vk::S, false);
+    mv(&mut e, 600.0, 550.0);
+    assert_eq!(xy(&e, 0), vec![(400.0, 400.0), (600.0, 400.0), (600.0, 600.0), (400.0, 600.0)]);
+    tap(&mut e, vk::D);
+    assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (600.0, 450.0), (600.0, 550.0), (400.0, 550.0)]);
+    key(&mut e, vk::LSHIFT, true);
+    assert_eq!(xy(&e, 0)[0], (400.0, 400.0), "Shift held: a square again");
+    key(&mut e, vk::LSHIFT, false);
+    assert_eq!(xy(&e, 0)[0], (400.0, 450.0));
+    tap(&mut e, vk::S);
+    tap(&mut e, vk::D);
+    end_creating(&mut e);
+    assert_eq!(e.doc.objects[0].kind, Kind::Rectangle);
+}
+
+#[test]
+fn v_held_with_the_wheel_while_drawing_gives_more_or_fewer_points() {
+    let mut e = ed();
+    mv(&mut e, 500.0, 500.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 600.0, 600.0);
+    key(&mut e, vk::V, true);
+    e.input(Input::Wheel { notches: -1.0 });
+    assert_eq!(e.doc.objects[0].points.len(), 3);
+    e.input(Input::Wheel { notches: 2.0 });
+    assert_eq!(e.doc.objects[0].points.len(), 5);
+    key(&mut e, vk::V, false);
+    key(&mut e, vk::D, false);
+    // Without V the wheel rounds it again.
+    e.input(Input::Wheel { notches: 1.0 });
+    end_creating(&mut e);
+    let o = &e.doc.objects[0];
+    assert_eq!((o.kind, o.name.as_str()), (Kind::Pentagon, "pentagon-1"));
+    assert!(drawdoo_core::describe::looks_like(o).contains("rounded pentagon"), "{}", drawdoo_core::describe::looks_like(o));
+    // Its points lie in the box drawn (400..600 both ways), the top one in the middle.
+    assert!(o.points.iter().all(|p| p.x > 399.0 && p.x < 601.0 && p.y > 399.0 && p.y < 601.0));
+    assert_eq!(xy(&e, 0)[0], (500.0, 400.0));
+}
+
+#[test]
+fn two_tapped_switches_even_and_free_and_held_shows_the_roundness_bar() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    drag_key(&mut e, vk::D, (500.0, 500.0), (600.0, 560.0));
+    assert!(e.doc.objects[0].points.iter().all(|p| p.even));
+    mv(&mut e, 900.0, 600.0);
+    tap(&mut e, vk::K2);
+    assert!(e.doc.objects[0].points.iter().all(|p| !p.even), "a quick tap: free");
+    assert!(e.popup().is_none());
+    // Held: the bar shows after a moment, and the pointer sets the roundness.
+    key(&mut e, vk::K2, true);
+    assert!(e.popup().is_none(), "not yet");
+    e.now += 300;
+    e.tick();
+    let bar = e.popup().unwrap();
+    assert!(bar.label.contains("0.15") || bar.title.contains("Roundness"), "{} {}", bar.title, bar.label);
+    e.input(Input::Delta { dx: 0.0, dy: -100.0 });
+    key(&mut e, vk::K2, false);
+    let f = round_frac(&e, 0, 0);
+    assert!(f > 0.3, "{f}");
+    assert_eq!(e.history.ops.last().unwrap().action, "roundness");
+}
+
+#[test]
+fn r_and_e_with_one_point_selected_turn_and_scale_its_handles() {
+    let mut e = ed();
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    // An arc through three points, all smooth; the middle point alone selected.
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 300.0, 300.0);
+    mv(&mut e, 500.0, 300.0);
+    e.input(Input::Wheel { notches: 6.0 });
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    let mid = e.doc.objects[0].points[1].id;
+    let at = e.doc.objects[0].points[1].p();
+    mv(&mut e, at.x, at.y);
+    key(&mut e, vk::ALT, true);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    key(&mut e, vk::ALT, false);
+    assert_eq!(e.selected(), &[mid]);
+    let before = e.doc.objects[0].points.iter().map(|p| p.p()).collect::<Vec<_>>();
+    // E: its handles grow; the points stay where they are.
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::E, true);
+    e.input(Input::Delta { dx: 0.0, dy: -80.0 });
+    key(&mut e, vk::E, false);
+    let p = &e.doc.objects[0].points[1];
+    let h = p.handles.expect("its handles are set by hand now");
+    assert!(h.len[0] > 1.05 && h.len[1] > 1.05, "{h:?}");
+    assert_eq!(e.doc.objects[0].points.iter().map(|p| p.p()).collect::<Vec<_>>(), before);
+    // R: they turn together (still aligned).
+    key(&mut e, vk::R, true);
+    e.input(Input::Delta { dx: 0.0, dy: -40.0 });
+    key(&mut e, vk::R, false);
+    let h = e.doc.objects[0].points[1].handles.unwrap();
+    assert!(h.turn[0].abs() > 0.05 && (h.turn[0] - h.turn[1]).abs() < 1e-9, "{h:?}");
+    assert_eq!(e.history.ops.last().unwrap().action, "handles");
 }

@@ -45,6 +45,13 @@ pub fn looks_like(o: &Object) -> String {
     let curv_min = o.points.iter().map(|p| p.curvature).fold(1.0, f64::min);
     // Negative curvature pinches a point (the curve comes to a spike there, its sides bowed in).
     let pinched = curv_min < -0.02;
+    // Roundness, as the bar shows it (0 sharp, 1 rounded all the way: half the side).
+    let g = o.gpts();
+    let shut = o.is_closed_shape();
+    let fr: Vec<f64> = (0..n).map(|i| (geom::fraction_of(&g, shut, i, 0) + geom::fraction_of(&g, shut, i, 1)) / 2.0).collect();
+    let round_min = fr.iter().copied().fold(1.0, f64::min);
+    let round_max = fr.iter().copied().fold(0.0, f64::max);
+    let sharp = curv_max <= 0.02 && round_max <= 0.02;
     if o.is_closed_shape() {
         if n == 4 && (0..4).all(|i| (corner_angle(o, i) - 90.0).abs() < 3.0) {
             let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
@@ -56,9 +63,9 @@ pub fn looks_like(o: &Object) -> String {
             let tilt = ((tilt + 45.0).rem_euclid(90.0)) - 45.0;
             let turned = if tilt.abs() > 1.0 { format!(", turned {:.0}°", tilt) } else { String::new() };
             let size = if square { format!("{:.0} wide", w) } else { format!("{:.0} x {:.0}", w, h) };
-            // Even corners round both sides by the shorter one: a rectangle at full curvature is a stadium.
+            // Even roundness rounds both sides by the shorter one: a rectangle rounded all the way is a stadium.
             let even = o.points.iter().all(|p| p.even);
-            let what = if curv_min >= 0.98 {
+            let what = if round_min >= 0.98 && curv_max <= 0.02 && !pinched {
                 if square {
                     format!("a circle {:.0} across", w)
                 } else if even {
@@ -66,10 +73,17 @@ pub fn looks_like(o: &Object) -> String {
                 } else {
                     format!("an ellipse {size}")
                 }
-            } else if curv_max <= 0.02 && pinched {
+            } else if curv_min >= 0.98 {
+                // Smooth points: the curve passes through the corners.
+                if square {
+                    format!("a circle through its corners, {:.0} across", w * std::f64::consts::SQRT_2)
+                } else {
+                    format!("an oval through its corners, {size}")
+                }
+            } else if sharp && pinched {
                 let sq = if square { "square" } else { "rectangle" };
                 format!("a pinched {sq} {size} (a star: its corners spikes, its sides bowed in)")
-            } else if curv_max <= 0.02 {
+            } else if sharp {
                 if square { format!("a square {size}") } else { format!("a rectangle {size}") }
             } else if pinched {
                 let sq = if square { "square" } else { "rectangle" };
@@ -82,12 +96,21 @@ pub fn looks_like(o: &Object) -> String {
             return format!("{what}{turned}, centred at {}", xy(centre));
         }
         let c = o.points.iter().fold(v(0.0, 0.0), |a, p| a + p.p()) * (1.0 / n as f64);
-        let round = match (curv_max > 0.02, pinched) {
+        let round = match (!sharp, pinched) {
             (true, true) => "rounded and pinched ",
             (true, false) => "rounded ",
             (false, true) => "pinched (star-like) ",
             _ => "",
         };
+        let name = match o.kind {
+            Kind::Triangle => "triangle",
+            Kind::Pentagon => "pentagon",
+            Kind::Hexagon => "hexagon",
+            _ => "",
+        };
+        if !name.is_empty() {
+            return format!("a {round}{name}, centred at {}", xy(c));
+        }
         return format!("a {round}closed shape with {n} corners, centred at {}", xy(c));
     }
     let (a, b) = (o.points[0].p(), o.points[n - 1].p());
@@ -106,7 +129,7 @@ pub fn looks_like(o: &Object) -> String {
     if o.kind == Kind::Free {
         return format!("a free-hand line from {} to {}{meet}", xy(a), xy(b));
     }
-    let shape = if curv_max > 0.02 { "a curve" } else { "a line" };
+    let shape = if !sharp { "a curve" } else { "a line" };
     format!("{shape} through {n} points from {} to {}{meet}", xy(a), xy(b))
 }
 
@@ -206,7 +229,16 @@ mod tests {
     #[test]
     fn shapes_in_words() {
         let sq = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
-        assert_eq!(looks_like(&shape(Kind::Circle, true, &sq, 1.0)), "a circle 100 across, centred at (50, 50)");
+        let rounded = |mut o: Object, f: f64| {
+            let g = o.gpts();
+            for i in 0..o.points.len() {
+                o.points[i].round = geom::reach_of(&g, true, i, f);
+            }
+            o
+        };
+        assert_eq!(looks_like(&rounded(shape(Kind::Circle, true, &sq, 0.0), 1.0)), "a circle 100 across, centred at (50, 50)");
+        assert_eq!(looks_like(&shape(Kind::Square, true, &sq, 1.0)), "a circle through its corners, 141 across, centred at (50, 50)");
+        assert_eq!(looks_like(&rounded(shape(Kind::Square, true, &sq, 0.0), 0.3)), "a rounded square 100 wide, centred at (50, 50)");
         assert_eq!(looks_like(&shape(Kind::Square, true, &sq, 0.2)), "a rounded square 100 wide, centred at (50, 50)");
         let r = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (0.0, 100.0)];
         assert_eq!(looks_like(&shape(Kind::Rectangle, true, &r, 0.0)), "a rectangle 300 x 100, centred at (150, 50)");

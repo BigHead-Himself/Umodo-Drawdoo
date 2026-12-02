@@ -2414,7 +2414,7 @@ impl Editor {
             return;
         }
         self.wheel_mode = Some(m);
-        let creating = matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. });
+        let creating = self.creating();
         let key = match k {
             vk::K1 => "1",
             vk::K2 => "2",
@@ -2428,7 +2428,8 @@ impl Editor {
             (_, true) => format!("the new object's {}", m.word()),
             (_, false) => format!("the selected points' {}", m.word()),
         };
-        self.toast(format!("Wheel: {what} ({key} again: back)"), 1600);
+        let again = if m == WheelMode::Roundness { "even / free" } else { "back" };
+        self.toast(format!("Wheel: {what} ({key} again: {again})"), 1600);
     }
 
     /// The wheel in one of 1, 2, 3, E and R's jobs.
@@ -2628,7 +2629,7 @@ impl Editor {
             parts.push(format!("wheel: {}", w.join(", ")));
         }
         if self.even_used {
-            parts.push("corners switched".into());
+            parts.push("even / free switched".into());
         }
         if parts.is_empty() { String::new() } else { format!(" ({})", parts.join("; ")) }
     }
@@ -2924,10 +2925,10 @@ impl Editor {
         }
     }
 
-    /// An object is being created (LButton or A on the empty screen, S, D, Q, Z): it goes on until an
-    /// Lmouse click, whatever keys are let go.
+    /// An object is being created or extended (LButton or A on the empty screen or by an end, S, D, Q, Z):
+    /// it goes on until an Lmouse click, whatever keys are let go.
     pub fn creating(&self) -> bool {
-        matches!(self.gesture, Gesture::New { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. })
+        matches!(self.gesture, Gesture::New { .. } | Gesture::Extend { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. })
     }
 
     /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square.
@@ -5697,7 +5698,7 @@ impl Editor {
             return;
         }
         match m {
-            Main::Key(vk::K3) => {
+            Main::Key(vk::K4) => {
                 self.ui = Ui::None;
                 self.dirty = true;
             }
