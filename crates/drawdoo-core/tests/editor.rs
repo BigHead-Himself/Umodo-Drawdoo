@@ -1276,7 +1276,7 @@ fn a_corner_far_from_its_curve_can_be_clicked() {
     o.points = [(364.0, 624.0), (866.0, 447.0), (313.0, 885.0), (250.0, 504.0)]
         .iter()
         .enumerate()
-        .map(|(i, &(x, y))| drawdoo_core::model::Point { id: 394 + i as u64, x, y, thickness: 2.0, curvature: 1.0, created: 0, modified: 0, even: false })
+        .map(|(i, &(x, y))| drawdoo_core::model::Point::at(394 + i as u64, drawdoo_core::geom::v(x, y), 2.0, 1.0, 0))
         .collect();
     e.doc.objects.push(o);
     e.doc.ids = drawdoo_core::model::Ids { next_object: 2, next_point: 400 };

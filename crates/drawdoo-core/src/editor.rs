@@ -744,13 +744,16 @@ enum Gesture {
     /// dragged: the wheel bends its segment (`notches`, the middle point `mid`).
     Move { main: Main, start: V, pts: Vec<(Id, V)>, t0: i64, path: Vec<[f64; 3]>, from_pt: Option<Id>, whole: Option<Id>, notches: f64, mid: Option<Id> },
     Extend { main: Main, obj: Id, at_start: bool, anchor: V, new_pt: Id, mid: Option<Id>, notches: f64 },
-    Insert { main: Main, obj: Id, pt: Id, origin: V, start: V },
+    /// `far`: once the new point is automatic (dragged on, or inserted smooth or sharp), the far handles its
+    /// neighbours keep (`geom::keep_beside`), so nothing beyond them changes while it moves.
+    Insert { main: Main, obj: Id, pt: Id, origin: V, start: V, far: Option<(Option<V>, Option<V>)> },
     New { main: Main, obj: Id, start: V, end: Option<Id>, mid: Option<Id>, notches: f64 },
     /// `even`: the corners it gets (4 while drawing switches them).
     Arrow { main: Main, start: V, obj: Option<Id>, notches: f64, even: bool },
-    /// `k`, `angle`: the wheel's size and turn modes (E, R), on top of what the pointer gives; `even`:
-    /// even corners (4 switches them).
-    Rect { main: Main, square: bool, from_centre: bool, start: V, curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool },
+    /// `round`: the corners' roundness (the bar's fraction: the wheel's own job); `curv`: their curvature (1's
+    /// wheel job); `k`, `angle`: the wheel's size and turn jobs (E, R), on top of what the pointer gives;
+    /// `even`: even roundness (2 switches it).
+    Rect { main: Main, square: bool, from_centre: bool, start: V, round: f64, curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
@@ -1598,7 +1601,9 @@ impl Editor {
     }
 
     fn new_point(&mut self, p: V, thick: f64, curv: f64, even: bool) -> Point {
-        Point { id: self.doc.ids.point(), x: p.x, y: p.y, thickness: thick, curvature: curv, created: self.now, modified: self.now, even }
+        let mut pt = Point::at(self.doc.ids.point(), p, thick, curv, self.now);
+        pt.even = even;
+        pt
     }
 
     fn sz(&self, x: f64) -> f64 {
@@ -2142,13 +2147,19 @@ impl Editor {
             // A press on a point, the wheel turned before it moved: a drag from now on (one operation).
             self.begin_move(main, start, Some(pt));
         }
-        if let Gesture::Insert { pt, .. } = &self.gesture {
-            // The point just inserted: the wheel sets its curvature.
-            let (pt, step) = (*pt, self.cfg.curvature_step);
+        if let Gesture::Insert { pt, obj, far, .. } = self.gesture.clone() {
+            // The point just inserted: the wheel sets its curvature (it becomes automatic, its neighbours
+            // keeping their far handles).
+            let step = self.cfg.curvature_step;
             let now = self.now;
             if let Some(p) = self.point_mut(pt) {
                 p.curvature = (p.curvature + notches * step).clamp(-1.0, 1.0);
+                p.handles = None;
                 p.modified = now;
+            }
+            let far = self.keep_beside_inserted(obj, pt, far);
+            if let Gesture::Insert { far: f, .. } = &mut self.gesture {
+                *f = far;
             }
             if !self.wheel_used.contains(&WheelMode::Curvature) {
                 self.wheel_used.push(WheelMode::Curvature);
@@ -2195,8 +2206,8 @@ impl Editor {
                 again = true;
             }
 
-            Gesture::Rect { curv, .. } => {
-                *curv = (*curv + notches * curv_step).clamp(-1.0, 1.0);
+            Gesture::Rect { round, .. } => {
+                *round = (*round + notches * curv_step).clamp(0.0, 1.0);
                 again = true;
             }
             Gesture::Popup { bar, .. } => {
@@ -2448,8 +2459,8 @@ impl Editor {
         let sel_pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let sel_c = if sel_pts.is_empty() { v(0.0, 0.0) } else { sel_pts.iter().fold(v(0.0, 0.0), |a, p| a + p.1) * (1.0 / sel_pts.len() as f64) };
         match self.gesture.clone() {
-            Gesture::Rect { main, square, from_centre, start, curv, obj, k: k0, angle: a0, even } => {
-                self.gesture = Gesture::Rect { main, square, from_centre, start, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even };
+            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: k0, angle: a0, even } => {
+                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even };
             }
             Gesture::Extend { main, obj, at_start, new_pt, mid, notches, .. } => {
                 if sel_pts.len() < 2 {
@@ -2483,7 +2494,7 @@ impl Editor {
                     if *id == pt { tip = Some(q) } else { self.set_point(*id, q) }
                 }
                 if let Some(t) = tip {
-                    self.gesture = Gesture::Insert { main, obj, pt, origin: t, start: t };
+                    self.gesture = Gesture::Insert { main, obj, pt, origin: t, start: t, far: None };
                     self.put_pointer(t);
                 }
             }
@@ -2950,65 +2961,84 @@ impl Editor {
         self.gesture_move(c);
     }
 
-    /// Inserts a point on a curve, keeping the curve as it was as far as it can: its curvature and its
-    /// neighbours' are chosen again (`curv`: its own, Ctrl 0, Shift 1). On an open object the point is
-    /// where the green dot was; on a closed one (its points are corners, outside the curve) it may go
-    /// a little way from there. The pointer is put on it.
+    /// Inserts a point on a curve (the green dot): the curve is split there exactly, so nothing of it
+    /// changes, and the new point sits on it. On a rounded corner's arc the corner first becomes its arc's two
+    /// points (the corner point goes). `curv`: Ctrl 0 (the new point sharp), Shift 1 (smooth, automatic).
+    /// Dragged on, the new point becomes automatic and the points beside it keep their far handles, so
+    /// nothing beyond them changes. The pointer is put on it.
     fn begin_insert(&mut self, m: Main, obj: Id, edge: usize, at: V, curv: Option<f64>) {
         self.begin_edit();
         let Some(o) = self.doc.get(obj).cloned() else { return };
-        let n = o.points.len();
         let closed = o.is_closed_shape();
-        let (a, b) = (&o.points[edge % n], &o.points[(edge + 1) % n]);
-        let thick = (a.thickness + b.thickness) / 2.0;
-        let even = a.even && b.even;
-        let edge_len = a.p().dist(b.p());
-        let old = o.gpts();
-        let mut g = old.clone();
-        let k = edge + 1;
-        g.insert(k, GPt { p: at, thick, curv: curv.unwrap_or(1.0), even });
-        let m_pts = g.len();
-        let (prev, next) = ((k + m_pts - 1) % m_pts, (k + 1) % m_pts);
-        // Free-hand lines stay smooth: their sharp corners are left alone, the rest keeps 0.5 or more.
-        let free = o.kind == Kind::Free;
-        let min_c: f64 = if free { 0.5 } else if o.points.iter().any(|p| p.curvature < 0.0) { -1.0 } else { 0.0 };
-        let mut vars: Vec<usize> = [prev, next].into_iter().filter(|&j| !(free && g[j].curv <= 0.0)).collect();
-        if curv.is_none() {
-            vars.push(k);
-        }
-        let move_by = if closed { (0.25 * edge_len).min(self.sz(60.0)) } else { 0.0 };
-        geom::fit_inserted(&old, closed, edge, &mut g, k, &vars, move_by, if curv.is_some() { min_c.min(curv.unwrap_or(1.0)) } else { min_c });
-        if closed {
-            // A closed shape may keep its shape better with its corners moved too (a circle's become a
-            // regular polygon): the way that changes the curve least wins.
-            let round = a.curvature >= 0.95 && b.curvature >= 0.95;
-            let c_new = curv.unwrap_or(if round { 1.0 } else { (a.curvature + b.curvature) / 2.0 });
-            if let Some(alt) = geom::insert_on_closed(&old, edge, at, c_new, thick, even) {
-                if geom::curve_gap(&old, &alt, true) < geom::curve_gap(&old, &g, true) {
-                    g = alt;
-                }
-            }
-        }
-        let place = g[k].p;
-        let np = self.new_point(place, thick, g[k].curv, even);
-        let id = np.id;
         let now = self.now;
-        if let Some(o) = self.doc.get_mut(obj) {
-            o.points.insert(k, np);
-            for (p, gp) in o.points.iter_mut().zip(&g) {
-                if (p.curvature - gp.curv).abs() > 1e-12 || p.p().dist(gp.p) > 1e-9 {
-                    p.curvature = gp.curv;
-                    p.set(gp.p);
-                    p.modified = now;
+        let mut g = o.gpts();
+        let mut pts = o.points.clone();
+        let mut edge = edge;
+        if let Some(c) = geom::corner_at(&g, closed, at, self.sz(2.0)) {
+            if let Some((b, si)) = geom::bake(&g, closed, c) {
+                pts.remove(c);
+                for k in 0..2 {
+                    let mut p = Point::at(self.doc.ids.point(), b[si + k].p, b[si + k].thick, b[si + k].curv, now);
+                    p.even = b[si + k].even;
+                    pts.insert(si + k, p);
                 }
+                for (p, gp) in pts.iter_mut().zip(&b) {
+                    p.take(gp);
+                }
+                g = b;
+                edge = si;
             }
+        }
+        let Some((mut after, k)) = geom::split(&g, closed, edge, at) else {
+            self.snap = None;
+            return;
+        };
+        let far = curv.map(|c| {
+            let far = geom::far_handles(&after, closed, k);
+            after[k].curv = if c <= 0.0 { 0.0 } else { 1.0 };
+            geom::keep_beside(&mut after, closed, k, far);
+            far
+        });
+        let place = after[k].p;
+        let np = self.new_point(place, after[k].thick, after[k].curv, after[k].even);
+        let id = np.id;
+        pts.insert(k, np);
+        for (p, gp) in pts.iter_mut().zip(&after) {
+            if p.gpt() != *gp {
+                p.take(gp);
+                p.modified = now;
+            }
+        }
+        if let Some(o) = self.doc.get_mut(obj) {
+            o.points = pts;
+            o.modified = now;
         }
         self.touched(obj);
         self.set_dynamic(vec![obj]);
         self.select_only(&[id], Some(id));
         self.put_pointer(place);
         let c = self.cursor;
-        self.gesture = Gesture::Insert { main: m, obj, pt: id, origin: place, start: c };
+        self.gesture = Gesture::Insert { main: m, obj, pt: id, origin: place, start: c, far };
+    }
+
+    /// The point just inserted (`pt` of `obj`): automatic, the points beside it keeping `far` (their far
+    /// handles; None: the ones they have now, which are returned).
+    fn keep_beside_inserted(&mut self, obj: Id, pt: Id, far: Option<(Option<V>, Option<V>)>) -> Option<(Option<V>, Option<V>)> {
+        let now = self.now;
+        let o = self.doc.get_mut(obj)?;
+        let k = o.index_of(pt)?;
+        let closed = o.is_closed_shape();
+        let mut g = o.gpts();
+        let far = far.unwrap_or_else(|| geom::far_handles(&g, closed, k));
+        geom::keep_beside(&mut g, closed, k, far);
+        for (p, gp) in o.points.iter_mut().zip(&g) {
+            if p.gpt() != *gp {
+                p.take(gp);
+                p.modified = now;
+            }
+        }
+        self.touched(obj);
+        Some(far)
     }
 
     fn begin_new(&mut self, m: Main, p: V) {
@@ -3039,8 +3069,9 @@ impl Editor {
     fn begin_rect(&mut self, m: Main, square: bool, from_centre: bool) {
         self.begin_edit();
         let st = self.settings_for(if square { Group::Square } else { Group::Rect }, self.doc.ids.next_object);
-        let curv = st.curv_mid.unwrap_or(self.cfg.rect_curvature);
-        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true) };
+        let round = st.round.unwrap_or(self.cfg.rect_curvature);
+        let curv = st.curv_mid.unwrap_or(0.0);
+        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true) };
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -3359,9 +3390,18 @@ impl Editor {
                 self.touched(obj);
                 self.gesture = Gesture::Extend { main, obj, at_start, anchor, new_pt, mid, notches };
             }
-            Gesture::Insert { pt, origin, start, .. } => {
+            Gesture::Insert { main, obj, pt, origin, start, far } => {
+                let mut far = far;
+                if far.is_none() && (p - start).len() > drag {
+                    // Dragged on: the new point automatic, its neighbours keeping their far handles.
+                    far = self.keep_beside_inserted(obj, pt, None);
+                    self.gesture = Gesture::Insert { main, obj, pt, origin, start, far };
+                }
                 let q = self.locked(origin, origin + (p - start));
                 self.set_point(pt, q);
+                if far.is_some() {
+                    self.keep_beside_inserted(obj, pt, far);
+                }
             }
             Gesture::New { main, obj, start, end, mid, notches } => {
                 let mut end = end;
@@ -3439,7 +3479,7 @@ impl Editor {
                 }
                 self.gesture = Gesture::Arrow { main, start, obj, notches, even };
             }
-            Gesture::Rect { main, square, from_centre, start, curv, obj, k, angle, even } => {
+            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k, angle, even } => {
                 // Ctrl pressed while drawing: the scaling held to the X or Y axis through where it went down.
                 let p = match self.ctrl_at {
                     Some(a) if self.ctrl() && !self.combo.ctrl => {
@@ -3489,6 +3529,11 @@ impl Editor {
                             pt.even = even;
                             pt.modified = now;
                         }
+                        // The corners' roundness: the fraction as a reach along each side.
+                        let g = o.gpts();
+                        for (i, pt) in o.points.iter_mut().enumerate() {
+                            pt.round = if curv < 0.0 { [0.0; 2] } else { geom::reach_of(&g, true, i, round) };
+                        }
                     }
                     // The corner under the pointer is the active one.
                     let near = corners.iter().enumerate().min_by(|a, b| a.1.dist(p).total_cmp(&b.1.dist(p))).map(|(i, _)| i).unwrap_or(2);
@@ -3499,7 +3544,7 @@ impl Editor {
                     }
                     self.touched(id);
                 }
-                self.gesture = Gesture::Rect { main, square, from_centre, start, curv, obj, k, angle, even };
+                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k, angle, even };
             }
             _ => {}
         }
@@ -3596,10 +3641,11 @@ impl Editor {
                     self.snap = None;
                 }
             },
-            Gesture::Rect { square, curv, obj, even, .. } => match obj {
+            Gesture::Rect { square, round, curv, obj, even, .. } => match obj {
                 Some(id) => {
-                    // Even corners at full curvature: a rectangle is a stadium (still a rectangle), a square a circle.
-                    let kind = match (square, curv >= 0.999 && (square || !even)) {
+                    // Rounded all the way: a square is a circle, a rectangle with free corners an ellipse (with even
+                    // ones a stadium, still a rectangle).
+                    let kind = match (square, round >= 0.999 && curv.abs() < 1e-9 && (square || !even)) {
                         (true, true) => Kind::Circle,
                         (true, false) => Kind::Square,
                         (false, true) => Kind::Ellipse,
@@ -3627,7 +3673,7 @@ impl Editor {
                     let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, mid_t, self.sz(self.cfg.free_smoothing));
                     if pts.len() == 2 {
                         // A short stroke still gets a middle point (thick), not a thin straight line.
-                        let mid = geom::GPt { p: (pts[0].p + pts[1].p) * 0.5, thick: mid_t, curv: 1.0, even: false };
+                        let mid = geom::GPt { p: (pts[0].p + pts[1].p) * 0.5, thick: mid_t, curv: 1.0, ..geom::GPt::default() };
                         pts.insert(1, mid);
                     }
                     if let Some(f) = pts.first_mut() {
@@ -4262,7 +4308,7 @@ impl Editor {
             if o.points.len() == 2 {
                 let (p0, p1) = (o.points[0].p(), o.points[1].p());
                 let m = (p0 + p1) * 0.5;
-                o.points.insert(1, Point { id: id_mid, x: m.x, y: m.y, thickness: 2.0, curvature: 1.0, created: now, modified: now, even: false });
+                o.points.insert(1, Point::at(id_mid, m, 2.0, 1.0, now));
             }
             let base = o.points.iter().map(|p| p.thickness).fold(0.0, f64::max).max(2.0 * scale);
             let n = o.points.len();
@@ -4314,26 +4360,25 @@ impl Editor {
             self.toast("F: select an extremity on each of two lines, or make a point active to close its object", 2200);
             return;
         };
+        let _ = fixed;
         self.edit(|e| {
             let now = e.now;
             let o = e.doc.get_mut(oid)?;
             if o.closed || o.points.len() < 3 {
                 return None;
             }
-            let fitted = if fixed { None } else { geom::fit_closed(&o.gpts()) };
-            if let Some(g) = &fitted {
-                for (p, gp) in o.points.iter_mut().zip(g) {
-                    if p.p().dist(gp.p) > 1e-9 {
-                        p.set(gp.p);
-                        p.modified = now;
-                    }
+            // Its points stay where they are and its two ends keep their handles: the curve it had stays.
+            let g = geom::close_keeping(&o.gpts());
+            for (p, gp) in o.points.iter_mut().zip(&g) {
+                if p.handles != gp.handles {
+                    p.handles = gp.handles;
+                    p.modified = now;
                 }
             }
             o.closed = true;
             o.arrow = false;
             o.modified = now;
-            let how = if fitted.is_some() { " (its points moved out to keep the curve; Ctrl+F keeps them)" } else if fixed { " (its points kept)" } else { "" };
-            Some(("closed".into(), format!("closed {}{how}", o.name)))
+            Some(("closed".into(), format!("closed {}", o.name)))
         });
     }
 
@@ -4368,9 +4413,27 @@ impl Editor {
                         part.closed = false;
                         part.arrow = false;
                         part.points = if i == j {
-                            vec![o.points[i].clone()]
+                            let mut p = o.points[i].clone();
+                            p.handles = None;
+                            p.round = [0.0; 2];
+                            vec![p]
                         } else {
-                            geom::closed_run_to_open(&g, i, j).into_iter().map(|(gp, _)| Point { id: 0, x: gp.p.x, y: gp.p.y, thickness: gp.thick, curvature: gp.curv, created: 0, modified: 0, even: gp.even }).collect()
+                            // The run as an open object of its own, its ends keeping their handles.
+                            let mut idx = vec![i];
+                            let mut x = i;
+                            while x != j {
+                                x = (x + 1) % n;
+                                idx.push(x);
+                            }
+                            let gs = geom::run_keeping(&g, true, &idx);
+                            idx.iter()
+                                .zip(&gs)
+                                .map(|(&x, gp)| {
+                                    let mut p = o.points[x].clone();
+                                    p.take(gp);
+                                    p
+                                })
+                                .collect()
                         };
                         out.push(part);
                     }
@@ -4386,7 +4449,17 @@ impl Editor {
                         }
                         let mut part = o.clone();
                         part.arrow = o.arrow && j + 1 == n && j > i;
-                        part.points = o.points[i..=j].to_vec();
+                        let idx: Vec<usize> = (i..=j).collect();
+                        let gs = geom::run_keeping(&o.gpts(), false, &idx);
+                        part.points = idx
+                            .iter()
+                            .zip(&gs)
+                            .map(|(&x, gp)| {
+                                let mut p = o.points[x].clone();
+                                p.take(gp);
+                                p
+                            })
+                            .collect();
                         out.push(part);
                         i = j + 1;
                     } else {
@@ -4484,11 +4557,16 @@ impl Editor {
             o.color = e.new_color_of(&st, id);
             o.closed = true;
             let t = e.sz(st.thick_mid.unwrap_or(1.0));
-            let c = st.curv_mid.unwrap_or(0.08);
+            let c = st.curv_mid.unwrap_or(0.0);
             let even = st.even.unwrap_or(true);
             for q in [lt, v(rb.x, lt.y), rb, v(lt.x, rb.y)] {
                 let pt = e.new_point(q, t, c, even);
                 o.points.push(pt);
+            }
+            let g = o.gpts();
+            let f = st.round.unwrap_or(0.08);
+            for (i, pt) in o.points.iter_mut().enumerate() {
+                pt.round = geom::reach_of(&g, true, i, f);
             }
             o.picture = Some(pic);
             if cover {
@@ -5983,8 +6061,11 @@ fn describe_stored(s: &Stored) -> String {
     if let Some(c) = s.curv_mid {
         parts.push(format!("curvature {c:.2}"));
     }
+    if let Some(r) = s.round {
+        parts.push(format!("roundness {r:.2}"));
+    }
     if let Some(e) = s.even {
-        parts.push(if e { "even corners".into() } else { "free corners".into() });
+        parts.push(if e { "even".into() } else { "free".into() });
     }
     parts.join(", ")
 }

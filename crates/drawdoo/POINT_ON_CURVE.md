@@ -1,0 +1,104 @@
+# Branch drawdoo-point-on-curve: plan and progress
+
+The user's request (2026-12-01): implement the second pass of the research note
+`N-ALL\UMOD\Research\Drawdoo - points always on the curve for closed objects.md` with the decisions settled in
+chat (below, "Settled"), plus 18 extra items (below, "Extra items"). Work on branch `drawdoo-point-on-curve`
+(never commit to main; the root `STATUS.md` change and the untracked `.obsidian/`, `Untitled.md`,
+`tools/bench-*` are not ours: leave them alone). Old drawdoos need not load the same (no backward compatibility).
+
+Status marks: [ ] to do, [~] partly, [x] done (with the commit).
+
+## Settled (the model)
+
+- [x] Points always on the curve, open and closed. Closed objects use the same curve rule as open ones.
+- [x] Curve rule: circle rule (tangent of the circle through the point and its two neighbours) with arc-exact
+      handle lengths `c L / (3 cos^2(a/2))` (a = angle between tangent and chord, capped at 90 deg), and a
+      guard: blend to the chords' bisector where the circle's tangent is far from it (hairpins).
+      Open ends: Drawdoo's "aim" rule (an end aims at its neighbour's handle).
+- [x] Straight-side tangency: a point whose handle length is 0 on one side and > 0 on the other takes the
+      straight side's direction.
+- [x] Handles per point, stored RELATIVE to the automatic ones: `handles: Option<Handles>`, None = automatic;
+      `Handles { turn: [in, out] (radians from the rule's tangent), len: [in, out] (as curvature: 1 = smooth) }`.
+      Aligned when turn[0] == turn[1]. Curvature < 0 (pinch) applies only to automatic handles.
+- [x] Roundness: a reversible modifier on corner points (sharp, or broken handles; not smooth, not pinched):
+      `round: [in, out]` = requested reach in px along each side; clamped when drawn (two reaches on one side
+      scaled down together if they overlap). `even` = the two sides linked (same reach). The bar and the wheel
+      show/set a fraction 0..1 of half the shorter side (even) or half the own side (free); D/S at 1: stadium
+      (even) / ellipse (free).
+- [ ] Ticks: the two would-be points of a rounded corner, drawn as short ticks across the curve (even: pale
+      purple, free: pale orange); selectable; wheel / drag changes that side's roundness (both if even);
+      X on a tick: that side's roundness 0; Lwin+click on a tick: bake the corner.
+- [~] Bake (exact): geom::bake done and used for insertion on an arc and for cuts; Lwin+click / Alt+X triggers to do. a rounded corner becomes its two ticks as real points (straight side | arc, arc handles
+      4w/(3(1+w)) of the way to the control point), the corner point goes. Triggers: insertion between the
+      ticks; the rounded point becoming an end (cut next to it, a copied run ending there); Alt+X on it;
+      Lwin+click on a tick. X deletes the point with its arc.
+- [x] Insertion keeps every other segment: a click (no drag) splits the curve exactly (de Casteljau: the new
+      point and both neighbours get the split handles); insert-and-drag: the new point automatic, the
+      neighbours' outer handles kept. Neighbours are pinned (non-automatic) only if their automatic handles
+      would differ by more than 0.1 px.
+- [x] Closing (F, Ctrl+F the same): the ends keep their open handles (pinned). Opening (cutting a segment,
+      deleting points): the new ends keep their handles.
+- [ ] Lwin: tap (< 250 ms, nothing else) toggles showing handles (points within 70 px of the pointer); held:
+      handles show while held; Lwin+click: on a handle tip, break it; on a point, align its handles (aligned
+      already: back to automatic); on a tick, bake. Lwin + a keyboard key: replayed to Windows (Win+Shift+S,
+      Win+D keep working). RWin untouched. (hooks.rs passes Windows keys today: change.)
+- [ ] Handle tips (shown) are selectable; dragging one moves it (the other mirrors if aligned; its length too
+      if even); a selected handle shows its point and the other handle. Ctrl holds the direction to X/Y.
+- [ ] R on one selected point: turn its handles (+-180); E: scale them (/3..x3); on a rounded point E scales
+      its roundness, R does nothing; on an end, its one handle.
+- [ ] Display: automatic handles pale purple; non-automatic handles pale orange, and those points get a pale
+      orange border. Even ticks pale purple, free ticks pale orange. Ticks hidden when the reach < 8 px.
+- [x] Remove the closed conic model: `corners`, `closed_pieces`, `fit_closed`, `insert_on_closed`, `Loop`,
+      `closed_run_to_open` (bake replaces it), the corner-moving in `begin_insert`, F's fitting.
+
+## Extra items (user, 2026-12-01)
+
+1. [ ] Keys: 1 curvature, 2 roundness (tap: even/free; hold: bar), 3 thickness, 4 colour; their combinations
+       move with them (vkC0+1..4 copy curvature/roundness/thickness/colour; wheel jobs during gestures
+       1/2/3/4/E/R = curvature/roundness/thickness/hue/size/turn).
+2. [ ] Even ticks pale purple, free ticks pale orange.
+3. [ ] Automatic handles pale purple; non-automatic: pale orange handles and a pale orange border on the point.
+4. [ ] Creation is sticky: Lmouse (on empty), A, S, D, Q, Z pressed and released keep drawing; moving keeps
+       moving/scaling; an Lmouse click ends it. Whatever relied on the key being held relies on "an object is
+       being created".
+5. [ ] V held + wheel while creating a square/rectangle: number of points (triangle, pentagon, hexagon...).
+6. [ ] D during S creation: rectangle; S during D: square; Shift held: the other one while held.
+7. [ ] F1+q / F1+a / F1+z / F1+s / F1+d: what Lmouse-drag on empty screen creates (free-hand / line (default) /
+       arrow / square / rectangle). F2+s / F2+d: flip from-centre vs from-corner for S / D (Space+S, Space+D).
+8. [ ] LAlt or LWin held + wheel where the wheel changes curvature or roundness: one side only (the handle
+       breaks; an even roundness goes free).
+9. [ ] LAlt held + a quick tap (little movement) of 1/2/3/4/E/R: that setting back to what it was when the
+       object was created, for objects with a selected point (ignored where not reversible).
+10. [ ] CapsLock+P picture: copies no settings; border thickness 0, opacity 0 (the border), points curvature 0
+       and roundness 0.
+11. [ ] Picture modes (Rmouse menu): Clip (default; distorts: moving some points warps the image, all points
+       move/scale it), Mirror (no distortion; image stays, moving points reveals mirrored tiles across the
+       bounding rectangle; gaps transparent for non-rectangles), Edge (no distortion; repeated edge pixels;
+       switching from Mirror keeps the tile nearest the centre, the rest becomes edge pixels).
+12. [ ] Space+G: an object becomes a picture of the screen under it (without drawdoos); squares/rectangles
+       start in Clip mode, others in Mirror mode.
+13. [ ] G during S/D creation: ends it and makes it a picture at once (square/rectangle defaults).
+14. [ ] G alone: creates a rectangle with picture defaults; the ending click grabs the image under it;
+       1/2/3/4/E/R during it as for S/D.
+15. [ ] Pictures: border thickness 1 by default; F4 option 4 does not copy thickness into pictures; option 3
+       (picture from picture) still does.
+16. [ ] Ctrl+V: images or image files on the clipboard paste pictures (P no longer does); drawdoo objects
+       paste objects; an idex folder merges into the current idex (the copied one untouched).
+17. [ ] Plain wheel changes curvature where it did, except while creating S/D: roundness, until 1/2/3/4/E/R
+       switches it.
+18. [ ] Pictures: scaling or dragging all points works; several (not all) points: distort (Clip mode, aspect
+       ratio unlocked) instead of nothing; one point: distort instead of jumping scale.
+
+## Progress log
+
+- 2026-12-01: branch created; plan written.
+- 2026-12-01 commit 1 (WIP): geometry core in `geom.rs` (handles, roundness arcs, ticks, pin/pin_many, split,
+  far_handles/keep_beside/loosen, bake, close_keeping, run_keeping, reach_of/fraction_of; old closed model
+  removed; 20 geom tests pass). `model.rs`: Point.handles/round, Point::at/take/gpt, cut() keeps curves (bakes
+  rounded ends), join keeps the joined ends, dissolve unpins the neighbours it refits. `stored.rs`: `round`
+  setting for rectangles/squares/pictures. `editor.rs`: insertion = exact split (bake first on an arc), the
+  Insert gesture loosens on drag keeping far handles (`keep_beside`), F = Ctrl+F = close_keeping, copy of runs
+  keeps curves, D/S use roundness (Rect gesture `round` + `curv`).
+  NOT yet updated: 7 editor tests that assume the old rectangle/close behaviour (they will be rewritten with
+  items 1 and 4); describe.rs looks_like still reads curvature for rectangles (should read roundness).
+- User (mid-turn): do not convert old drawdoos; discard them.

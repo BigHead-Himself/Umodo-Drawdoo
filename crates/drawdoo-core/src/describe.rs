@@ -199,7 +199,7 @@ mod tests {
     fn shape(kind: Kind, closed: bool, pts: &[(f64, f64)], c: f64) -> Object {
         let mut o = Object::new(1, kind, 0);
         o.closed = closed;
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64, x, y, thickness: 2.0, curvature: c, created: 0, modified: 0, even: false }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point::at(i as u64, v(x, y), 2.0, c, 0)).collect();
         o
     }
 

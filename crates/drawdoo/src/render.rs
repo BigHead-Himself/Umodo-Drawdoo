@@ -394,7 +394,7 @@ impl Renderer {
     /// A free-hand stroke while it is drawn, in pencil.
     pub fn preview_scribbles(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0, even: false }).collect();
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point::at(0, *p, w, 1.0, 0)).collect();
         o.color = color;
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
@@ -417,7 +417,7 @@ impl Renderer {
     pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
         let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
         o.color = color;
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point { id: 0, x: p.x, y: p.y, thickness: w, curvature: 1.0, created: 0, modified: 0, even: false }).collect();
+        o.points = raw.iter().map(|p| drawdoo_core::model::Point::at(0, *p, w, 1.0, 0)).collect();
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
         let g = Geo { shaft: samples.clone(), samples, head: None, bbox };

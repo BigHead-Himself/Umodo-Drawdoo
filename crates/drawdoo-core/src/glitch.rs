@@ -262,7 +262,7 @@ mod tests {
 
     fn line(id: u64, pts: &[(f64, f64)], thick: f64) -> Object {
         let mut o = Object::new(id, Kind::Line, 0);
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: i as u64 + 1, x, y, thickness: thick, curvature: 0.0, created: 0, modified: 0, even: false }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point::at(i as u64 + 1, crate::geom::v(x, y), thick, 0.0, 0)).collect();
         o
     }
 

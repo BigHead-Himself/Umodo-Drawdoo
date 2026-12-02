@@ -18,6 +18,7 @@
 //! line's middle thickness. A setting an object does not store leaves the
 //! one it would have replaced as it was.
 
+use crate::geom;
 use crate::model::{DEFAULT_COLOR, Id, Kind, Object};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -125,12 +126,14 @@ impl Group {
                 s.fill = true;
                 s.thick_mid = true;
                 s.curv_mid = true;
+                s.round = true;
                 s.even = true;
             }
             Group::Picture => {
                 s.color = true;
                 s.thick_mid = true;
                 s.curv_mid = true;
+                s.round = true;
                 s.even = true;
             }
         }
@@ -150,6 +153,7 @@ pub struct Slots {
     pub curv_mid: bool,
     pub curv_start: bool,
     pub curv_head: bool,
+    pub round: bool,
     pub even: bool,
 }
 
@@ -180,7 +184,10 @@ pub struct Stored {
     pub curv_start: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curv_head: Option<f64>,
-    /// Even corners.
+    /// Roundness of the corners, as the bar's fraction (0 sharp, 1 a circle, a stadium or an ellipse).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<f64>,
+    /// Even roundness (both sides of a corner alike).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub even: Option<bool>,
 }
@@ -199,6 +206,7 @@ impl Stored {
             curv_mid: self.curv_mid.filter(|_| s.curv_mid),
             curv_start: self.curv_start.filter(|_| s.curv_start),
             curv_head: self.curv_head.filter(|_| s.curv_head),
+            round: self.round.filter(|_| s.round),
             even: self.even.filter(|_| s.even),
         }
     }
@@ -207,7 +215,7 @@ impl Stored {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f; } )* };
         }
-        take!(color, fill, thick_mid, thick_ends, thick_start, thick_head, curv_mid, curv_start, curv_head, even);
+        take!(color, fill, thick_mid, thick_ends, thick_start, thick_head, curv_mid, curv_start, curv_head, round, even);
     }
     pub fn is_empty(&self) -> bool {
         *self == Stored::default()
@@ -252,6 +260,9 @@ pub fn stored_of(o: &Object, scale: f64) -> Stored {
             }
             out.thick_mid = avg(&mut o.points.iter().map(|p| p.thickness / s));
             out.curv_mid = avg(&mut o.points.iter().map(|p| p.curvature)).map(|c| (c * 100.0).round() / 100.0);
+            let g = o.gpts();
+            let closed = o.is_closed_shape();
+            out.round = avg(&mut (0..n).map(|i| (geom::fraction_of(&g, closed, i, 0) + geom::fraction_of(&g, closed, i, 1)) / 2.0)).map(|c| (c * 100.0).round() / 100.0);
             out.even = Some(2 * o.points.iter().filter(|p| p.even).count() >= n);
         }
     }
@@ -282,8 +293,8 @@ fn yes() -> bool {
 
 /// As Drawdoo comes, for each kind: white; lines 2 px, free-hand lines 4 in the middle and 1 at the ends,
 /// arrows 4 at the head, 3.2 in the middle, 1 at the tail, all smooth; rectangles and squares 2 px,
-/// curvature 0.15, even corners; pictures a 1 px border, curvature 0.08, even corners.
-pub fn factory(g: Group, thickness: f64, arrow: f64, free: f64, free_end: f64, rect_curv: f64) -> Stored {
+/// roundness 0.15, even; pictures a 1 px border, roundness 0.08, even.
+pub fn factory(g: Group, thickness: f64, arrow: f64, free: f64, free_end: f64, rect_round: f64) -> Stored {
     let mut s = Stored::default();
     match g {
         Group::Point => {}
@@ -310,13 +321,15 @@ pub fn factory(g: Group, thickness: f64, arrow: f64, free: f64, free_end: f64, r
             s.color = Some(DEFAULT_COLOR);
             s.fill = Some([0.0, 0.0, 100.0, 0.0]);
             s.thick_mid = Some(thickness);
-            s.curv_mid = Some(rect_curv);
+            s.curv_mid = Some(0.0);
+            s.round = Some(rect_round);
             s.even = Some(true);
         }
         Group::Picture => {
             s.color = Some(DEFAULT_COLOR);
             s.thick_mid = Some(1.0);
-            s.curv_mid = Some(0.08);
+            s.curv_mid = Some(0.0);
+            s.round = Some(0.08);
             s.even = Some(true);
         }
     }
@@ -406,7 +419,7 @@ mod tests {
         let mut o = Object::new(id, kind, 0);
         o.closed = closed;
         o.modified = modified;
-        o.points = pts.iter().enumerate().map(|(i, &(t, c, _))| Point { id: id * 100 + i as u64, x: i as f64 * 10.0, y: 0.0, thickness: t, curvature: c, created: 0, modified: 0, even: false }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(t, c, _))| Point::at(id * 100 + i as u64, crate::geom::v(i as f64 * 10.0, 0.0), t, c, 0)).collect();
         o
     }
     fn fac(g: Group) -> Stored {
@@ -448,6 +461,6 @@ mod tests {
         d.set_copies_kind(Group::Rect, false);
         d.copy_any = false;
         let s = for_new(&d, Group::Rect, &objs, 99, 1.0, &fac);
-        assert_eq!((s.curv_mid, s.thick_mid, s.color), (Some(0.15), Some(2.0), Some(DEFAULT_COLOR)));
+        assert_eq!((s.curv_mid, s.round, s.thick_mid, s.color), (Some(0.0), Some(0.15), Some(2.0), Some(DEFAULT_COLOR)));
     }
 }

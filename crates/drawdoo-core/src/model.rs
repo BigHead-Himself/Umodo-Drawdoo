@@ -2,9 +2,9 @@
 //! list of points plus a "closed" flag. Splitting, joining and inserting are
 //! list operations; the connections between points follow from the order.
 
-use crate::geom::{self, GPt, V, v};
+use crate::geom::{self, GPt, Handles, V, v};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub type Id = u64;
 
@@ -17,17 +17,45 @@ pub struct Point {
     pub curvature: f64,
     pub created: i64,
     pub modified: i64,
-    /// Even corners (key 4): the curve reaches as far along both sides of the
-    /// point, by the shorter side (`geom::GPt::even`). Free corners when false.
+    /// Even roundness (key 2 tapped): both sides of the rounded corner reach alike (`geom::GPt::even`).
+    /// Free when false: each side its own reach.
     #[serde(rename = "even_corners", default, skip_serializing_if = "is_false")]
     pub even: bool,
+    /// Pinned handles, relative to the automatic ones (`geom::Handles`); None: automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<Handles>,
+    /// Roundness: how far the rounded corner reaches back along the incoming side and on along the
+    /// outgoing one, in pixels; [0, 0]: not rounded.
+    #[serde(default, skip_serializing_if = "no_round")]
+    pub round: [f64; 2],
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn no_round(r: &[f64; 2]) -> bool {
+    r[0] <= 0.0 && r[1] <= 0.0
+}
+
 impl Point {
+    /// A new point, automatic and not rounded.
+    pub fn at(id: Id, p: V, thickness: f64, curvature: f64, now: i64) -> Point {
+        Point { id, x: p.x, y: p.y, thickness, curvature, created: now, modified: now, even: false, handles: None, round: [0.0; 2] }
+    }
+    /// The point's settings from the geometry's (`gp`): place, thickness, curvature, corners, handles, roundness.
+    pub fn take(&mut self, gp: &GPt) {
+        self.x = gp.p.x;
+        self.y = gp.p.y;
+        self.thickness = gp.thick;
+        self.curvature = gp.curv;
+        self.even = gp.even;
+        self.handles = gp.handles;
+        self.round = gp.round;
+    }
+    pub fn gpt(&self) -> GPt {
+        GPt { p: self.p(), thick: self.thickness, curv: self.curvature, even: self.even, handles: self.handles, round: self.round }
+    }
     pub fn p(&self) -> V {
         v(self.x, self.y)
     }
@@ -170,7 +198,7 @@ impl Object {
     }
 
     pub fn gpts(&self) -> Vec<GPt> {
-        self.points.iter().map(|p| GPt { p: p.p(), thick: p.thickness, curv: p.curvature, even: p.even }).collect()
+        self.points.iter().map(|p| p.gpt()).collect()
     }
 
     /// How many edges (curves between neighbouring points) it has.
@@ -357,33 +385,64 @@ impl Doc {
 /// What is left of an object once some of its points and edges are taken
 /// away: the runs of edges still there become objects of their own (the
 /// longest keeps the object's id and name), and a point left without an edge
-/// stays as a lone point when `keep_lone(i)` says so. A closed object cut open
-/// turns into an open one whose points lie on the curve where it was
-/// (`geom::closed_run_to_open`).
+/// stays as a lone point when `keep_lone(i)` says so. Every part keeps its
+/// curve: its two ends keep the handles they had, and a rounded corner that
+/// becomes an end is first made into its arc's two points (an end has no
+/// corner to round).
 pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, keep_lone: &dyn Fn(usize) -> bool, ids: &mut Ids, now: i64) -> Vec<Object> {
     let n = o.points.len();
     if del_points.is_empty() && del_edges.is_empty() {
         return vec![o.clone()];
     }
-    let mut parts: Vec<Vec<Point>> = Vec::new();
-    let mut lone: Vec<Point> = Vec::new();
-    if o.is_closed_shape() {
-        let mut alive = vec![true; n];
-        for &e in del_edges {
-            if e < n {
-                alive[e] = false;
+    let closed = o.is_closed_shape();
+    let edges = o.edge_count();
+    let del_pts: HashSet<Id> = del_points.iter().filter_map(|&i| o.points.get(i).map(|p| p.id)).collect();
+    let mut del_e: HashSet<(Id, Id)> = del_edges.iter().filter(|&&e| e < edges).map(|&e| (o.points[e].id, o.points[(e + 1) % n].id)).collect();
+    // The points whose edges go (some of them): their rounded corners are made real first.
+    let gone = |e: Option<usize>| e.is_some_and(|e| e < edges && (del_edges.contains(&e) || del_points.contains(&e) || del_points.contains(&((e + 1) % n))));
+    let to_bake: Vec<Id> = (0..n)
+        .filter(|&i| !del_points.contains(&i) && (o.points[i].round[0] > 0.0 || o.points[i].round[1] > 0.0))
+        .filter(|&i| {
+            let before = if closed { Some((i + n - 1) % n) } else { i.checked_sub(1) };
+            let after = if closed || i + 1 < n { Some(i) } else { None };
+            gone(before) || gone(after)
+        })
+        .map(|i| o.points[i].id)
+        .collect();
+    let mut g = o.gpts();
+    let mut pid: Vec<Id> = o.points.iter().map(|p| p.id).collect();
+    let mut born: HashMap<Id, i64> = o.points.iter().map(|p| (p.id, p.created)).collect();
+    for id in to_bake {
+        let Some(i) = pid.iter().position(|x| *x == id) else { continue };
+        let m = pid.len();
+        let (before, after) = (pid[(i + m - 1) % m], pid[(i + 1) % m]);
+        if let Some((b, si)) = geom::bake(&g, closed, i) {
+            g = b;
+            let (s_id, e_id) = (ids.point(), ids.point());
+            born.insert(s_id, now);
+            born.insert(e_id, now);
+            pid.remove(i);
+            pid.insert(si, e_id);
+            pid.insert(si, s_id);
+            if del_e.remove(&(before, id)) {
+                del_e.insert((before, s_id));
+            }
+            if del_e.remove(&(id, after)) {
+                del_e.insert((e_id, after));
             }
         }
-        for &p in del_points {
-            if p < n {
-                alive[(p + n - 1) % n] = false;
-                alive[p] = false;
-            }
-        }
+    }
+    let n = pid.len();
+    let edges = if closed { n } else { n.saturating_sub(1) };
+    let dp: HashSet<usize> = (0..n).filter(|&i| del_pts.contains(&pid[i])).collect();
+    let de: HashSet<usize> = (0..edges).filter(|&e| del_e.contains(&(pid[e], pid[(e + 1) % n]))).collect();
+    let mut runs_idx: Vec<Vec<usize>> = Vec::new();
+    let mut lone: Vec<usize> = Vec::new();
+    let alive: Vec<bool> = (0..edges).map(|e| !de.contains(&e) && !dp.contains(&e) && !dp.contains(&((e + 1) % n))).collect();
+    if closed {
         if alive.iter().all(|a| *a) {
             return vec![o.clone()];
         }
-        let g = o.gpts();
         let start = (0..n).find(|&e| !alive[e]).unwrap_or(0);
         let mut e = (start + 1) % n;
         let mut seen = 0;
@@ -395,23 +454,16 @@ pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, 
                     m = (m + 1) % n;
                     seen += 1;
                 }
-                let pts = geom::closed_run_to_open(&g, k, (m + 1) % n)
-                    .into_iter()
-                    .map(|(gp, src)| {
-                        let from = src.map(|i| &o.points[i]);
-                        Point {
-                            id: from.map(|p| p.id).unwrap_or_else(|| ids.point()),
-                            x: gp.p.x,
-                            y: gp.p.y,
-                            thickness: gp.thick,
-                            curvature: gp.curv,
-                            created: from.map(|p| p.created).unwrap_or(now),
-                            modified: now,
-                            even: gp.even,
-                        }
-                    })
-                    .collect();
-                parts.push(pts);
+                let mut idx = Vec::new();
+                let mut i = k;
+                loop {
+                    idx.push(i);
+                    if i == (m + 1) % n {
+                        break;
+                    }
+                    i = (i + 1) % n;
+                }
+                runs_idx.push(idx);
                 e = (m + 1) % n;
             } else {
                 e = (e + 1) % n;
@@ -419,13 +471,11 @@ pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, 
             seen += 1;
         }
         for i in 0..n {
-            if !del_points.contains(&i) && !alive[(i + n - 1) % n] && !alive[i] && keep_lone(i) {
-                lone.push(o.points[i].clone());
+            if !dp.contains(&i) && !alive[(i + n - 1) % n] && !alive[i] && o_index(o, pid[i]).is_some_and(|oi| keep_lone(oi)) {
+                lone.push(i);
             }
         }
     } else {
-        let edges = n.saturating_sub(1);
-        let alive: Vec<bool> = (0..edges).map(|e| !del_edges.contains(&e) && !del_points.contains(&e) && !del_points.contains(&(e + 1))).collect();
         let mut e = 0;
         while e < edges {
             if alive[e] {
@@ -433,23 +483,40 @@ pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, 
                 while e + 1 < edges && alive[e + 1] {
                     e += 1;
                 }
-                parts.push(o.points[k..=e + 1].to_vec());
+                runs_idx.push((k..=e + 1).collect());
             }
             e += 1;
         }
         for i in 0..n {
             let left = i > 0 && alive[i - 1];
             let right = i < edges && alive[i];
-            if !del_points.contains(&i) && !left && !right && keep_lone(i) {
-                lone.push(o.points[i].clone());
+            if !dp.contains(&i) && !left && !right && o_index(o, pid[i]).is_some_and(|oi| keep_lone(oi)) {
+                lone.push(i);
             }
         }
     }
+    let to_points = |idx: &[usize], gs: &[GPt]| -> Vec<Point> {
+        idx.iter()
+            .zip(gs)
+            .map(|(&i, gp)| {
+                let mut p = Point::at(pid[i], gp.p, gp.thick, gp.curv, born.get(&pid[i]).copied().unwrap_or(now));
+                p.take(gp);
+                p.modified = now;
+                p
+            })
+            .collect()
+    };
+    let parts: Vec<Vec<Point>> = runs_idx.iter().map(|idx| to_points(idx, &geom::run_keeping(&g, closed, idx))).collect();
     let mut out: Vec<Object> = Vec::new();
     // The longest part keeps the object's identity.
     let keep = parts.iter().enumerate().max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0))).map(|(i, _)| i);
     let mut all: Vec<(bool, Vec<Point>)> = parts.into_iter().enumerate().map(|(i, p)| (Some(i) == keep, p)).collect();
-    all.extend(lone.into_iter().map(|p| (false, vec![p])));
+    all.extend(lone.into_iter().map(|i| {
+        let mut gp = g[i];
+        gp.handles = None;
+        gp.round = [0.0; 2];
+        (false, to_points(&[i], &[gp]))
+    }));
     if keep.is_none() {
         if let Some(first) = all.first_mut() {
             first.0 = true;
@@ -479,6 +546,11 @@ pub fn cut(o: &Object, del_points: &HashSet<usize>, del_edges: &HashSet<usize>, 
     out
 }
 
+/// Where point `id` is in `o` (its index).
+fn o_index(o: &Object, id: Id) -> Option<usize> {
+    o.index_of(id)
+}
+
 /// Two open objects made one: a's end `a_at_start` (its first point, or its
 /// last) joined by a new edge to b's end `b_at_start`. The result keeps a's
 /// identity; its points run from a's other end to b's other end.
@@ -492,7 +564,27 @@ pub fn join(a: &Object, a_at_start: bool, b: &Object, b_at_start: bool, now: i64
         pb.reverse();
     }
     let mut out = a.clone();
+    // The joined ends keep the handles they had (their old segments stay as they were); their new handles,
+    // on the joining segment, in line with them.
+    let (ha, hb) = (geom::handle_points(&a.gpts(), false), geom::handle_points(&b.gpts(), false));
+    let a_old = if a_at_start { ha.first().map(|h| h.1) } else { ha.last().map(|h| h.0) };
+    let b_old = if b_at_start { hb.first().map(|h| h.1) } else { hb.last().map(|h| h.0) };
+    let ja = pa.len().saturating_sub(1);
     pa.extend(pb);
+    let mut g: Vec<GPt> = pa.iter().map(|p| p.gpt()).collect();
+    if let (Some(ah), Some(bh)) = (a_old, b_old) {
+        if g.len() >= 4 && ja >= 1 {
+            let (pa_end, pb_end) = (g[ja].p, g[ja + 1].p);
+            let da = (pa_end - ah).norm();
+            let db = (bh - pb_end).norm();
+            let a_out = if da.len() > 0.0 { pa_end + da * geom::side_len(g[ja].curv.max(0.0), pb_end - pa_end, da) } else { pa_end };
+            let b_in = if db.len() > 0.0 { pb_end - db * geom::side_len(g[ja + 1].curv.max(0.0), pb_end - pa_end, db) } else { pb_end };
+            geom::pin_many(&mut g, false, &[(ja, Some(ah), Some(a_out)), (ja + 1, Some(b_in), Some(bh))], 0.1);
+        }
+    }
+    for (p, gp) in pa.iter_mut().zip(&g) {
+        p.handles = gp.handles;
+    }
     out.points = pa;
     out.closed = false;
     out.arrow = a.arrow || b.arrow;
@@ -571,6 +663,10 @@ pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option
             if free.is_empty() {
                 continue;
             }
+            // Their handles go back to automatic, so their curvature shapes the merged edge.
+            for &i in &free {
+                g[i].handles = None;
+            }
             // The old curve from the edge before the run's neighbour to the edge after it...
             let keep_old = geom::edge_window(s as isize - 2, len + 3, n, closed);
             let target = geom::points_on(&old_g, closed, &keep_old, 0.5);
@@ -580,8 +676,9 @@ pub fn dissolve(o: &Object, del: &HashSet<usize>, fit: bool, now: i64) -> Option
             geom::refit_curvature(&target, &mut g, new_closed, &free, &keep_new, 0.5, min_c);
         }
         for (p, gp) in out.points.iter_mut().zip(&g) {
-            if (p.curvature - gp.curv).abs() > 1e-12 {
+            if (p.curvature - gp.curv).abs() > 1e-12 || p.handles != gp.handles {
                 p.curvature = gp.curv;
+                p.handles = gp.handles;
                 p.modified = now;
             }
         }
@@ -639,7 +736,7 @@ mod tests {
     fn obj(closed: bool, pts: &[(f64, f64)]) -> Object {
         let mut o = Object::new(1, if closed { Kind::Rectangle } else { Kind::Line }, 0);
         o.closed = closed;
-        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point { id: 10 + i as u64, x, y, thickness: 2.0, curvature: 0.0, created: 0, modified: 0, even: false }).collect();
+        o.points = pts.iter().enumerate().map(|(i, &(x, y))| Point::at(10 + i as u64, v(x, y), 2.0, 0.0, 0)).collect();
         o
     }
 
