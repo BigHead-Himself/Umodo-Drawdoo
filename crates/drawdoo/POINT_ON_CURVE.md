@@ -184,3 +184,5 @@ Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build,
 23. [ ] Space+C: add a comment to the active point's object; Tab+C: comments on/off. Same look as names
         (multi-line), below the bottom-most point; stacked; the 4th and more as "...".
 24. [ ] Names and comments clamped to the screen when the object is pushed off.
+
+- 2026-12-02: round 2 handed off (persist): C:/Users/Anon/claude-persist/handoffs/2026-12-02_000211_5954138a.md
