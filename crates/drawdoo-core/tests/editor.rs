@@ -388,6 +388,10 @@ fn copy_and_paste_the_selected_points_only() {
     mv(&mut e, 1000.0, 600.0);
     tap(&mut e, vk::V);
     key(&mut e, vk::LCTRL, false);
+    // Ctrl+C asked the host to empty the clipboard; Ctrl+V asks it to look there first (nothing: the
+    // objects copied in Drawdoo).
+    assert!(e.effects.contains(&Effect::Copied) && e.effects.contains(&Effect::Paste));
+    e.paste();
     assert_eq!(e.doc.objects.len(), 2);
     assert_eq!(xy(&e, 1), vec![(900.0, 600.0), (1100.0, 600.0)]);
     assert_eq!(e.doc.objects[1].name, "line-2");
@@ -2199,4 +2203,45 @@ fn f1_with_a_key_sets_what_lmouse_draws_and_f2_flips_s_and_d() {
     key(&mut e, vk::F2, false);
     drag_key(&mut e, vk::S, (500.0, 500.0), (550.0, 550.0));
     assert_eq!(xy(&e, 1)[0], (500.0, 500.0));
+}
+
+#[test]
+fn pictures_distort_with_the_aspect_free_and_mirror_mode_keeps_the_image_in_place() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 500.0, 400.0);
+    let id = e.add_picture("pictures/a.png".into(), 200, 100, None, false).unwrap();
+    {
+        let o = e.doc.get(id).unwrap();
+        assert_eq!(o.picture.as_ref().unwrap().tex, vec![[0.0, 0.0], [200.0, 0.0], [200.0, 100.0], [0.0, 100.0]]);
+        assert_eq!(o.points[0].thickness, 1.0, "a 1 px border");
+    }
+    // The aspect ratio locked (as it comes): one corner dragged resizes it, steadily (no jumping back).
+    let c0 = e.doc.get(id).unwrap().points[2].p();
+    mv(&mut e, 1700.0, 1000.0);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    mv(&mut e, c0.x, c0.y);
+    btn(&mut e, Btn::L, true);
+    let mut sizes = Vec::new();
+    for k in 1..=6 {
+        e.input(Input::Delta { dx: 10.0, dy: 5.0 });
+        let o = e.doc.get(id).unwrap();
+        sizes.push((o.points[1].p() - o.points[0].p()).len().round());
+        let _ = k;
+    }
+    btn(&mut e, Btn::L, false);
+    assert!(sizes.windows(2).all(|w| w[1] >= w[0]), "{sizes:?}");
+    // The aspect ratio free: a corner dragged distorts it (the others stay).
+    e.doc.get_mut(id).unwrap().picture.as_mut().unwrap().lock_aspect = false;
+    let before: Vec<_> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
+    mv(&mut e, before[2].x, before[2].y);
+    btn(&mut e, Btn::L, true);
+    e.input(Input::Delta { dx: 40.0, dy: -20.0 });
+    btn(&mut e, Btn::L, false);
+    let after: Vec<_> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
+    assert_eq!((after[0], after[1], after[3]), (before[0], before[1], before[3]));
+    assert!(after[2].dist(before[2] + drawdoo_core::geom::v(40.0, -20.0)) < 0.5, "{:?}", after[2]);
 }

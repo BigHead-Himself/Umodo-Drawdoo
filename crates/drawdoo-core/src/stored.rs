@@ -417,7 +417,12 @@ pub fn for_new(d: &Defaults, g: Group, objects: &[Object], new_id: Id, scale: f6
     }
     if d.copy_any {
         if let Some(prev) = last_object(objects, &|o| counts(o)) {
-            s.overlay(&stored_of(prev, scale).only(g));
+            let mut other = stored_of(prev, scale).only(g);
+            // A picture's border keeps its own thickness (1 px) unless copied from another picture.
+            if g == Group::Picture && Group::of(prev) != Group::Picture {
+                other.thick_mid = None;
+            }
+            s.overlay(&other);
         }
     }
     s

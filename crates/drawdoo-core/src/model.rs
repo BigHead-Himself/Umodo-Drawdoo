@@ -196,11 +196,35 @@ pub struct Picture {
     /// Where it came from: the file it was copied from, or the path or address a copied image came with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// How the image fills the object (RButton menu).
+    #[serde(default)]
+    pub mode: PicMode,
+    /// Mirror and Edge: where the image lies (its top left, its width and its height vectors, on the
+    /// screen); it stays there while the points move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<[[f64; 2]; 3]>,
+    /// Clip: where each point is on the image (pixels): the image goes with the points (distorted when
+    /// they move apart).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tex: Vec<[f64; 2]>,
+}
+
+/// How a picture's image fills its object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PicMode {
+    /// On the points: moving some of them distorts it, all of them moves or scales it (the default).
+    #[default]
+    Clip,
+    /// In place, mirrored round itself: moving points shows more or less of the mirrored tiles.
+    Mirror,
+    /// In place, its edge pixels repeated round it.
+    Edge,
 }
 
 impl Picture {
     pub fn new(file: String, w: u32, h: u32) -> Picture {
-        Picture { file, w, h, lock_aspect: true, lock_scale: false, lock_position: false, lock_rotation: true, parent_here: false, selectable: true, hsv: neutral_hsv(), opacity: 100.0, source: None }
+        Picture { file, w, h, lock_aspect: true, lock_scale: false, lock_position: false, lock_rotation: true, parent_here: false, selectable: true, hsv: neutral_hsv(), opacity: 100.0, source: None, mode: PicMode::Clip, frame: None, tex: Vec::new() }
     }
 }
 

@@ -835,8 +835,18 @@ impl App {
                     Err(e) => self.editor.toast(format!("Could not save the idex: {e}"), 3000),
                 }
             }
-            ed::Dialog::ImportIdex => {
-                let folder = paths[0].clone();
+            ed::Dialog::ImportIdex => self.import_idex(paths[0].clone()),
+            ed::Dialog::ImportDrawdoos => self.import_drawdoos(&paths, "drawdoo files"),
+            ed::Dialog::ImportPictures => self.import_pictures(&paths),
+        }
+        self.effects();
+        self.force_render();
+    }
+
+    /// Another idex's drawdoos' objects and its loose pictures added to this one (it stays as it is).
+    fn import_idex(&mut self, folder: PathBuf) {
+        {
+            {
                 let files: Vec<PathBuf> = std::fs::read_dir(&folder).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n != "idex.json" && n != "state.json")).collect()).unwrap_or_default();
                 let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("an idex").to_string();
                 self.import_drawdoos(&files, &format!("the idex {name}"));
@@ -849,11 +859,7 @@ impl App {
                     }
                 }
             }
-            ed::Dialog::ImportDrawdoos => self.import_drawdoos(&paths, "drawdoo files"),
-            ed::Dialog::ImportPictures => self.import_pictures(&paths),
         }
-        self.effects();
-        self.force_render();
     }
 
     /// Drawdoo files' objects added to the open drawdoo (their pictures copied into this idex).
@@ -911,10 +917,130 @@ impl App {
         }
     }
 
-    /// P: the clipboard's picture(s).
+    /// Ctrl+V: picture files or an image as pictures, an idex folder merged into this idex, else the objects
+    /// copied in Drawdoo.
+    fn paste(&mut self) {
+        match clipboard::read(self.msg_hwnd) {
+            Some(clipboard::Clip::Idex(dir)) => {
+                self.import_idex(dir);
+                self.effects();
+                self.force_render();
+            }
+            Some(_) => self.paste_picture(),
+            None => self.editor.paste(),
+        }
+    }
+
+    /// The screen under the editing layers in a rectangle of the desktop: RGBA, w x h.
+    fn capture_under(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+        sys::exclude_from_capture(self.draw.hwnd, true);
+        sys::exclude_from_capture(self.edit.hwnd, true);
+        std::thread::sleep(Duration::from_millis(80));
+        let shot = sys::capture_rgba(x, y, w, h);
+        sys::exclude_from_capture(self.draw.hwnd, false);
+        sys::exclude_from_capture(self.edit.hwnd, false);
+        shot
+    }
+
+    /// G, Space+G: the screen under an object (without the drawdoo) becomes its picture; outside a shape
+    /// that is not a rectangle the image is see-through.
+    fn grab_picture(&mut self, id: u64) {
+        let Some(o) = self.editor.doc.get(id).cloned() else { return };
+        let geo = ed::make_geo(&o, self.editor.scale);
+        if geo.samples.len() < 3 {
+            return;
+        }
+        let b = drawdoo_core::geom::bounds(&geo.samples);
+        let d = self.desktop;
+        let (x0, y0) = ((b[0].floor() as i32).max(d[0]), (b[1].floor() as i32).max(d[1]));
+        let (x1, y1) = ((b[2].ceil() as i32).min(d[2]), (b[3].ceil() as i32).min(d[3]));
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w < 2 || h < 2 {
+            self.editor.toast("Too small to make a picture of", 1200);
+            return;
+        }
+        let Some(mut rgba) = self.capture_under(x0, y0, w, h) else {
+            self.editor.toast("Could not take the screenshot", 2000);
+            return;
+        };
+        let rect = matches!(o.kind, drawdoo_core::model::Kind::Rectangle | drawdoo_core::model::Kind::Square | drawdoo_core::model::Kind::Picture) && o.points.len() == 4;
+        if !rect {
+            // Outside the shape: see-through (each row's spans inside the outline, even-odd).
+            let poly: Vec<(f64, f64)> = geo.samples.iter().map(|s| (s.p.x - x0 as f64, s.p.y - y0 as f64)).collect();
+            for row in 0..h {
+                let yc = row as f64 + 0.5;
+                let mut xs: Vec<f64> = Vec::new();
+                for k in 0..poly.len() {
+                    let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                    if (a.1 <= yc) != (b.1 <= yc) {
+                        xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                    }
+                }
+                xs.sort_by(|a, b| a.total_cmp(b));
+                for col in 0..w {
+                    let xc = col as f64 + 0.5;
+                    let inside = xs.iter().filter(|x| **x < xc).count() % 2 == 1;
+                    if !inside {
+                        rgba[((row * w + col) * 4 + 3) as usize] = 0;
+                    }
+                }
+            }
+        }
+        let Some(png) = clipboard::encode_png(w as u32, h as u32, &rgba) else { return };
+        let stem = format!("grabbed {}", sys::now_ms());
+        self.editor.now = sys::now_ms();
+        match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
+            Ok(rel) => {
+                self.editor.grabbed(id, rel, w as u32, h as u32, drawdoo_core::geom::v(x0 as f64, y0 as f64));
+                self.effects();
+                self.force_render();
+            }
+            Err(e) => self.editor.toast(format!("Could not save the picture: {e}"), 2500),
+        }
+    }
+
+    /// A picture switched to Clip: what shows of it (mirrored tiles or edge pixels too), drawn into a new
+    /// image that then sits on its points.
+    fn bake_picture(&mut self, id: u64) {
+        let Some(o) = self.editor.doc.get(id).cloned() else { return };
+        let geo = ed::make_geo(&o, self.editor.scale);
+        if geo.samples.len() < 3 {
+            return;
+        }
+        let b = drawdoo_core::geom::bounds(&geo.samples);
+        let (x0, y0) = (b[0].floor(), b[1].floor());
+        let (w, h) = (((b[2].ceil() - x0) as i32).max(1), ((b[3].ceil() - y0) as i32).max(1));
+        let Some(mut surface) = skia_safe::surfaces::raster_n32_premul((w, h)) else { return };
+        {
+            let c = surface.canvas();
+            c.clear(skia_safe::Color::TRANSPARENT);
+            c.translate((-x0 as f32, -y0 as f32));
+            let mut plain = o.clone();
+            if let Some(p) = plain.picture.as_mut() {
+                p.opacity = 100.0;
+                p.hsv = [0.5, 1.0, 1.0];
+            }
+            render::draw_picture(c, &plain, &geo, &self.store.dir);
+        }
+        let img = surface.image_snapshot();
+        let Some(data) = img.encode(None, skia_safe::EncodedImageFormat::PNG, 100) else { return };
+        let stem = format!("baked {}", sys::now_ms());
+        self.editor.now = sys::now_ms();
+        match self.store.add_picture_bytes(data.as_bytes(), &stem, &self.editor.doc) {
+            Ok(rel) => {
+                self.editor.baked(id, rel, w as u32, h as u32, drawdoo_core::geom::v(x0, y0));
+                self.effects();
+                self.force_render();
+            }
+            Err(e) => self.editor.toast(format!("Could not save the picture: {e}"), 2500),
+        }
+    }
+
+    /// The clipboard's picture(s).
     fn paste_picture(&mut self) {
         match clipboard::read(self.msg_hwnd) {
             Some(clipboard::Clip::Files(files)) => self.import_pictures(&files),
+            Some(clipboard::Clip::Idex(_)) => {}
             Some(clipboard::Clip::Image { png, w, h, source }) => {
                 let stem = format!("pasted {}", sys::now_ms());
                 match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
@@ -1161,6 +1287,10 @@ impl App {
                 Effect::RenameIdex(name) => self.rename_idex(&name),
                 Effect::Dialog(what) => self.start_dialog(what),
                 Effect::PastePicture => self.paste_picture(),
+                Effect::Paste => self.paste(),
+                Effect::Copied => clipboard::clear(self.msg_hwnd),
+                Effect::Grab(id) => self.grab_picture(id),
+                Effect::BakePicture(id) => self.bake_picture(id),
             }
         }
     }

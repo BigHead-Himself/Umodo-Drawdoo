@@ -251,7 +251,7 @@ fn hsv_filter(hsv: [f64; 3]) -> Option<skia_safe::ColorFilter> {
 /// with a cross.
 pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
     let Some(pic) = &o.picture else { return };
-    if o.points.len() != 4 || g.samples.len() < 3 {
+    if o.points.len() < 3 || g.samples.len() < 3 {
         return;
     }
     let file = base.join(pic.file.replace('/', "\\"));
@@ -271,9 +271,6 @@ pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
     match img {
         Some(img) => {
             let (iw, ih) = (img.width().max(1) as f64, img.height().max(1) as f64);
-            let (u, w) = ((q[1] - q[0]) * (1.0 / iw), (q[3] - q[0]) * (1.0 / ih));
-            let m = skia_safe::Matrix::new_all(u.x as f32, w.x as f32, q[0].x as f32, u.y as f32, w.y as f32, q[0].y as f32, 0.0, 0.0, 1.0);
-            c.concat(&m);
             let mut p = Paint::default();
             p.set_anti_alias(true);
             p.set_alpha_f((pic.opacity / 100.0).clamp(0.0, 1.0) as f32);
@@ -281,7 +278,40 @@ pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
                 p.set_color_filter(f);
             }
             let sampling = SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None);
-            c.draw_image_with_sampling_options(&img, (0, 0), sampling, Some(&p));
+            let n = q.len();
+            match pic.mode {
+                drawdoo_core::model::PicMode::Clip if pic.tex.len() == n => {
+                    // On its points: triangles from the centre to each side (moved points distort it).
+                    let ctr = q.iter().fold(geom::v(0.0, 0.0), |a, x| a + *x) * (1.0 / n as f64);
+                    let tc = pic.tex.iter().fold((0.0, 0.0), |a, t| (a.0 + t[0], a.1 + t[1]));
+                    let mut pos = vec![pt(ctr)];
+                    let mut tex = vec![Point::new((tc.0 / n as f64) as f32, (tc.1 / n as f64) as f32)];
+                    for k in 0..=n {
+                        pos.push(pt(q[k % n]));
+                        let t = pic.tex[k % n];
+                        tex.push(Point::new(t[0] as f32, t[1] as f32));
+                    }
+                    if let Some(sh) = img.to_shader((TileMode::Clamp, TileMode::Clamp), sampling, None) {
+                        p.set_shader(sh);
+                        let v = skia_safe::Vertices::new_copy(skia_safe::vertices::VertexMode::TriangleFan, &pos, &tex, &[], None);
+                        c.draw_vertices(&v, BlendMode::Modulate, &p);
+                    }
+                }
+                mode => {
+                    // In place (Mirror, Edge; an older picture: its first, second and last corners).
+                    let f = pic.frame.unwrap_or([[q[0].x, q[0].y], [q[1].x - q[0].x, q[1].y - q[0].y], [q[n - 1].x - q[0].x, q[n - 1].y - q[0].y]]);
+                    let m = skia_safe::Matrix::new_all((f[1][0] / iw) as f32, (f[2][0] / ih) as f32, f[0][0] as f32, (f[1][1] / iw) as f32, (f[2][1] / ih) as f32, f[0][1] as f32, 0.0, 0.0, 1.0);
+                    let tm = match mode {
+                        drawdoo_core::model::PicMode::Mirror => TileMode::Mirror,
+                        drawdoo_core::model::PicMode::Edge => TileMode::Clamp,
+                        _ => TileMode::Decal,
+                    };
+                    if let Some(sh) = img.to_shader((tm, tm), sampling, &m) {
+                        p.set_shader(sh);
+                        c.draw_path(&outline, &p);
+                    }
+                }
+            }
         }
         None => {
             c.draw_path(&outline, &paint(rgba(0.45, 0.45, 0.47, 0.6)));

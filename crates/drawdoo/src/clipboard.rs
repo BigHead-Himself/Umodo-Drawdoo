@@ -16,6 +16,18 @@ pub enum Clip {
     Files(Vec<PathBuf>),
     /// An image: PNG bytes, its size, where it came from (if the clipboard says).
     Image { png: Vec<u8>, w: u32, h: u32, source: Option<String> },
+    /// An idex folder copied (it has an idex.json).
+    Idex(PathBuf),
+}
+
+/// Empties the clipboard (objects copied in Drawdoo: Ctrl+V then pastes them, not an older image).
+pub fn clear(owner: F::HWND) {
+    unsafe {
+        if D::OpenClipboard(owner) != 0 {
+            D::EmptyClipboard();
+            D::CloseClipboard();
+        }
+    }
 }
 
 const CF_DIB: u32 = 8;
@@ -92,6 +104,9 @@ unsafe fn read_open() -> Option<Clip> {
                     let mut buf = vec![0u16; len + 1];
                     windows_sys::Win32::UI::Shell::DragQueryFileW(drop, i, buf.as_mut_ptr(), (len + 1) as u32);
                     let p = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+                    if p.is_dir() && p.join("idex.json").is_file() {
+                        return Some(Clip::Idex(p));
+                    }
                     if is_picture(&p) {
                         files.push(p);
                     }

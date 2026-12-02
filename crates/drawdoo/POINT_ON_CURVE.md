@@ -69,24 +69,24 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
        breaks; an even roundness goes free).
 9. [x] LAlt held + a quick tap (little movement) of 1/2/3/4/E/R: that setting back to what it was when the
        object was created, for objects with a selected point (ignored where not reversible).
-10. [ ] CapsLock+P picture: copies no settings; border thickness 0, opacity 0 (the border), points curvature 0
+10. [x] CapsLock+P picture: copies no settings; border thickness 0, opacity 0 (the border), points curvature 0
        and roundness 0.
-11. [ ] Picture modes (Rmouse menu): Clip (default; distorts: moving some points warps the image, all points
+11. [x] Picture modes (Rmouse menu): Clip (default; distorts: moving some points warps the image, all points
        move/scale it), Mirror (no distortion; image stays, moving points reveals mirrored tiles across the
        bounding rectangle; gaps transparent for non-rectangles), Edge (no distortion; repeated edge pixels;
        switching from Mirror keeps the tile nearest the centre, the rest becomes edge pixels).
-12. [ ] Space+G: an object becomes a picture of the screen under it (without drawdoos); squares/rectangles
+12. [x] Space+G: an object becomes a picture of the screen under it (without drawdoos); squares/rectangles
        start in Clip mode, others in Mirror mode.
-13. [ ] G during S/D creation: ends it and makes it a picture at once (square/rectangle defaults).
-14. [ ] G alone: creates a rectangle with picture defaults; the ending click grabs the image under it;
+13. [x] G during S/D creation: ends it and makes it a picture at once (square/rectangle defaults).
+14. [x] G alone: creates a rectangle with picture defaults; the ending click grabs the image under it;
        1/2/3/4/E/R during it as for S/D.
-15. [ ] Pictures: border thickness 1 by default; F4 option 4 does not copy thickness into pictures; option 3
+15. [x] Pictures: border thickness 1 by default; F4 option 4 does not copy thickness into pictures; option 3
        (picture from picture) still does.
-16. [ ] Ctrl+V: images or image files on the clipboard paste pictures (P no longer does); drawdoo objects
+16. [x] Ctrl+V: images or image files on the clipboard paste pictures (P no longer does); drawdoo objects
        paste objects; an idex folder merges into the current idex (the copied one untouched).
 17. [x] Plain wheel changes curvature where it did, except while creating S/D: roundness, until 1/2/3/4/E/R
        switches it.
-18. [ ] Pictures: scaling or dragging all points works; several (not all) points: distort (Clip mode, aspect
+18. [x] Pictures: scaling or dragging all points works; several (not all) points: distort (Clip mode, aspect
        ratio unlocked) instead of nothing; one point: distort instead of jumping scale.
 
 ## Progress log
@@ -126,3 +126,19 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
   the rest (pushes vk 0xE8 `LWIN_SENT` so the editor sees no tap). render.rs: `grips`, `grips_rect`,
   `pinned_ring`; main.rs draws grips in the dynamic layer. 74 editor tests pass.
   TODO next: pictures (items 10-16, 18), cheat sheet / README / STATUS, E scaling roundness reach.
+- commit 5: pictures. `Picture.mode: PicMode` (Clip default / Mirror / Edge), `frame` (Mirror/Edge: image
+  top left + width/height vectors, stays while points move; a pure translation of all points carries it),
+  `tex` (Clip: image px per point; drawn as a triangle fan from the centre -> distortion). fix_pictures:
+  `moving` = the gesture's own points (fixes the one-corner resize jumping back and forth), Clip with
+  aspect and scale unlocked: moved corners distort (others stay). RButton menu: l/m/d modes
+  (`set_pic_mode`: Clip->Mirror/Edge fits the frame by least squares `fit_frame`; Mirror->Edge keeps the
+  tile nearest the centre; ->Clip asks the host to bake: Effect::BakePicture -> `bake_picture` renders
+  offscreen with skia -> `Editor::baked`). G alone: Rect gesture `grab` with picture settings; G while
+  drawing S/D: ends and grabs (S/D look); Space+G: `grab_under` (selected object or nearest; closed
+  shapes) -> Effect::Grab -> host `grab_picture` (capture under both layers, non-rectangles masked
+  see-through outside the outline) -> `Editor::grabbed` (kind Picture; rect -> Clip, else Mirror). P no
+  longer pastes; Ctrl+V -> Effect::Paste -> host `paste` (idex folder -> `import_idex`, image/files ->
+  pictures, else `Editor::paste`); Ctrl+C -> Effect::Copied -> `clipboard::clear`. CapsLock+P: border 0
+  px, alpha 0, curvature 0, roundness 0. Pictures take thickness only from pictures (stored::for_new).
+  hooks: G (0x47) is used. 75 editor tests pass.
+  TODO: cheat sheet / README / STATUS docs; E scaling roundness reach; try it live (`run`).

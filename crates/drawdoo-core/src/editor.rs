@@ -65,6 +65,7 @@ pub mod vk {
     pub const X: u16 = 0x58;
     pub const Y: u16 = 0x59;
     pub const Z: u16 = 0x5A;
+    pub const G: u16 = 0x47;
     pub const LWIN: u16 = 0x5B;
     /// Not a key: LWin went to Windows with another key (Win+D...), so its going up is no tap.
     pub const LWIN_SENT: u16 = 0xE8;
@@ -130,9 +131,20 @@ pub enum Effect {
     OpenPath(String),
     /// F3's menu: a Windows dialog to choose what to open, save as or import.
     Dialog(Dialog),
-    /// P: a picture from the clipboard (an image, or picture files copied): the host reads it, copies it into
+    /// A picture from the clipboard (an image, or picture files copied): the host reads it, copies it into
     /// the idex and calls `add_picture`.
     PastePicture,
+    /// Ctrl+V: the host looks at the clipboard: an image or picture files (`add_picture`), an idex folder
+    /// (merged into this idex), else the objects copied in Drawdoo (`paste`).
+    Paste,
+    /// Ctrl+C copied objects: the host empties the clipboard, so Ctrl+V pastes them, not an older image.
+    Copied,
+    /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
+    /// and calls `grabbed`.
+    Grab(Id),
+    /// A picture switched to Clip: the host draws what shows of it (mirrored tiles or edge pixels too)
+    /// into a new image and calls `baked`.
+    BakePicture(Id),
     /// Space+N / Insert, then I: the idex gets this name (the host renames its folder, then calls `idex_renamed`).
     RenameIdex(String),
     /// Insert: the file gets this name (the host renames it, then calls `file_renamed`).
@@ -673,6 +685,7 @@ enum L {
     S,
     C,
     F,
+    G,
     N,
     R,
     E,
@@ -768,7 +781,8 @@ enum Gesture {
     /// wheel job); `k`, `angle`: the wheel's size and turn jobs (E, R), on top of what the pointer gives;
     /// `even`: even roundness (2 switches it).
     /// `sides`: how many points (V and the wheel: 3 a triangle, 4, 5 a pentagon...).
-    Rect { main: Main, square: bool, from_centre: bool, start: V, round: [f64; 2], curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize },
+    /// `grab`: made with G: picture settings, and the screen under it becomes its picture when it ends.
+    Rect { main: Main, square: bool, from_centre: bool, start: V, round: [f64; 2], curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize, grab: bool },
     Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
@@ -854,6 +868,7 @@ fn logical(m: Main) -> (L, bool) {
                 vk::S => L::S,
                 vk::C => L::C,
                 vk::F => L::F,
+                vk::G => L::G,
                 vk::N => L::N,
                 vk::R => L::R,
                 vk::E => L::E,
@@ -2693,8 +2708,8 @@ impl Editor {
         let sel_pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let sel_c = if sel_pts.is_empty() { v(0.0, 0.0) } else { sel_pts.iter().fold(v(0.0, 0.0), |a, p| a + p.1) * (1.0 / sel_pts.len() as f64) };
         match self.gesture.clone() {
-            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: k0, angle: a0, even, sides } => {
-                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even, sides };
+            Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: k0, angle: a0, even, sides, grab } => {
+                self.gesture = Gesture::Rect { main, square, from_centre, start, round, curv, obj, k: (k0 * k).clamp(0.02, 50.0), angle: a0 + angle, even, sides, grab };
             }
             Gesture::Extend { main, obj, at_start, new_pt, mid, notches, .. } => {
                 if sel_pts.len() < 2 {
@@ -2951,8 +2966,11 @@ impl Editor {
                         self.combo.ctrl = false;
                     }
                 },
-                (L::C, false) => self.copy(),
-                (L::V, false) => self.paste(),
+                (L::C, false) => {
+                    self.copy();
+                    self.effects.push(Effect::Copied);
+                }
+                (L::V, false) => self.effects.push(Effect::Paste),
                 // Ctrl+F: close keeping the points where they are (the curve moves in).
                 (L::F, false) => self.close_or_join(true),
                 // Ctrl+S / Ctrl+D: a square / rectangle (Ctrl let go and pressed again holds its scaling to an axis).
@@ -3020,6 +3038,7 @@ impl Editor {
                 L::X => self.begin_delete(m, DelMode::Segments),
                 L::S => self.begin_rect(m, true, self.defaults.s_flip),
                 L::D => self.begin_rect(m, false, self.defaults.d_flip),
+                L::G => self.grab_under(),
                 L::N => self.open_menu(MenuKind::Rename, None, self.cursor),
                 _ => {}
             }
@@ -3066,7 +3085,12 @@ impl Editor {
             L::K3 => self.begin_popup(m, BarKind::Thickness, false),
             L::K4 => self.open_color_panel(),
             L::T => self.parent_to_active(),
-            L::P => self.effects.push(Effect::PastePicture),
+            L::G => {
+                self.begin_rect(m, false, !self.defaults.d_flip);
+                if let Gesture::Rect { grab, .. } = &mut self.gesture {
+                    *grab = true;
+                }
+            }
             L::R => self.begin_popup(m, BarKind::Rotate, false),
             L::E => self.begin_popup(m, BarKind::Scale, false),
             L::C => {
@@ -3114,6 +3138,13 @@ impl Editor {
     fn creating_down(&mut self, m: Main) {
         match m {
             Main::Btn(Btn::L) => self.finish_gesture(),
+            Main::Key(vk::G) => {
+                // G while drawing a square or rectangle: it ends, and the screen under it becomes its picture.
+                if let Gesture::Rect { grab, obj, .. } = &mut self.gesture {
+                    *grab = obj.is_some();
+                    self.finish_gesture();
+                }
+            }
             Main::Key(k) if k == vk::S || k == vk::D => {
                 let to_square = k == vk::S;
                 if let Gesture::Rect { square, .. } = &mut self.gesture {
@@ -3372,7 +3403,7 @@ impl Editor {
         let st = self.settings_for(if square { Group::Square } else { Group::Rect }, self.doc.ids.next_object);
         let round = [st.round.unwrap_or(self.cfg.rect_curvature); 2];
         let curv = st.curv_mid.unwrap_or(0.0);
-        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true), sides: 4 };
+        self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true), sides: 4, grab: false };
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -3793,7 +3824,7 @@ impl Editor {
                 }
                 self.gesture = Gesture::Arrow { main, start, obj, notches, even };
             }
-            Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides } => {
+            Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides, grab } => {
                 // Shift held: a square becomes a rectangle and a rectangle a square, for as long as it is held.
                 let square = square0 != self.shift();
                 // Ctrl pressed while drawing: the scaling held to the X or Y axis through where it went down.
@@ -3808,7 +3839,7 @@ impl Editor {
                 if obj.is_none() && p.dist(start) > drag {
                     let id = self.doc.ids.object();
                     let mut o = Object::new(id, if square { Kind::Square } else { Kind::Rectangle }, now);
-                    let g = if square { Group::Square } else { Group::Rect };
+                    let g = if grab { Group::Picture } else if square { Group::Square } else { Group::Rect };
                     let st = self.settings_for(g, id);
                     o.color = self.new_color_of(&st, id);
                     o.fill = self.new_fill_of(&st, id);
@@ -3885,7 +3916,7 @@ impl Editor {
                     }
                     self.touched(id);
                 }
-                self.gesture = Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides };
+                self.gesture = Gesture::Rect { main, square: square0, from_centre, start, round, curv, obj, k, angle, even, sides, grab };
             }
             _ => {}
         }
@@ -3986,7 +4017,7 @@ impl Editor {
                     self.snap = None;
                 }
             },
-            Gesture::Rect { square, round, curv, obj, even, sides, .. } => match obj {
+            Gesture::Rect { square, round, curv, obj, even, sides, grab, .. } => match obj {
                 Some(id) => {
                     let square = square != self.shift();
                     // Rounded all the way: a square is a circle, a rectangle with free corners an ellipse (with even
@@ -4007,6 +4038,10 @@ impl Editor {
                     }
                     let note = format!("drew {}{}", self.names(&[id]), self.wheel_note());
                     self.commit("drew", note, Vec::new());
+                    if grab {
+                        // G: the screen under it becomes its picture (the host captures it).
+                        self.effects.push(Effect::Grab(id));
+                    }
                 }
                 None => {
                     self.snap = None;
@@ -4896,7 +4931,8 @@ impl Editor {
     }
 
     /// Ctrl+V: the copied points, centred on the pointer, selected.
-    fn paste(&mut self) {
+    /// The objects copied in Drawdoo (Ctrl+V, when the clipboard has no picture or idex).
+    pub fn paste(&mut self) {
         if self.clipboard.is_empty() {
             self.toast("Nothing copied", 900);
             return;
@@ -4976,20 +5012,27 @@ impl Editor {
             let id = e.doc.ids.object();
             let st = e.settings_for(Group::Picture, id);
             let mut o = Object::new(id, Kind::Picture, e.now);
-            o.color = e.new_color_of(&st, id);
             o.closed = true;
-            let t = e.sz(st.thick_mid.unwrap_or(1.0));
-            let c = st.curv_mid.unwrap_or(0.0);
-            let even = st.even.unwrap_or(true);
+            // CapsLock+P copies nothing: no border (0 px, see-through), sharp corners.
+            let (t, c, f, even) = if cover {
+                (0.0, 0.0, 0.0, true)
+            } else {
+                o.color = e.new_color_of(&st, id);
+                (e.sz(st.thick_mid.unwrap_or(1.0)), st.curv_mid.unwrap_or(0.0), st.round.unwrap_or(0.08), st.even.unwrap_or(true))
+            };
+            if cover {
+                o.color[3] = 0.0;
+            }
             for q in [lt, v(rb.x, lt.y), rb, v(lt.x, rb.y)] {
                 let pt = e.new_point(q, t, c, even);
                 o.points.push(pt);
             }
             let g = o.gpts();
-            let f = st.round.unwrap_or(0.08);
             for (i, pt) in o.points.iter_mut().enumerate() {
                 pt.round = geom::reach_of(&g, true, i, f);
             }
+            let (fw, fh) = (w as f64, h as f64);
+            pic.tex = vec![[0.0, 0.0], [fw, 0.0], [fw, fh], [0.0, fh]];
             o.picture = Some(pic);
             if cover {
                 e.doc.objects.insert(0, o);
@@ -5041,19 +5084,52 @@ impl Editor {
     /// the aspect ratio when that is locked), and what a padlock forbids is taken back.
     fn fix_pictures(&mut self) {
         let Some(snap) = self.snap.as_ref() else { return };
+        // The points the gesture itself moves (the others may stand where an earlier fix put them).
+        let moving: Option<HashSet<Id>> = match &self.gesture {
+            Gesture::Move { pts, .. } => Some(pts.iter().map(|p| p.0).collect()),
+            Gesture::Popup { bar, .. } => Some(bar.pts.iter().map(|p| p.0).collect()),
+            _ => None,
+        };
         let mut fixes: Vec<(Id, [V; 4])> = Vec::new();
+        let mut frames: Vec<(Id, Option<[[f64; 2]; 3]>)> = Vec::new();
         for o in &self.doc.objects {
             let Some(pic) = &o.picture else { continue };
             let Some(b) = snap.iter().find(|x| x.id == o.id) else { continue };
-            if b.points.len() != 4 || o.points.len() != 4 || b.points.iter().zip(&o.points).all(|(x, y)| x.p() == y.p()) {
+            if b.points.len() != o.points.len() || b.points.iter().zip(&o.points).all(|(x, y)| x.p() == y.p()) {
+                continue;
+            }
+            if pic.mode != model::PicMode::Clip {
+                // The image stays where it is; moved whole (all points by the same step), it goes along.
+                let d = o.points[0].p() - b.points[0].p();
+                let along = b.points.iter().zip(&o.points).all(|(x, y)| (y.p() - x.p()).dist(d) < 1e-6);
+                let f0 = b.picture.as_ref().and_then(|x| x.frame);
+                let f = if along { f0.map(|f| [[f[0][0] + d.x, f[0][1] + d.y], f[1], f[2]]) } else { f0 };
+                if f != pic.frame {
+                    frames.push((o.id, f));
+                }
+                continue;
+            }
+            if o.points.len() != 4 {
                 continue;
             }
             let Some((c0, u0, w0)) = Editor::frame_of(b) else { continue };
             let old: Vec<V> = b.points.iter().map(|p| p.p()).collect();
             let new: Vec<V> = o.points.iter().map(|p| p.p()).collect();
-            let moved: Vec<usize> = (0..4).filter(|&i| old[i].dist(new[i]) > 1e-6).collect();
+            let moved: Vec<usize> = match &moving {
+                Some(set) => (0..4).filter(|&i| set.contains(&o.points[i].id)).collect(),
+                None => (0..4).filter(|&i| old[i].dist(new[i]) > 1e-6).collect(),
+            };
             let t = Similarity::between(b, o, 1.0);
-            let similar = old.iter().zip(&new).all(|(a, n)| t.apply(*a).dist(*n) <= 0.5);
+            let similar = moved.len() == 4 && old.iter().zip(&new).all(|(a, n)| t.apply(*a).dist(*n) <= 0.5);
+            if !similar && !pic.lock_aspect && !pic.lock_scale {
+                // Clip with the aspect ratio free: some corners moved distort the image (they stay as moved;
+                // the others where they were).
+                let back: Vec<V> = (0..4).map(|i| if moved.contains(&i) { new[i] } else { old[i] }).collect();
+                if back.iter().zip(&new).any(|(a, b)| a.dist(*b) > 1e-9) {
+                    fixes.push((o.id, [back[0], back[1], back[2], back[3]]));
+                }
+                continue;
+            }
             let (mut c, mut u, mut w);
             if similar {
                 // Moved, turned or scaled whole.
@@ -5116,6 +5192,12 @@ impl Editor {
             }
             self.touched(id);
         }
+        for (id, f) in frames {
+            if let Some(pic) = self.doc.get_mut(id).and_then(|o| o.picture.as_mut()) {
+                pic.frame = f;
+            }
+            self.touched(id);
+        }
     }
 
     /// A picture's menu (RButton on it).
@@ -5148,6 +5230,9 @@ impl Editor {
                 p.lock_rotation = !p.lock_rotation;
                 format!("the rotation {}", if p.lock_rotation { "locked" } else { "free" })
             }),
+            'l' => self.set_pic_mode(t, model::PicMode::Clip),
+            'm' => self.set_pic_mode(t, model::PicMode::Mirror),
+            'd' => self.set_pic_mode(t, model::PicMode::Edge),
             'h' => toggle(self, &|p| {
                 p.parent_here = !p.parent_here;
                 if p.parent_here { "new objects parented to it".into() } else { "new objects not parented to it".into() }
@@ -5447,6 +5532,10 @@ impl Editor {
             labels.push(('r', format!("Rotation: {}", lock(pic.lock_rotation)), true));
             labels.push(('h', format!("Parent new objects here: {}", if pic.parent_here { "On" } else { "Off" }), true));
             labels.push(('f', "Fit to screen".into(), true));
+            let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
+            labels.push(('l', format!("Clip: the image on its points, distorted with them{}", on(model::PicMode::Clip)), true));
+            labels.push(('m', format!("Mirror: the image in place, mirrored round it{}", on(model::PicMode::Mirror)), true));
+            labels.push(('d', format!("Edge: the image in place, its edge pixels round it{}", on(model::PicMode::Edge)), true));
             labels.push(('e', format!("Selectable: {}", if pic.selectable { "On" } else { "Off" }), true));
             labels.push(('n', "Rename it (N)".into(), true));
             labels.push(('c', "Its colours (3)".into(), pic.selectable));
@@ -7066,5 +7155,171 @@ impl Editor {
             Make::Square => self.begin_rect(m, true, !self.defaults.s_flip),
             Make::Rect => self.begin_rect(m, false, !self.defaults.d_flip),
         }
+    }
+}
+
+
+// ------------------------------------------------------------------ picture modes, grabbing the screen
+
+/// The affine frame (top left, width vector, height vector of a `w` x `h` image) that best lays image
+/// points `tex` on screen points `pts` (least squares).
+pub fn fit_frame(pts: &[V], tex: &[[f64; 2]], w: f64, h: f64) -> Option<[[f64; 2]; 3]> {
+    let n = pts.len().min(tex.len());
+    if n < 3 {
+        return None;
+    }
+    // Solve [x y 1] * M = [X Y] for M (3 x 2): the normal equations.
+    let mut a = [[0.0f64; 3]; 3];
+    let mut bx = [0.0f64; 3];
+    let mut by = [0.0f64; 3];
+    for i in 0..n {
+        let r = [tex[i][0], tex[i][1], 1.0];
+        for j in 0..3 {
+            for k in 0..3 {
+                a[j][k] += r[j] * r[k];
+            }
+            bx[j] += r[j] * pts[i].x;
+            by[j] += r[j] * pts[i].y;
+        }
+    }
+    let det = |m: &[[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det(&a);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let solve = |b: &[f64; 3]| {
+        let mut out = [0.0; 3];
+        for c in 0..3 {
+            let mut m = a;
+            for r in 0..3 {
+                m[r][c] = b[r];
+            }
+            out[c] = det(&m) / d;
+        }
+        out
+    };
+    let (mx, my) = (solve(&bx), solve(&by));
+    // x' = mx[0] x + mx[1] y + mx[2]; the image's top left, (w, 0) and (0, h).
+    let o = [mx[2], my[2]];
+    Some([o, [mx[0] * w, my[0] * w], [mx[1] * h, my[1] * h]])
+}
+
+impl Editor {
+    /// Space+G: the object with selected points (else the one nearest the pointer) gets the screen under
+    /// it as its picture.
+    fn grab_under(&mut self) {
+        let objs = self.selected_objects();
+        let id = match objs.first() {
+            Some(id) => Some(*id),
+            None => {
+                let c = self.cursor;
+                self.nearest_object(c)
+            }
+        };
+        match id.and_then(|id| self.doc.get(id)) {
+            Some(o) if o.is_closed_shape() => {
+                let id = o.id;
+                self.effects.push(Effect::Grab(id));
+            }
+            Some(_) => self.toast("Only a closed shape can hold a picture (F closes it)", 1500),
+            None => self.toast("Nothing to make a picture of", 1200),
+        }
+    }
+
+    /// The host's capture of the screen under object `id` (`file`, `w` x `h`, its top left at `at`): the
+    /// object becomes a picture of it (keeping its own look). Squares and rectangles start in Clip mode,
+    /// other shapes in Mirror mode.
+    pub fn grabbed(&mut self, id: Id, file: String, w: u32, h: u32, at: V) {
+        let now = self.now;
+        self.edit(|e| {
+            let o = e.doc.get_mut(id)?;
+            let rect = matches!(o.kind, Kind::Rectangle | Kind::Square | Kind::Picture) && o.points.len() == 4;
+            let mut pic = model::Picture::new(file, w, h);
+            pic.source = Some("the screen under it".into());
+            pic.mode = if rect { model::PicMode::Clip } else { model::PicMode::Mirror };
+            pic.frame = Some([[at.x, at.y], [w as f64, 0.0], [0.0, h as f64]]);
+            pic.tex = o.points.iter().map(|p| [p.x - at.x, p.y - at.y]).collect();
+            if !rect {
+                pic.lock_aspect = false;
+            }
+            o.picture = Some(pic);
+            o.fill = None;
+            o.closed = true;
+            o.kind = Kind::Picture;
+            if !o.renamed {
+                o.name = model::auto_name(Kind::Picture, id);
+            }
+            o.modified = now;
+            let name = o.name.clone();
+            Some(("grabbed".into(), format!("made {name} a picture of the screen under it")))
+        });
+    }
+
+    /// A picture's mode (RButton menu). To Clip: the host bakes what shows into a new image (`baked`);
+    /// Clip to Mirror or Edge: the image's place from where its points are; Mirror to Edge: the mirrored
+    /// tile nearest the object's centre stays, edge pixels round it.
+    fn set_pic_mode(&mut self, id: Id, mode: model::PicMode) {
+        let Some(o) = self.doc.get(id) else { return };
+        let Some(pic) = o.picture.clone() else { return };
+        if pic.mode == mode {
+            return;
+        }
+        if mode == model::PicMode::Clip {
+            self.effects.push(Effect::BakePicture(id));
+            return;
+        }
+        let pts: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+        let (w, h) = (pic.w as f64, pic.h as f64);
+        let mut frame = match pic.mode {
+            model::PicMode::Clip => {
+                let tex = if pic.tex.len() == pts.len() { pic.tex.clone() } else { vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]] };
+                fit_frame(&pts, &tex, w, h)
+            }
+            _ => pic.frame,
+        };
+        if let (model::PicMode::Mirror, model::PicMode::Edge, Some(f)) = (pic.mode, mode, frame) {
+            let (o0, u, wv) = (v(f[0][0], f[0][1]), v(f[1][0], f[1][1]), v(f[2][0], f[2][1]));
+            let c = pts.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / pts.len().max(1) as f64);
+            let det = u.cross(wv);
+            if det.abs() > 1e-9 {
+                let (a, b) = ((c - o0).cross(wv) / det, u.cross(c - o0) / det);
+                let (i, j) = (a.floor(), b.floor());
+                let (fi, fj) = ((i as i64).rem_euclid(2) == 1, (j as i64).rem_euclid(2) == 1);
+                let o2 = o0 + u * (i + if fi { 1.0 } else { 0.0 }) + wv * (j + if fj { 1.0 } else { 0.0 });
+                let (u2, w2) = (if fi { u * -1.0 } else { u }, if fj { wv * -1.0 } else { wv });
+                frame = Some([[o2.x, o2.y], [u2.x, u2.y], [w2.x, w2.y]]);
+            }
+        }
+        let now = self.now;
+        self.edit(|e| {
+            let o = e.doc.get_mut(id)?;
+            let pic = o.picture.as_mut()?;
+            pic.mode = mode;
+            pic.frame = frame;
+            o.modified = now;
+            let name = o.name.clone();
+            let word = if mode == model::PicMode::Mirror { "mirror" } else { "edge" };
+            Some(("picture-mode".into(), format!("{name}: {word} mode")))
+        });
+    }
+
+    /// The host baked picture `id` (what showed of it, mirrored tiles or edge pixels too) into `file`
+    /// (`w` x `h`, its top left at `at`): Clip mode, the image on its points.
+    pub fn baked(&mut self, id: Id, file: String, w: u32, h: u32, at: V) {
+        let now = self.now;
+        self.edit(|e| {
+            let o = e.doc.get_mut(id)?;
+            let tex: Vec<[f64; 2]> = o.points.iter().map(|p| [p.x - at.x, p.y - at.y]).collect();
+            let pic = o.picture.as_mut()?;
+            pic.file = file;
+            pic.w = w;
+            pic.h = h;
+            pic.mode = model::PicMode::Clip;
+            pic.frame = None;
+            pic.tex = tex;
+            o.modified = now;
+            let name = o.name.clone();
+            Some(("picture-mode".into(), format!("{name}: clip mode (what showed of it kept)")))
+        });
     }
 }
