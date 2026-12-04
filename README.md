@@ -15,6 +15,8 @@ The drawdoo data, its log and its files are **draw-core**, a core service in Umo
 other apps use to read and write drawdoos too. Drawdoo pins a release of it in `Cargo.toml`
 (`tag = "draw-core-v<version>"`); to work on both at once, point `draw-core` at a local checkout of Umodo-Core for a
 while (`path = "C:/WORKSPACE/UMOD/crates/draw-core"`), then pin the new tag.
+To move the pin, change the tag in `Cargo.toml` and draw-core's commit in `Cargo.lock` by hand, then build
+with `--locked`: `cargo update -p draw-core` also re-resolved `syn` here once (2026-12-03) and broke Skia's build.
 
 ```
 cargo test --workspace

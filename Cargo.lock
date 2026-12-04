@@ -90,7 +90,7 @@ dependencies = [
 [[package]]
 name = "draw-core"
 version = "0.1.0"
-source = "git+https://github.com/BigHead-Himself/Umodo-Core?tag=draw-core-v0.1.0#6b8cb8bffd01a9f58a9a54a9e8358925509fc547"
+source = "git+https://github.com/BigHead-Himself/Umodo-Core?tag=draw-core-v0.1.0#fbaa2f81a4029f3855e3a915e7f173736ccc301d"
 dependencies = [
  "serde",
  "serde_json",
