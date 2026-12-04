@@ -247,6 +247,18 @@ fn hsv_filter(hsv: [f64; 3]) -> Option<skia_safe::ColorFilter> {
     Some(skia_safe::color_filters::matrix_row_major(&arr, None))
 }
 
+/// A triangle fan with texture coordinates and no colours. Built with Skia's builder: `Vertices::new_copy`
+/// asserts that the colours are as many as the positions (skia-safe 0.157), so an empty colour list there
+/// panics, and the picture drawn that way ended the program.
+fn textured_fan(pos: &[Point], tex: &[Point]) -> skia_safe::Vertices {
+    let mut b = skia_safe::vertices::Builder::new(skia_safe::vertices::VertexMode::TriangleFan, pos.len(), 0, skia_safe::vertices::BuilderFlags::HAS_TEX_COORDS);
+    b.positions().copy_from_slice(pos);
+    if let Some(t) = b.tex_coords() {
+        t.copy_from_slice(tex);
+    }
+    b.detach()
+}
+
 /// A picture's image on its rectangle (the image's top left on its first corner), clipped to its rounded
 /// outline, its colours as its HSV says, at its opacity. A picture whose file cannot be read: a grey box
 /// with a cross.
@@ -294,8 +306,7 @@ pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
                     }
                     if let Some(sh) = img.to_shader((TileMode::Clamp, TileMode::Clamp), sampling, None) {
                         p.set_shader(sh);
-                        let v = skia_safe::Vertices::new_copy(skia_safe::vertices::VertexMode::TriangleFan, &pos, &tex, &[], None);
-                        c.draw_vertices(&v, BlendMode::Modulate, &p);
+                        c.draw_vertices(&textured_fan(&pos, &tex), BlendMode::Modulate, &p);
                     }
                 }
                 mode => {
@@ -1643,4 +1654,47 @@ pub fn tips_bar(c: &Canvas, tips: &[Tip], l: &TipsLayout, rect: [f64; 4], hover_
         text(c, t.text, x as f32, cy as f32 + 4.2 * s32, TIP_TEXT * s32, TEXT, false);
     }
     c.restore();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use drawdoo_edit::editor::Config;
+    use drawdoo_edit::model::{Doc, PicMode, Space};
+    use skia_safe::surfaces;
+
+    /// A picture drawn through the real Skia path (its textured fan, and the in-place modes): the
+    /// program once ended there (skia-safe's `Vertices::new_copy` asserts its colours' count).
+    #[test]
+    fn a_picture_is_drawn_with_skia_in_every_mode() {
+        let dir = std::env::temp_dir().join(format!("drawdoo-render-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pictures")).unwrap();
+        // A 40 x 20 red image.
+        let rgba: Vec<u8> = (0..40 * 20).flat_map(|_| [255u8, 0, 0, 255]).collect();
+        std::fs::write(dir.join("pictures").join("red.png"), crate::clipboard::encode_png(40, 20, &rgba).unwrap()).unwrap();
+        for mode in [PicMode::Clip, PicMode::Mirror, PicMode::Edge] {
+            let mut e = Editor::new(Doc::new(1, "drawdoo-00001".into(), 0, Space::default()), Vec::new(), Config::default());
+            e.cursor = geom::v(100.0, 50.0);
+            let id = e.add_picture("pictures/red.png".into(), 40, 20, None, false).unwrap();
+            e.doc.get_mut(id).unwrap().picture.as_mut().unwrap().mode = mode;
+            e.prepare();
+            let o = e.doc.get(id).unwrap().clone();
+            let g = e.geo(id).unwrap();
+            let mut s = surfaces::raster_n32_premul((200, 100)).unwrap();
+            s.canvas().clear(Color::WHITE);
+            draw_picture(s.canvas(), &o, g, &dir);
+            let info = ImageInfo::new_n32_premul((200, 100), None);
+            let mut px = vec![0u8; 200 * 100 * 4];
+            assert!(s.read_pixels(&info, &mut px, 200 * 4, (0, 0)));
+            // The picture's middle (100, 50) is red (BGRA on Windows' N32, RGBA elsewhere: red is
+            // the one channel that is high, whichever end it is at).
+            let at = (50 * 200 + 100) * 4;
+            let (a, b, c) = (px[at], px[at + 1], px[at + 2]);
+            assert!(b < 40 && ((a > 200 && c < 40) || (c > 200 && a < 40)), "{mode:?}: the picture's middle is {:?}", &px[at..at + 4]);
+            // Far from it, the white background.
+            let out = (5 * 200 + 5) * 4;
+            assert_eq!(&px[out..out + 3], &[255, 255, 255], "{mode:?}: outside the picture");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
