@@ -1875,6 +1875,10 @@ impl App {
         self.edit_p.invalidate();
         self.views_changed();
         self.editor.refresh_capture_menu();
+        if by != "F6" {
+            // Another program (Mindoo's recodoo menu) switched it: said, as F6's own switches show in the menu.
+            self.editor.toast("Recordings, magnifier, snips: changed by another program (F6 shows them)", 1800);
+        }
     }
 
     fn look_up(&mut self, ids: Vec<u64>) {

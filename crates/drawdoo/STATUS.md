@@ -667,8 +667,8 @@ Decisions (mine):
 - "Subsections" = section titles with indented items in one menu (everything visible at once, one key each), not
   fly-out submenus. Mindoo: a pop-up with the same nesting under a fourth button.
 - No pause and no "Switching recording mode, hold on..." warning: Windows applies the change on the next frame of a
-  running recording (tested with ffmpeg ddagrab, the editing marks left and came back mid-recording). A short toast /
-  flash confirms the switch instead.
+  running recording (tested with ffmpeg ddagrab, the editing marks left and came back mid-recording). F6's switches
+  show in the menu at once; a switch from Mindoo gets a toast here and a flash there.
 - What Windows can't do is greyed in the menu: the magnifier can't drop what is recorded (it copies the screen as
   recorders see it) nor show a window left out of recordings (PrintWindow gives black): "Mindoo widgets" in the
   magnifier follows Record Mindoo; recorded objects/widgets always show in it.
