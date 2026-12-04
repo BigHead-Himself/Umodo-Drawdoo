@@ -142,6 +142,10 @@ pub fn derived(o: &Object, targets: Option<&Value>) -> Value {
     if o.is_closed_shape() && o.fill.is_some_and(|f| f[3] > 0.0) {
         looks.push_str(", filled");
     }
+    if o.is_sticky() {
+        // A snip, or Sticky turned on: on the screen while Drawdoo is otherwise off.
+        looks.push_str(", sticky (stays on the screen and usable while Drawdoo is off)");
+    }
     let mut d = json!({
         "looks_like": looks,
         "bbox": [b[0].round(), b[1].round(), b[2].round(), b[3].round()],

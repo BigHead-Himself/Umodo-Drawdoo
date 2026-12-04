@@ -742,22 +742,14 @@ impl App {
         self.sync_pins();
     }
 
-    /// The pinned pictures' rectangles (with room for their points' zones), while the drawings show.
-    fn pin_rects(&self) -> Vec<[i32; 4]> {
+    /// Where the sticky objects are (snips, and any object with Sticky on: their insides, open ones' strokes,
+    /// every point's zone), while the drawings show: Drawdoo takes the mouse there while it is otherwise off.
+    fn pin_rects(&mut self) -> Vec<[i32; 4]> {
         if !self.visible || self.peek || (guard::away() != guard::Away::No && !self.replay) {
             return Vec::new();
         }
         let m = 16.0 * self.editor.scale;
-        self.editor
-            .doc
-            .objects
-            .iter()
-            .filter(|o| o.picture.as_ref().is_some_and(|p| p.pinned))
-            .map(|o| {
-                let b = o.point_bounds();
-                [(b[0] - m).floor() as i32, (b[1] - m).floor() as i32, (b[2] + m).ceil() as i32, (b[3] + m).ceil() as i32]
-            })
-            .collect()
+        self.editor.sticky_rects(m).into_iter().map(|b| [b[0].floor() as i32, b[1].floor() as i32, b[2].ceil() as i32, b[3].ceil() as i32]).collect()
     }
 
     /// Pins: on where pinned pictures are (and everywhere while a snip is drawn, a pin dragged or a menu is

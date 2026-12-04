@@ -2528,7 +2528,8 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     let o = e.doc.objects.last().unwrap();
     let pic = o.picture.as_ref().unwrap();
     assert_eq!((o.id, o.kind, o.parent), (id, Kind::Picture, None));
-    assert!(pic.pinned && pic.lock_aspect && pic.selectable);
+    // A snip is only options every object has: Sticky on (not the older picture-only pinned flag).
+    assert!(o.sticky && o.is_sticky() && !pic.pinned && pic.lock_aspect && pic.selectable);
     assert_ne!(e.doc.objects[0].id, id);
     assert_eq!(e.doc.objects[0].id, bg);
     // Pressed anywhere on it: dragged whole; let go, its points are too (a pin shows no handles).
@@ -2561,4 +2562,68 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     mv(&mut e, 600.0, 600.0);
     tap(&mut e, vk::ESC);
     assert!(!e.snipping() && e.doc.objects.len() == n && e.effects.contains(&Effect::SnipEnded));
+}
+
+#[test]
+fn sticky_is_an_option_of_every_object_and_a_snip_without_it_is_an_ordinary_picture() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    // A slanted line, made sticky from its menu (RButton on its stroke, T).
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (700.0, 500.0));
+    let line = e.doc.objects[0].id;
+    tap(&mut e, vk::ESC);
+    mv(&mut e, 400.0, 300.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    let Ui::Context(m) = &e.ui else { panic!("{:?}", e.ui) };
+    let it = m.menu.items.iter().find(|i| i.key == 't').expect("a Sticky item");
+    assert_eq!(it.label, "Sticky: Off");
+    assert!(!it.tip.is_empty());
+    tap(&mut e, vk::T);
+    assert!(e.doc.get(line).unwrap().is_sticky());
+    // Where Drawdoo takes the mouse while it is off: along the stroke and round the points, not the whole box.
+    let rects = e.sticky_rects(16.0);
+    let covered = |x: f64, y: f64| rects.iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
+    assert!(covered(400.0, 300.0) && covered(100.0, 100.0) && covered(700.0, 500.0) && covered(250.0, 200.0));
+    assert!(!covered(650.0, 150.0) && !covered(150.0, 450.0), "the box's empty corners pass");
+    // Pressed on its stroke: dragged whole; let go, nothing stays selected.
+    drag_btn(&mut e, Btn::L, (400.0, 300.0), (450.0, 320.0));
+    assert_eq!(xy(&e, 0), vec![(150.0, 120.0), (750.0, 520.0)]);
+    assert!(e.selected().is_empty());
+    // A snip turned not sticky: an ordinary picture (a press inside draws, as on any picture).
+    mv(&mut e, 1000.0, 600.0);
+    e.begin_snip(None);
+    drag_btn(&mut e, Btn::L, (1000.0, 600.0), (1200.0, 700.0));
+    let snip = e.doc.objects.last().unwrap().id;
+    e.grabbed(snip, "pictures/snip.png".into(), 200, 100, drawdoo_edit::geom::v(1000.0, 600.0));
+    assert!(e.doc.get(snip).unwrap().is_sticky());
+    mv(&mut e, 1100.0, 650.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Picture));
+    tap(&mut e, vk::T);
+    assert!(!e.doc.get(snip).unwrap().is_sticky());
+    let n = e.doc.objects.len();
+    drag_btn(&mut e, Btn::L, (1050.0, 630.0), (1150.0, 680.0));
+    assert_eq!(e.doc.objects.len(), n + 1, "a new line drawn on it");
+    assert_eq!(xy(&e, n - 1)[0], (1000.0, 600.0), "the picture stayed");
+}
+
+#[test]
+fn an_older_files_pinned_picture_opens_sticky() {
+    let mut e = ed();
+    let mut doc = e.doc.clone();
+    let mut o = drawdoo_edit::model::Object::new(7, Kind::Picture, 0);
+    o.closed = true;
+    for q in [(10.0, 10.0), (110.0, 10.0), (110.0, 60.0), (10.0, 60.0)] {
+        o.points.push(drawdoo_edit::model::Point::new(doc.ids.point(), q.0, q.1, 1.0, 0.0, 0));
+    }
+    let mut pic = drawdoo_edit::model::Picture::new("pictures/old.png".into(), 100, 50);
+    pic.pinned = true;
+    o.picture = Some(pic);
+    doc.objects.push(o);
+    e.replace_doc(doc, Vec::new());
+    assert!(e.doc.objects[0].is_sticky());
+    assert!(!e.sticky_rects(0.0).is_empty());
 }

@@ -836,6 +836,12 @@ const HOLD_MS: i64 = 250;
 
 /// Toasts show at least this long (a key pressed then hides them), at most this long.
 const TOAST_MIN_MS: i64 = 6000;
+/// The Sticky item's tooltip (objects' and pictures' menus).
+const STICKY_TIP: &str = "On: shown and usable while Drawdoo is off, Drawdoo being on only where it is (drag it, scale it, its menu; its keys after a click on it), as snips are. Off: usable only while Drawdoo is on.";
+
+/// How near an open sticky object's stroke a press takes it (full-HD pixels).
+const STICKY_REACH: f64 = 10.0;
+
 /// A snip's corners: always sharp.
 const SNIP_ROUND: f64 = 0.0;
 const TOAST_MAX_MS: i64 = 12000;
@@ -2320,10 +2326,91 @@ impl Editor {
     }
 
     /// A closed object with every point selected that the pointer is inside.
-    /// The topmost pinned picture (a snip) under `p`.
+    /// The topmost sticky object (a snip, or any object with Sticky on) under `p`: inside a closed one, on an
+    /// open one's stroke.
     fn pin_at(&mut self, p: V) -> Option<Id> {
         self.prepare();
-        self.doc.objects.iter().rev().filter(|o| o.picture.as_ref().is_some_and(|x| x.pinned) && !self.muted(o)).find(|o| self.geo.get(&o.id).is_some_and(|g| geom::inside(&g.samples, p))).map(|o| o.id)
+        let reach = self.sz(STICKY_REACH);
+        self.doc
+            .objects
+            .iter()
+            .rev()
+            .filter(|o| o.is_sticky() && !self.muted(o))
+            .find(|o| {
+                self.geo.get(&o.id).is_some_and(|g| {
+                    if o.is_closed_shape() {
+                        geom::inside(&g.samples, p)
+                    } else {
+                        let (d, i, _) = geom::nearest_on(&g.samples, p, false);
+                        d <= reach.max(g.samples.get(i).map_or(0.0, |s| s.w / 2.0 + self.sz(4.0)))
+                    }
+                })
+            })
+            .map(|o| o.id)
+    }
+
+    /// Where the sticky objects take the mouse while Drawdoo is otherwise off (left, top, right, bottom; the
+    /// host's hooks and veil): each point's zone, a closed object's inside in bands 12 px high, an open one's
+    /// stroke in pieces about 24 px long, `margin` px round them all. Not the whole box of a long slanted line.
+    pub fn sticky_rects(&mut self, margin: f64) -> Vec<[f64; 4]> {
+        self.prepare();
+        let m = margin;
+        let mut out: Vec<[f64; 4]> = Vec::new();
+        for o in self.doc.objects.iter().filter(|o| o.is_sticky() && !self.muted(o)) {
+            for q in &o.points {
+                out.push([q.x - m, q.y - m, q.x + m, q.y + m]);
+            }
+            let Some(g) = self.geo.get(&o.id) else { continue };
+            let pts: Vec<V> = g.samples.iter().map(|s| s.p).collect();
+            let half = g.samples.iter().map(|s| s.w / 2.0).fold(0.0, f64::max);
+            if pts.len() < 2 {
+                continue;
+            }
+            if o.is_closed_shape() {
+                let (top, bottom) = pts.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.y), a.1.max(q.y)));
+                let band = self.sz(12.0).max(1.0);
+                let mut y = top;
+                while y < bottom {
+                    let y1 = (y + band).min(bottom);
+                    // The x reach of the outline's pieces within the band.
+                    let (mut x0, mut x1) = (f64::MAX, f64::MIN);
+                    for i in 0..pts.len() {
+                        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                        let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+                        if hi < y || lo > y1 {
+                            continue;
+                        }
+                        for t in [y, y1, a.y, b.y] {
+                            if t < y || t > y1 || t < lo || t > hi {
+                                continue;
+                            }
+                            let x = if (b.y - a.y).abs() < 1e-9 { a.x.min(b.x) } else { a.x + (b.x - a.x) * (t - a.y) / (b.y - a.y) };
+                            let xx = if (b.y - a.y).abs() < 1e-9 { a.x.max(b.x) } else { x };
+                            x0 = x0.min(x);
+                            x1 = x1.max(xx);
+                        }
+                    }
+                    if x0 <= x1 {
+                        out.push([x0 - m - half, y - m - half, x1 + m + half, y1 + m + half]);
+                    }
+                    y = y1;
+                }
+            } else {
+                let piece = self.sz(24.0);
+                let mut start = 0;
+                let mut run = 0.0;
+                for i in 1..pts.len() {
+                    run += pts[i].dist(pts[i - 1]);
+                    if run >= piece || i == pts.len() - 1 {
+                        let (x0, y0, x1, y1) = pts[start..=i].iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |a, q| (a.0.min(q.x), a.1.min(q.y), a.2.max(q.x), a.3.max(q.y)));
+                        out.push([x0 - m - half, y0 - m - half, x1 + m + half, y1 + m + half]);
+                        start = i;
+                        run = 0.0;
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn inside_selected(&mut self, p: V) -> Option<Id> {
@@ -3698,8 +3785,9 @@ impl Editor {
         let hit = self.hit(p, false);
         if let Hit::Point { pt, obj } = hit {
             let mut was = self.sel_set.contains(&pt);
-            if self.doc.get(obj).and_then(|o| o.picture.as_ref()).is_some_and(|x| x.pinned) {
-                // A pin's corner: dragged alone, it scales the pin (its aspect ratio locked).
+            if self.doc.get(obj).is_some_and(|o| o.is_sticky()) {
+                // A sticky object's point (a snip's corner: it scales the snip, its aspect ratio locked): dragged
+                // alone, and let go after.
                 self.pin_grip = true;
                 was = false;
             }
@@ -3714,7 +3802,8 @@ impl Editor {
             return;
         }
         if let Some(id) = self.pin_at(p) {
-            // A pinned picture (a snip): pressed anywhere on it, it is dragged whole.
+            // A sticky object (a snip): pressed anywhere on it (inside, or on an open one's stroke), it is
+            // dragged whole.
             let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|q| q.id).collect()).unwrap_or_default();
             self.select_only(&pts, pts.last().copied());
             self.pin_grip = true;
@@ -5677,7 +5766,7 @@ impl Editor {
     /// A CapsLock+D screen picture (its source says so): shown only while Drawdoo is on, so a stale screen never
     /// covers the real one once Drawdoo is off (2026-12-04).
     pub fn is_screen_background(o: &Object) -> bool {
-        o.picture.as_ref().is_some_and(|p| !p.pinned && p.source.as_deref() == Some(SCREEN_SOURCE))
+        !o.is_sticky() && o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SCREEN_SOURCE))
     }
 
     /// "Parent new objects here" (RButton menu): a picture's own setting, else the object's.
@@ -6372,6 +6461,7 @@ impl Editor {
             labels.push(item('p', format!("Position: {}", lock(pic.lock_position)), true, "Locked: it stays where it is; a dragged corner resizes it round its centre."));
             labels.push(item('r', format!("Rotation: {}", lock(pic.lock_rotation)), true, "Locked: it is never turned."));
             labels.push(item('h', format!("Parent new objects here: {}", on_off(pic.parent_here)), true, "On: objects drawn on it become its children, and move, turn and scale with it."));
+            labels.push(item('t', format!("Sticky: {}", on_off(o.is_sticky())), true, STICKY_TIP));
             labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centred, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
             let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
             labels.push(item('l', format!("Clip{}", on(model::PicMode::Clip)), true, "The image on its points, distorted with them."));
@@ -6394,6 +6484,7 @@ impl Editor {
                 labels.push(item('a', "Select all (Tab+A)", true, "All its points selected."));
                 labels.push(item('l', format!("Aspect ratio: {}", if o.lock_aspect { "locked" } else { "free" }), true, "Locked: dragging some of its points scales it whole, its proportions kept."));
                 labels.push(item('p', format!("Parent new objects here: {}", on_off(o.parent_here)), true, "On: new objects drawn inside it (a closed shape) or near it (an open line) become its children."));
+                labels.push(item('t', format!("Sticky: {}", on_off(o.is_sticky())), true, STICKY_TIP));
                 if open && o.points.len() >= 3 {
                     labels.push(item('f', "Close (F)", true, "Its ends joined: the open line becomes a closed shape."));
                 }
@@ -6567,6 +6658,15 @@ impl Editor {
                     };
                     o.modified = e.now;
                     Some(("object".into(), note))
+                });
+            }
+            (Some(t), 't') => {
+                self.edit(|e| {
+                    let o = e.doc.get_mut(t)?;
+                    let on = !o.is_sticky();
+                    o.set_sticky(on);
+                    o.modified = e.now;
+                    Some(("object".into(), format!("{} {}", o.name, if on { "sticky: usable while Drawdoo is off" } else { "no longer sticky" })))
                 });
             }
             (Some(t), 'y') => {
@@ -8542,12 +8642,15 @@ impl Editor {
                 pic.lock_aspect = false;
             }
             if pin {
-                pic.pinned = true;
+                // A snip is only options every object has: Sticky on, the aspect ratio locked, nobody's child.
                 pic.lock_aspect = true;
                 pic.source = Some("a snip of the screen (LWin+RButton)".into());
                 o.parent = None;
             }
             o.picture = Some(pic);
+            if pin {
+                o.set_sticky(true);
+            }
             o.fill = None;
             o.closed = true;
             o.kind = Kind::Picture;
@@ -8556,7 +8659,7 @@ impl Editor {
             }
             o.modified = now;
             let name = o.name.clone();
-            Some(("grabbed".into(), if pin { format!("pinned {name}, a snip of the screen") } else { format!("made {name} a picture of the screen under it") }))
+            Some(("grabbed".into(), if pin { format!("snipped {name}, a sticky picture of the screen") } else { format!("made {name} a picture of the screen under it") }))
         });
         if pin {
             self.select_only(&[], None);
