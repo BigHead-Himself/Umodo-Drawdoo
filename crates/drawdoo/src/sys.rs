@@ -87,6 +87,11 @@ pub fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
+/// A mouse button (its virtual key: 1 left, 2 right, 4 middle) is held down now.
+pub fn button_down(vk: i32) -> bool {
+    unsafe { (K::GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
 pub fn set_cursor(x: i32, y: i32) {
     unsafe { W::SetCursorPos(x, y) };
 }

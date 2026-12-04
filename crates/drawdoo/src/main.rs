@@ -14,7 +14,9 @@
 //! 16 scribbles switched (Mindoo's xplaindoo, later), 20 a recodoo is recording
 //! (the state as the reply; Mindoo sends it five times a second: for 2.5 s
 //! after each, everyone sees plain strokes, so the video never shows the
-//! artistic looks), 21 the recording ended.
+//! artistic looks), 21 the recording ended, 23 CapsLock & d: the screen as a
+//! picture under everything, 24 LWin & RButton: the snip (pins: on only where
+//! the pinned pictures are, `sync_pins`).
 //! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 glitch, 32 names,
 //! 64 scribbles, 128 plain strokes shown for a recording.
 //!
@@ -389,6 +391,14 @@ struct App {
     rec_shown: bool,
     /// Drawdoo was on when a dialog opened: it comes back on when the dialog closes.
     dialog_resume: bool,
+    /// Pins (the snip mode): Drawdoo is on (`active`) only where its pinned pictures are, and while a snip
+    /// is drawn; off for AutoHotkey and everywhere else (the hooks pass everything there).
+    constrained: bool,
+    /// The pins' veil: a window as large as the desktop that is see-through except for an alpha-1 veil
+    /// over each pin (the whole desktop while Drawdoo grabs everything), so the mouse goes to it there,
+    /// with Drawdoo's pointer, and to the programs everywhere else.
+    pins: Layer,
+    pins_veil: Vec<[i32; 4]>,
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -450,6 +460,7 @@ impl App {
         let store_idex = store.idex.clone();
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
+        let pins = Layer::new("Drawdoo pins", desktop, false, true)?;
         let (w, h) = (draw.w, draw.h);
         let msg_hwnd = message_window();
         Ok(App {
@@ -489,6 +500,9 @@ impl App {
             tips_key: u64::MAX,
             rec_shown: false,
             dialog_resume: false,
+            constrained: false,
+            pins,
+            pins_veil: Vec::new(),
         })
     }
 
@@ -558,7 +572,9 @@ impl App {
     fn publish(&mut self) {
         let d = &self.editor.doc;
         let art = self.editor.art;
-        let bits = self.active as u32
+        // Pins only: off, for AutoHotkey (CapsLock alone stays its own) and Mindoo.
+        let on = self.active && !self.constrained;
+        let bits = on as u32
             | (self.visible as u32) << 1
             | (self.peek as u32) << 2
             | ((!d.objects.is_empty()) as u32) << 3
@@ -572,7 +588,7 @@ impl App {
         }
         let path = (d.number != 0).then(|| self.store.snapshot_path(&d.name));
         let state = json!({
-            "pid": std::process::id(), "active": self.active, "visible": self.visible, "peek": self.peek,
+            "pid": std::process::id(), "active": on, "pins": self.constrained, "visible": self.visible, "peek": self.peek,
             "file": if d.number == 0 { Value::Null } else { json!(d.name) }, "number": d.number,
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
@@ -601,10 +617,14 @@ impl App {
         self.screens = sys::screens();
         if desktop != self.desktop {
             self.desktop = desktop;
-            match (Layer::new("Drawdoo", desktop, !self.active || self.replay, false), Layer::new("Drawdoo editing", desktop, true, true)) {
+            match (Layer::new("Drawdoo", desktop, !self.active || self.constrained || self.replay, false), Layer::new("Drawdoo editing", desktop, true, true)) {
                 (Ok(d), Ok(e)) => {
                     self.draw = d;
                     self.edit = e;
+                    if let Ok(p) = Layer::new("Drawdoo pins", desktop, false, true) {
+                        self.pins = p;
+                        self.pins_veil.clear();
+                    }
                     self.draw_p = Painter::new(self.draw.w, self.draw.h);
                     self.edit_p = Painter::new(self.edit.w, self.edit.h);
                 }
@@ -619,6 +639,10 @@ impl App {
     }
 
     fn activate(&mut self) {
+        if self.constrained {
+            // Pins only: now fully on.
+            self.leave_constrained();
+        }
         if self.active {
             hooks::rehook();
             return;
@@ -660,6 +684,14 @@ impl App {
     }
 
     fn deactivate(&mut self, hide: bool) {
+        if self.constrained {
+            // Pins only (Esc over a pin): off; hidden, the pins too.
+            self.leave_constrained();
+            if hide && self.visible {
+                self.set_visible(false);
+            }
+            return;
+        }
         if !self.active {
             if hide && self.visible {
                 self.set_visible(false);
@@ -688,6 +720,139 @@ impl App {
         self.publish();
         self.force_render();
         log("deactivated");
+        // Pinned pictures shown: on where they are.
+        self.sync_pins();
+    }
+
+    /// The pinned pictures' rectangles (with room for their points' zones), while the drawings show.
+    fn pin_rects(&self) -> Vec<[i32; 4]> {
+        if !self.visible || self.peek {
+            return Vec::new();
+        }
+        let m = 16.0 * self.editor.scale;
+        self.editor
+            .doc
+            .objects
+            .iter()
+            .filter(|o| o.picture.as_ref().is_some_and(|p| p.pinned))
+            .map(|o| {
+                let b = o.point_bounds();
+                [(b[0] - m).floor() as i32, (b[1] - m).floor() as i32, (b[2] + m).ceil() as i32, (b[3] + m).ceil() as i32]
+            })
+            .collect()
+    }
+
+    /// Pins: on where pinned pictures are (and everywhere while a snip is drawn, a pin dragged or a menu is
+    /// open), off elsewhere; fully off when there are none. Called after every change.
+    fn sync_pins(&mut self) {
+        if self.replay {
+            return;
+        }
+        let rects = self.pin_rects();
+        if !(self.active && !self.constrained) {
+            let want = self.editor.snipping() || !rects.is_empty();
+            if want && !self.constrained {
+                self.enter_constrained();
+            } else if !want && self.constrained {
+                self.leave_constrained();
+            }
+        }
+        if !self.constrained {
+            if self.pins.shown() {
+                self.pins.hide();
+                self.pins_veil.clear();
+            }
+            hooks::set_constrained(false, false, Vec::new());
+            return;
+        }
+        let e = &self.editor;
+        let grab = e.snipping() || e.busy() || e.creating() || !matches!(e.ui, Ui::None) || e.wants_text();
+        let veil = if grab { vec![self.desktop] } else { rects.clone() };
+        hooks::set_constrained(true, grab, rects);
+        if veil != self.pins_veil || !self.pins.shown() {
+            let (lx, ly, w, h) = (self.pins.x, self.pins.y, self.pins.w, self.pins.h);
+            let px = self.pins.pixels();
+            px.fill(0);
+            for r in &veil {
+                let (x0, x1) = ((r[0] - lx).clamp(0, w), (r[2] - lx).clamp(0, w));
+                let (y0, y1) = ((r[1] - ly).clamp(0, h), (r[3] - ly).clamp(0, h));
+                for y in y0..y1 {
+                    let row = (y * w) as usize * 4;
+                    for x in x0..x1 {
+                        // Premultiplied BGRA: black at alpha 1.
+                        px[row + x as usize * 4 + 3] = 1;
+                    }
+                }
+            }
+            self.pins.update(None);
+            self.pins.show();
+            self.pins.raise();
+            self.pins_veil = veil;
+        }
+    }
+
+    /// Pins only: Drawdoo on where its pinned pictures are; the drawing window stays click-through.
+    fn enter_constrained(&mut self) {
+        self.constrained = true;
+        self.active = true;
+        self.peek = false;
+        hooks::set_constrained(true, true, Vec::new());
+        hooks::set_active(true);
+        let (x, y) = sys::cursor();
+        self.update_screen_at(x, y);
+        self.editor.now = sys::now_ms();
+        self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+        self.event("pins", json!({"on": true}));
+        self.publish();
+        self.force_render();
+        self.draw.raise();
+        self.edit.raise();
+        log("pins on");
+    }
+
+    fn leave_constrained(&mut self) {
+        self.editor.cancel_all();
+        self.editor.effects.clear();
+        sys::clip_cursor(None);
+        hooks::set_relative(false);
+        self.relative = false;
+        self.last_warp = None;
+        self.cursors.reset();
+        self.constrained = false;
+        self.active = false;
+        hooks::set_text(false);
+        hooks::set_constrained(false, false, Vec::new());
+        hooks::set_active(false);
+        self.edit.hide();
+        self.pins.hide();
+        self.pins_veil.clear();
+        self.flush();
+        self.event("pins", json!({"on": false}));
+        self.publish();
+        self.force_render();
+        log("pins off");
+    }
+
+    /// LWin+RButton (command 24): the snip. A rectangle dragged (Lmouse, or the RButton still held) becomes
+    /// a picture of the screen under it, pinned on top of everything in the open drawdoo; Drawdoo stays
+    /// off everywhere else.
+    fn snip(&mut self) {
+        if !self.visible {
+            self.set_visible(true);
+        }
+        if !self.active {
+            self.enter_constrained();
+        }
+        let (x, y) = sys::cursor();
+        self.update_screen_at(x, y);
+        self.editor.now = sys::now_ms();
+        self.editor.input(Input::Move { x: x as f64, y: y as f64 });
+        let held = sys::button_down(0x02).then_some(ed::Btn::R);
+        self.editor.begin_snip(held);
+        self.effects();
+        self.sync_pins();
+        self.force_render();
+        log("snip");
     }
 
     fn set_visible(&mut self, on: bool) {
@@ -1067,7 +1232,7 @@ impl App {
 
     /// CapsLock+D: the screen (without the drawdoo) as a picture under everything (Drawdoo off: in a new idex).
     fn screenshot_picture(&mut self) {
-        if !self.active {
+        if !self.active || self.constrained {
             self.new_file();
             self.activate();
         }
@@ -1139,10 +1304,10 @@ impl App {
                 self.publish();
             }
             1 => {
-                if self.active { self.deactivate(false) } else { self.activate() }
+                if self.active && !self.constrained { self.deactivate(false) } else { self.activate() }
             }
             2 => {
-                if self.active {
+                if self.active && !self.constrained {
                     self.peek = true;
                     self.event("peek", json!({}));
                     self.publish();
@@ -1167,7 +1332,7 @@ impl App {
             5 => self.activate(),
             6 => self.deactivate(false),
             7 => {
-                if self.active {
+                if self.active && !self.constrained {
                     self.deactivate(true)
                 } else {
                     self.set_visible(false)
@@ -1201,6 +1366,8 @@ impl App {
             22 => self.recording_changed(),
             // CapsLock+D: the screen as a picture under everything.
             23 => self.screenshot_picture(),
+            // LWin+RButton: the snip.
+            24 => self.snip(),
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -1302,6 +1469,7 @@ impl App {
                 Effect::Paste => self.paste(),
                 Effect::Copied => clipboard::clear(self.msg_hwnd),
                 Effect::Grab(id) => self.grab_picture(id),
+                Effect::SnipEnded => {}
                 Effect::BakePicture(id) => self.bake_picture(id),
             }
         }
@@ -1347,7 +1515,7 @@ impl App {
 
     fn veil_back(&mut self) {
         self.veil_back_at = None;
-        if self.active && !self.replay {
+        if self.active && !self.constrained && !self.replay {
             self.draw.set_click_through(false);
         }
     }
@@ -1473,7 +1641,7 @@ impl App {
         let art = if self.rec_shown { Art::None } else { e.art };
         // Over glitch pixels the points get room round them (the user's view; never while recording).
         let room = self.active && art == Art::Glitch && strokes;
-        let veil = self.active && !self.replay;
+        let veil = self.active && !self.constrained && !self.replay;
         if !strokes && !self.active {
             self.draw.hide();
         } else {
@@ -1784,7 +1952,7 @@ impl App {
     /// The tips bar (while Drawdoo is on and the bar is switched on): its own window along the bottom of the
     /// screen under the pointer, over the taskbar; drawn again only when what it shows changes.
     fn render_tips(&mut self) {
-        let want = if self.active && !self.peek { self.editor.tips_rect() } else { None };
+        let want = if self.active && !self.constrained && !self.peek { self.editor.tips_rect() } else { None };
         let Some(r) = want else {
             if let Some(l) = &mut self.tips_layer {
                 l.hide();
@@ -1884,6 +2052,7 @@ impl App {
                 self.lookups_done();
                 self.effects();
             }
+            self.sync_pins();
             self.tick();
             if self.editor.dirty && self.last_render.elapsed() >= RENDER_GAP {
                 self.render();
@@ -2286,6 +2455,8 @@ fn main() {
     hooks::start(sys::thread_id(), a.test);
     app.event("started", json!({"pid": std::process::id()}));
     app.publish();
+    // Pinned pictures in the drawdoo opened: on where they are.
+    app.sync_pins();
     if let Some(cmd) = a.cmd {
         app.command(cmd, a.ahk);
     }

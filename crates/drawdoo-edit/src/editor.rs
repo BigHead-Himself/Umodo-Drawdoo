@@ -149,6 +149,8 @@ pub enum Effect {
     /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
     /// and calls `grabbed`.
     Grab(Id),
+    /// The snip (LWin+RButton) ended without a picture (Esc, RButton): the host lets go as before.
+    SnipEnded,
     /// A picture switched to Clip: the host draws what shows of it (mirrored tiles or edge pixels too)
     /// into a new image and calls `baked`.
     BakePicture(Id),
@@ -459,6 +461,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
     ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
+    ("LWin+Rmouse (Drawdoo off)", "The snip: drag a rectangle (Lmouse, or Rmouse still held; Space moves it); let go: the screen under it becomes a picture pinned on top. Pressed: dragged; its corners scale it (aspect ratio locked); Rmouse: its menu (Delete it). Outside the pins Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
@@ -819,6 +822,8 @@ const HOLD_MS: i64 = 250;
 
 /// Toasts show at least this long (a key pressed then hides them), at most this long.
 const TOAST_MIN_MS: i64 = 6000;
+/// A snip's corners: always sharp.
+const SNIP_ROUND: f64 = 0.0;
 const TOAST_MAX_MS: i64 = 12000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1062,6 +1067,10 @@ pub struct Editor {
     pub cheat_max_scroll: f64,
     /// Where the host drew it (the wheel scrolls it there).
     pub cheat_rect: Option<[f64; 4]>,
+    /// The snip (LWin+RButton, `begin_snip`): the next drag draws a rectangle that becomes a pinned picture of
+    /// the screen under it; `snip_obj`, that rectangle until the host's capture comes back (`grabbed`).
+    snip: bool,
+    snip_obj: Option<Id>,
     /// On the right of the screen (the side with less drawing).
     pub cheat_right: bool,
     /// Space+N: the names of the objects with a selected point are shown above them (in the drawing).
@@ -1200,6 +1209,8 @@ impl Editor {
             cheat_scroll: 0.0,
             cheat_max_scroll: 0.0,
             cheat_rect: None,
+            snip: false,
+            snip_obj: None,
             cheat_right: true,
             names: false,
             art: Art::None,
@@ -2286,6 +2297,12 @@ impl Editor {
     }
 
     /// A closed object with every point selected that the pointer is inside.
+    /// The topmost pinned picture (a snip) under `p`.
+    fn pin_at(&mut self, p: V) -> Option<Id> {
+        self.prepare();
+        self.doc.objects.iter().rev().filter(|o| o.picture.as_ref().is_some_and(|x| x.pinned) && !self.muted(o)).find(|o| self.geo.get(&o.id).is_some_and(|g| geom::inside(&g.samples, p))).map(|o| o.id)
+    }
+
     fn inside_selected(&mut self, p: V) -> Option<Id> {
         self.prepare();
         for o in self.doc.objects.iter().rev() {
@@ -2309,6 +2326,10 @@ impl Editor {
                 self.toast = None;
                 self.dirty = true;
             }
+        }
+        if self.snip && self.snip_input(ev) {
+            self.sync_relative();
+            return;
         }
         match ev {
             Input::Move { x, y } => {
@@ -3661,6 +3682,13 @@ impl Editor {
             return;
         }
         if self.inside_selected(p).is_some() {
+            self.begin_move(m, p, None);
+            return;
+        }
+        if let Some(id) = self.pin_at(p) {
+            // A pinned picture (a snip): pressed anywhere on it, it is dragged whole.
+            let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|q| q.id).collect()).unwrap_or_default();
+            self.select_only(&pts, pts.last().copied());
             self.begin_move(m, p, None);
             return;
         }
@@ -8339,12 +8367,96 @@ impl Editor {
         }
     }
 
+    /// LWin+RButton: the snip. The next Lmouse drag (or the RButton still held: `held`) draws a rectangle from
+    /// the corner where it starts, always as sharp (Space moves it while drawn, as always); let go, the
+    /// screen under it becomes a picture pinned there (`Effect::Grab`, then `grabbed`). A click without a
+    /// drag waits for one; Esc or an RButton click ends the snip with nothing.
+    pub fn begin_snip(&mut self, held: Option<Btn>) {
+        self.cancel_all();
+        self.snip = true;
+        self.snip_obj = None;
+        if let Some(b) = held {
+            self.begin_snip_rect(b);
+        }
+        self.toast("Snip: drag a rectangle (Space moves it); let go: a picture of it, pinned · Esc: none", 2500);
+        self.dirty = true;
+    }
+
+    /// The snip is under way (waiting for its drag, or drawing it).
+    pub fn snipping(&self) -> bool {
+        self.snip
+    }
+
+    fn begin_snip_rect(&mut self, b: Btn) {
+        self.begin_rect(Main::Btn(b), false, false);
+        if let Gesture::Rect { grab, round, curv, even, .. } = &mut self.gesture {
+            *grab = true;
+            *round = [SNIP_ROUND; 2];
+            *curv = 0.0;
+            *even = true;
+        }
+    }
+
+    /// The input while snipping: true when the snip took it.
+    fn snip_input(&mut self, ev: Input) -> bool {
+        let drawing = matches!(self.gesture, Gesture::Rect { .. });
+        match ev {
+            Input::Button { b: Btn::L, down: true } if !drawing => {
+                self.begin_snip_rect(Btn::L);
+                true
+            }
+            Input::Button { b: Btn::R, down: true } if !drawing => {
+                self.snip_end();
+                true
+            }
+            Input::Button { b, down: false } if matches!(self.gesture, Gesture::Rect { main: Main::Btn(m), .. } if m == b) => {
+                let obj = if let Gesture::Rect { obj, .. } = &self.gesture { *obj } else { None };
+                match obj {
+                    Some(id) => {
+                        self.snip_obj = Some(id);
+                        self.snip = false;
+                        self.finish_gesture();
+                    }
+                    None => {
+                        // A click, no drag: the snip waits for a drag.
+                        self.restore();
+                        self.end_gesture();
+                    }
+                }
+                self.dirty = true;
+                true
+            }
+            Input::Key { vk: vk::ESC, down: true } => {
+                self.snip_end();
+                true
+            }
+            // Space moves the rectangle while it is drawn; the pointer moves it.
+            Input::Key { vk: vk::SPACE, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
+            _ => true,
+        }
+    }
+
+    fn snip_end(&mut self) {
+        self.cancel_all();
+        self.snip = false;
+        self.snip_obj = None;
+        self.effects.push(Effect::SnipEnded);
+        self.dirty = true;
+    }
+
     /// The host's capture of the screen under object `id` (`file`, `w` x `h`, its top left at `at`): the
     /// object becomes a picture of it (keeping its own look). Squares and rectangles start in Clip mode,
     /// other shapes in Mirror mode.
     pub fn grabbed(&mut self, id: Id, file: String, w: u32, h: u32, at: V) {
         let now = self.now;
+        let pin = self.snip_obj.take() == Some(id);
         self.edit(|e| {
+            if pin {
+                // A snip: pinned on top of everything, its own (no parent), its aspect ratio locked.
+                let i = e.doc.index(id)?;
+                let o = e.doc.objects.remove(i);
+                e.doc.objects.push(o);
+            }
             let o = e.doc.get_mut(id)?;
             let rect = matches!(o.kind, Kind::Rectangle | Kind::Square | Kind::Picture) && o.points.len() == 4;
             let mut pic = model::Picture::new(file, w, h);
@@ -8355,6 +8467,12 @@ impl Editor {
             if !rect {
                 pic.lock_aspect = false;
             }
+            if pin {
+                pic.pinned = true;
+                pic.lock_aspect = true;
+                pic.source = Some("a snip of the screen (LWin+RButton)".into());
+                o.parent = None;
+            }
             o.picture = Some(pic);
             o.fill = None;
             o.closed = true;
@@ -8364,8 +8482,12 @@ impl Editor {
             }
             o.modified = now;
             let name = o.name.clone();
-            Some(("grabbed".into(), format!("made {name} a picture of the screen under it")))
+            Some(("grabbed".into(), if pin { format!("pinned {name}, a snip of the screen") } else { format!("made {name} a picture of the screen under it") }))
         });
+        if pin {
+            self.select_only(&[], None);
+            self.toast("Pinned: drag it; its corners scale it; RButton: its menu (Delete it); Esc hides the pins", 2500);
+        }
     }
 
     /// A picture's mode (RButton menu). To Clip: the host bakes what shows into a new image (`baked`);

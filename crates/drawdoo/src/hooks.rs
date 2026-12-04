@@ -26,6 +26,15 @@
 //! point is not yet confined to the screen, so `pt - GetCursorPos()` is how far
 //! the mouse moved (pointer speed included; tested in drawdoo-feasibility).
 //!
+//! Pins (the snip mode, `set_constrained`): Drawdoo is on only where its
+//! pinned pictures are. There the hooks take the buttons and the wheel, and the
+//! keys once a click went to a pin (until a click goes elsewhere); everywhere
+//! else everything passes, as if Drawdoo were off, and moves are handed over
+//! only inside (and the first one out). While Drawdoo grabs everything for a
+//! moment (a snip being drawn, a pin dragged, a menu open) it is fully on, and
+//! button ups it did not swallow (the RButton of LWin+RButton) are handed over
+//! too, passing on as well.
+//!
 //! The main thread proves it is alive (`alive`); if it stops for 3 seconds the
 //! hooks let everything through, so a stuck Drawdoo can never trap the
 //! keyboard. Hooks installed last are called first, so the hooks are set
@@ -73,6 +82,14 @@ static ALIVE: AtomicU64 = AtomicU64::new(0);
 static KB: AtomicIsize = AtomicIsize::new(0);
 static MS: AtomicIsize = AtomicIsize::new(0);
 static QUEUE: Mutex<Vec<Raw>> = Mutex::new(Vec::new());
+/// Pins: on only in `REGION` (left, top, right, bottom), unless `GRAB`.
+static CONSTRAINED: AtomicBool = AtomicBool::new(false);
+static GRAB: AtomicBool = AtomicBool::new(false);
+static REGION: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
+/// The last click went to a pin: the keys are Drawdoo's while the pointer is over one.
+static PIN_FOCUS: AtomicBool = AtomicBool::new(false);
+/// The last move handed over was inside the region (the first one out is handed over too).
+static INSIDE: AtomicBool = AtomicBool::new(false);
 
 struct State {
     caps: bool,
@@ -126,6 +143,41 @@ pub fn set_active(on: bool) {
 
 pub fn is_active() -> bool {
     ACTIVE.load(SeqCst)
+}
+
+/// Pins: Drawdoo takes the input only inside `region` (unless `grab`: everywhere, for a moment); off:
+/// everywhere, as usual.
+pub fn set_constrained(on: bool, grab: bool, region: Vec<[i32; 4]>) {
+    if let Ok(mut r) = REGION.lock() {
+        *r = region;
+    }
+    GRAB.store(grab, SeqCst);
+    if !on {
+        PIN_FOCUS.store(false, SeqCst);
+    }
+    CONSTRAINED.store(on, SeqCst);
+}
+
+fn in_region(x: i32, y: i32) -> bool {
+    REGION.lock().map(|r| r.iter().any(|b| x >= b[0] && x < b[2] && y >= b[1] && y < b[3])).unwrap_or(false)
+}
+
+/// Drawdoo takes a click or the wheel at (x, y).
+fn takes_at(x: i32, y: i32) -> bool {
+    !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y)
+}
+
+/// Drawdoo takes the keys now.
+fn takes_keys() -> bool {
+    if !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) {
+        return true;
+    }
+    if !PIN_FOCUS.load(SeqCst) {
+        return false;
+    }
+    let mut c = F::POINT { x: 0, y: 0 };
+    unsafe { W::GetCursorPos(&mut c) };
+    in_region(c.x, c.y)
 }
 
 /// A text field is open (or closed): while open, every key is taken, not only those Drawdoo uses.
@@ -204,7 +256,7 @@ fn key(vk: u16, down: bool) -> bool {
             s.caps = down;
             return false;
         }
-        if vk == 0x5B && (s.lwin || (down && ACTIVE.load(SeqCst) && !s.caps && !s.win && !TEXT.load(SeqCst) && !stale())) {
+        if vk == 0x5B && (s.lwin || (down && ACTIVE.load(SeqCst) && !s.caps && !s.win && !TEXT.load(SeqCst) && !stale() && takes_keys())) {
             // LWin alone (or with the mouse) is Drawdoo's: its handles.
             if down {
                 if !s.lwin {
@@ -242,7 +294,7 @@ fn key(vk: u16, down: bool) -> bool {
             }
         }
         let swallow = if down {
-            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || TEXT.load(SeqCst)) {
+            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || TEXT.load(SeqCst)) || !takes_keys() {
                 false
             } else if stale() {
                 ACTIVE.store(false, SeqCst);
@@ -300,14 +352,22 @@ unsafe extern "system" fn kbd_proc(code: i32, wparam: F::WPARAM, lparam: F::LPAR
 fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
+        let constrained = CONSTRAINED.load(SeqCst);
         let swallow = if down {
-            if !ACTIVE.load(SeqCst) || s.caps {
+            if !ACTIVE.load(SeqCst) || s.caps || !takes_at(x, y) {
+                if constrained {
+                    // A click elsewhere: the keys are the other programs' again.
+                    PIN_FOCUS.store(false, SeqCst);
+                }
                 false
             } else if stale() {
                 ACTIVE.store(false, SeqCst);
                 push(Raw::FailSafe);
                 false
             } else {
+                if constrained {
+                    PIN_FOCUS.store(true, SeqCst);
+                }
                 s.buttons.insert(code);
                 push(Raw::Button { b, down: true, x, y });
                 true
@@ -316,6 +376,10 @@ fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
             push(Raw::Button { b, down: false, x, y });
             true
         } else {
+            if constrained && GRAB.load(SeqCst) && ACTIVE.load(SeqCst) {
+                // Its going down passed (LWin+RButton started the snip): Drawdoo sees it go up too.
+                push(Raw::Button { b, down: false, x, y });
+            }
             false
         };
         maybe_unhook(&mut s);
@@ -345,7 +409,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LP
                         push(Raw::Delta { dx: x - c.x, dy: y - c.y });
                         return 1;
                     }
-                } else {
+                } else if !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y) {
+                    INSIDE.store(true, SeqCst);
+                    push(Raw::Move { x, y });
+                } else if INSIDE.swap(false, SeqCst) {
+                    // The first move out of the pins: what was under the pointer is left.
                     push(Raw::Move { x, y });
                 }
             }
@@ -366,7 +434,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LP
                 if button(b, c, down, x, y) {
                     return 1;
                 }
-            } else if (msg == W::WM_MOUSEWHEEL || msg == W::WM_MOUSEHWHEEL) && ACTIVE.load(SeqCst) && !STATE.with(|s| s.borrow().caps) {
+            } else if (msg == W::WM_MOUSEWHEEL || msg == W::WM_MOUSEHWHEEL) && ACTIVE.load(SeqCst) && !STATE.with(|s| s.borrow().caps) && takes_at(x, y) {
                 if msg == W::WM_MOUSEWHEEL {
                     let d = ((m.mouseData >> 16) & 0xFFFF) as u16 as i16;
                     push(Raw::Wheel { notches: d as f64 / 120.0 });

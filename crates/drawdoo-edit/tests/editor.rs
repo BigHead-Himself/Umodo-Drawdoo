@@ -2397,3 +2397,58 @@ fn any_object_may_take_new_objects_drawn_on_it_as_children() {
     menu_item(&mut e, 600.0, 550.0, vk::P);
     assert!(!e.doc.get(id).unwrap().parent_here);
 }
+
+#[test]
+fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_picture() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    // A screen picture with "Parent new objects here" on: the pin is not its child.
+    let bg = e.add_picture("pictures/screen.png".into(), 1920, 1080, None, true).unwrap();
+    // LWin+RButton, the RButton let go without a drag: the snip waits for one.
+    mv(&mut e, 100.0, 100.0);
+    e.begin_snip(Some(Btn::R));
+    btn(&mut e, Btn::R, false);
+    assert!(e.snipping() && !e.creating());
+    // The wheel does nothing to it; an Lmouse drag draws the rectangle from its corner.
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 200.0));
+    e.input(Input::Wheel { notches: 5.0 });
+    assert!(!e.snipping());
+    let id = e.doc.objects.last().unwrap().id;
+    assert_eq!(xy(&e, e.doc.objects.len() - 1), vec![(100.0, 100.0), (300.0, 100.0), (300.0, 200.0), (100.0, 200.0)]);
+    assert!(e.doc.objects.last().unwrap().points.iter().all(|p| p.round == [0.0; 2]), "sharp");
+    assert!(e.effects.contains(&Effect::Grab(id)), "{:?}", e.effects);
+    e.effects.clear();
+    // The host's capture: a picture pinned on top, its aspect ratio locked, nobody's child.
+    e.grabbed(id, "pictures/snip.png".into(), 200, 100, drawdoo_edit::geom::v(100.0, 100.0));
+    let o = e.doc.objects.last().unwrap();
+    let pic = o.picture.as_ref().unwrap();
+    assert_eq!((o.id, o.kind, o.parent), (id, Kind::Picture, None));
+    assert!(pic.pinned && pic.lock_aspect && pic.selectable);
+    assert_ne!(e.doc.objects[0].id, id);
+    assert_eq!(e.doc.objects[0].id, bg);
+    // Pressed anywhere on it: dragged whole.
+    drag_btn(&mut e, Btn::L, (150.0, 150.0), (170.0, 160.0));
+    assert_eq!(xy(&e, e.doc.objects.len() - 1), vec![(120.0, 110.0), (320.0, 110.0), (320.0, 210.0), (120.0, 210.0)]);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    // Dragged by a corner: scaled, never distorted.
+    mv(&mut e, 320.0, 210.0);
+    btn(&mut e, Btn::L, true);
+    for _ in 0..4 {
+        e.input(Input::Delta { dx: 20.0, dy: 0.0 });
+    }
+    btn(&mut e, Btn::L, false);
+    let q: Vec<(f64, f64)> = xy(&e, e.doc.objects.len() - 1);
+    let (w, h) = (q[1].0 - q[0].0, q[3].1 - q[0].1);
+    assert!((w / h - 2.0).abs() < 0.02 && w > 250.0, "{q:?}");
+    // Esc while snipping: nothing made.
+    let n = e.doc.objects.len();
+    e.begin_snip(None);
+    mv(&mut e, 500.0, 500.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 600.0, 600.0);
+    tap(&mut e, vk::ESC);
+    assert!(!e.snipping() && e.doc.objects.len() == n && e.effects.contains(&Effect::SnipEnded));
+}
