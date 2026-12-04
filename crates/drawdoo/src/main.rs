@@ -726,6 +726,7 @@ impl App {
         self.active = false;
         self.peek = false;
         hooks::set_text(false);
+        hooks::release_stuck_soon();
         hooks::set_active(false);
         self.draw.set_click_through(true);
         self.edit.hide();
@@ -839,6 +840,7 @@ impl App {
         self.active = false;
         hooks::set_text(false);
         hooks::set_constrained(false, false, Vec::new());
+        hooks::release_stuck_soon();
         hooks::set_active(false);
         self.edit.hide();
         self.pins.hide();
@@ -1326,6 +1328,14 @@ impl App {
             }
             return;
         }
+        if cmd == 91 || cmd == 92 {
+            // Tests (--test only): the hooks go as if Windows had removed them (91: the guard sets them again; 92:
+            // they can't be, and the guard turns Drawdoo off).
+            if TEST_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+                hooks::lose_hooks(cmd == 92);
+            }
+            return;
+        }
         if lparam != 0 && lparam != self.msg_hwnd as isize {
             self.listener = lparam;
         }
@@ -1447,6 +1457,7 @@ impl App {
                 log("the main thread did not answer for 3 s: the hooks let go");
                 self.deactivate(false);
             }
+            Raw::HooksGone => self.deactivate(false),
             _ if !self.active => {
                 if let Raw::Key { vk, down: false } = raw {
                     self.keys.remove(&vk);
@@ -1469,7 +1480,7 @@ impl App {
                     }
                 }
             }
-            Raw::Button { b: ed::Btn::R, down: true, .. } if self.constrained && !self.editor.snipping() && self.keys.contains(&0x5B) => {
+            Raw::Button { b: ed::Btn::R, down: true, .. } if self.constrained && !self.editor.snipping() && (self.keys.contains(&0x5B) || sys::button_down(0x5B)) => {
                 // LWin+RButton on a pin (Drawdoo's there, so AutoHotkey never sees it): a new snip all the same.
                 self.snip(true);
             }
@@ -1539,7 +1550,8 @@ impl App {
                 Effect::Paste => self.paste(),
                 Effect::Copied => clipboard::clear(self.msg_hwnd),
                 Effect::Grab(id) => self.grab_picture(id),
-                Effect::SnipEnded => {}
+                // A key held through the snip that Windows kept down after it went up is let go.
+                Effect::SnipEnded => hooks::release_stuck_soon(),
                 Effect::BakePicture(id) => self.bake_picture(id),
             }
         }

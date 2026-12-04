@@ -25,7 +25,7 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 | LWin & RButton | The snip (Drawdoo off, or only its pins on; it was Snipaste's): see "Snip and pins" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
-| Ctrl+Shift+Alt+PrintScreen | The emergency key, Drawdoo's own (not AutoHotkey's): ends AutoHotkey (which would start Drawdoo again) and every drawdoo.exe at once. Start Master AHK V1 again afterwards |
+| Ctrl+Shift+Alt+PrintScreen | The emergency key, Drawdoo's own (not AutoHotkey's): ends AutoHotkey (which would start Drawdoo again) and every drawdoo.exe at once, whatever other keys are down (a Windows key too, since 2026-12-04). Start Master AHK V1 again afterwards |
 
 ### Never locked out (2026-12-04)
 
@@ -37,6 +37,15 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
   hooks let the keys go; they come back if it answers again.
 - Hidden here means cloaked: Windows neither draws the windows nor gives them the mouse, even while Drawdoo is stuck.
   See `guard.rs`.
+- If keys and clicks go by Drawdoo's hooks while it is on (Windows removed them, or their thread is stuck), they are
+  set again after 1.5 s; if input still goes by them 3 s later, Drawdoo turns off (the screen is the programs' again).
+- Drawdoo never takes half of a key press (since 2026-12-04): a key Windows already holds down (its going down came
+  before Drawdoo turned on, like the LWin of LWin+RButton held through the snip) goes on to Windows, its repeats and
+  its going up too. Before, the snip took LWin's going up, Windows kept LWin down, and CapsLock+F / CapsLock+G opened
+  Windows' Win+F (Feedback Hub) and Win+G (Game Bar) until LWin was pressed again. When Drawdoo took a click or a key
+  while Windows held a Windows key, that key's going up comes after a masking key (vkE8), so the Start menu doesn't
+  open. And when a mode that takes the keys ends (Drawdoo off, the pins off, a snip done), a Ctrl, Shift, Alt or
+  Windows key that Windows still holds down but that went up is let go (logged).
 
 While it is on, Drawdoo takes the mouse and the keys it uses itself: its hooks come before AutoHotkey's, and the
 program in front sees none of them (not even the pointer's hover). Keys it has no use for (the Windows keys, other
@@ -354,7 +363,8 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   and the move's point is not yet confined to the screen: `pt - GetCursorPos()`), and Drawdoo puts the pointer itself
   (on the bar, held at its end; on the dragged point's centre). A move let through just before that began can land
   after Drawdoo put the pointer, so it puts it back. Keys sent by other programs pass (AutoHotkey's
-  Send). A key going up whose going down was swallowed is swallowed, even after Drawdoo went off. If the main thread
+  Send). A key going up whose going down was swallowed is swallowed, even after Drawdoo went off; a key Windows holds
+  down already passes, its repeats and its going up too (never half a key press: see "Never locked out"). If the main thread
   doesn't answer for 3 s, the hooks let everything through; a panic ends the process (which removes them). Hooks set
   last are called first, so they are set again on each activation, on AutoHotkey's hello (Master's auto-execute,
   `DD_Send(0)`, after each reload; again 0.5 s and 2 s later) and every 5 s while on.
@@ -376,11 +386,13 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
   under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
   goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
-  plain strokes shown for a recording). 90 (`--test` only): the main thread stops for lparam ms (the guard's test).
+  plain strokes shown for a recording). 90 (`--test` only): the main thread stops for lparam ms (the guard's test);
+  91 / 92 (`--test` only): the hooks go as if Windows had removed them (92: and can't be set again).
   `drawdoo.exe --cmd N [--ahk L]` hands N (and lparam L) to the running one.
 - **The guard** (`guard.rs`, a thread of its own): Task Manager in front, another virtual desktop (from the registry,
   told of each change), the main thread silent for 3 s: the layers cloaked (`DWMWA_CLOAK`); the emergency key
-  (`RegisterHotKey`, and the hooks while they swallow Ctrl / Shift / Alt).
+  (`RegisterHotKey`, with and without a Windows key, and the hooks while they swallow Ctrl / Shift / Alt); input going
+  by the hooks while on (`GetLastInputInfo` newer than their last call for 1.5 s): set again, then off.
 
 ## Building and testing
 

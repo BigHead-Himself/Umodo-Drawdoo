@@ -15,8 +15,18 @@
 //!   keys keep working while you draw);
 //! - a key going up whose going down was passed on is passed on too (the
 //!   CapsLock & f that turned Drawdoo on);
+//! - a key Windows holds down already (its going down passed, or came before
+//!   the hooks were set: the LWin of LWin+RButton, held through the snip) is
+//!   never taken half-way: its repeats pass, and so does its going up, so
+//!   Windows never keeps a key down that is up (a stuck LWin made CapsLock+F /
+//!   CapsLock+G open Windows' Win+F / Win+G apps). If Drawdoo took a click or a
+//!   key while Windows held a Windows key, that key's going up comes after a
+//!   masking key (vkE8), so the Start menu doesn't open;
 //! - a key going up whose going down was swallowed is swallowed too, even
 //!   after Drawdoo went inactive;
+//! - as a safety net, when a mode that takes the keys ends (`release_stuck`),
+//!   a Ctrl, Shift, Alt or Windows key that Windows still holds down but that
+//!   these hooks last saw go up is let go (sent up, a Windows key masked);
 //! - keys and clicks sent by other programs pass (AutoHotkey's Send), except
 //!   the tests' own, marked ones;
 //! - PrintScreen always passes, and with Ctrl, Shift and Alt (swallowed or
@@ -41,12 +51,14 @@
 //!
 //! The main thread proves it is alive (`alive`); if it stops for 3 seconds the
 //! hooks let everything through, so a stuck Drawdoo can never trap the
-//! keyboard. Hooks installed last are called first, so the hooks are set
+//! keyboard. The hooks prove they are called (`uncovered_input`): if input goes by them
+//! while Drawdoo is on (Windows removed them, their thread stopped), the guard
+//! sets them again, and turns Drawdoo off if that does not help. Hooks installed last are called first, so the hooks are set
 //! again on each activation, when AutoHotkey says hello after a reload, and
 //! every few seconds while active.
 
 use drawdoo_edit::editor::Btn;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::SeqCst};
@@ -67,12 +79,16 @@ pub enum Raw {
     Wheel { notches: f64 },
     /// The main thread stopped answering and the hooks let go.
     FailSafe,
+    /// Input kept going by the hooks, set again or not (the guard): Drawdoo turns off.
+    HooksGone,
 }
 
 pub const WM_INPUT_READY: u32 = W::WM_APP + 40;
 const CMD_HOOK: u32 = W::WM_APP + 41;
 const CMD_UNHOOK: u32 = W::WM_APP + 42;
 const CMD_QUIT: u32 = W::WM_APP + 43;
+const CMD_RELEASE: u32 = W::WM_APP + 44;
+const CMD_LOSE: u32 = W::WM_APP + 45;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static RELATIVE: AtomicBool = AtomicBool::new(false);
@@ -96,6 +112,9 @@ static PIN_FOCUS: AtomicBool = AtomicBool::new(false);
 static INSIDE: AtomicBool = AtomicBool::new(false);
 /// The emergency key went down (Drawdoo ends in a moment).
 static EMERGENCY: AtomicBool = AtomicBool::new(false);
+/// When a hook was last called (`sys::tick_ms`): input that goes by them while on means they are gone
+/// (`uncovered_input`).
+static LAST_CALL: AtomicU64 = AtomicU64::new(0);
 
 struct State {
     caps: bool,
@@ -108,10 +127,36 @@ struct State {
     swallowed: HashSet<u16>,
     buttons: HashSet<u8>,
     want_unhook: bool,
+    /// Each key as these hooks last saw it physically (the tests' marked keys too): true down. Forgotten when the
+    /// hooks are set after a time without them (what happened meanwhile is unknown).
+    phys: HashMap<u16, bool>,
+    /// Drawdoo took a click, the wheel or a key while Windows held a Windows key down: that key's going up gets a
+    /// masking key first (else Windows opens the Start menu).
+    win_mask: bool,
 }
 
 thread_local! {
-    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false });
+    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false });
+}
+
+/// The Windows keys.
+const WIN: [u16; 2] = [0x5B, 0x5C];
+/// The keys a stuck state hurts most: the Windows keys, the left and right Shift, Ctrl and Alt.
+const MODS: [u16; 8] = [0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5];
+/// An unassigned key: sent between a Windows key's going down and up, Windows doesn't open the Start menu.
+const MASK: u16 = 0xE8;
+
+/// Windows holds the key down (in a hook: before the event being decided, which is not counted yet).
+fn windows_holds(vk: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+
+/// Drawdoo is taking an event: if Windows holds a Windows key, its going up will be masked.
+fn note_taken(s: &mut State) {
+    if WIN.iter().any(|v| windows_holds(*v)) {
+        s.win_mask = true;
+    }
 }
 
 fn push(e: Raw) {
@@ -161,8 +206,70 @@ fn emergency_mods() -> bool {
     })
 }
 
+/// A mode that took the keys ends (Drawdoo off, the pins off, a snip done): the hook thread lets go of a Ctrl,
+/// Shift, Alt or Windows key that Windows still holds down but that it last saw go up (`release_stuck`).
+pub fn release_stuck_soon() {
+    let t = HOOK_THREAD.load(SeqCst);
+    if t != 0 {
+        unsafe { W::PostThreadMessageW(t, CMD_RELEASE, 0, 0) };
+    }
+}
+
+/// The keys of `MODS` that Windows holds down but that went up physically (as the hooks last saw them).
+fn stuck_keys(s: &State) -> Vec<u16> {
+    MODS.iter().copied().filter(|vk| s.phys.get(vk) == Some(&false) && !s.swallowed.contains(vk) && windows_holds(*vk)).collect()
+}
+
+/// What `release_stuck` sends for `stuck`: a masking key first if a Windows key is among them, then each going up.
+fn release_keys(stuck: &[u16]) -> Vec<(u16, bool)> {
+    let mut keys = Vec::new();
+    if stuck.iter().any(|v| WIN.contains(v)) {
+        keys.extend([(MASK, true), (MASK, false)]);
+    }
+    keys.extend(stuck.iter().map(|vk| (*vk, false)));
+    keys
+}
+
+fn release_stuck() {
+    let stuck = STATE.with(|s| stuck_keys(&s.borrow()));
+    if stuck.is_empty() {
+        return;
+    }
+    send_keys(&release_keys(&stuck));
+    crate::log(&format!("let go of keys Windows still held down after they went up: {}", stuck.iter().map(|v| format!("{v:#04X}")).collect::<Vec<_>>().join(", ")));
+}
+
+/// Input went by the hooks while they should take it (Drawdoo on and hooked): the time (`sys::tick_ms`) of the
+/// last input Windows saw, when no hook call came after it; None when they were called since. The guard watches how
+/// long that lasts (a hook call comes a moment after each input, so one look alone proves nothing).
+pub fn uncovered_input() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    if !ACTIVE.load(SeqCst) || !hooked() {
+        return None;
+    }
+    let mut lii = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut lii) } == 0 {
+        return None;
+    }
+    let since_input = unsafe { GetTickCount() }.wrapping_sub(lii.dwTime) as u64;
+    let input_at = crate::sys::tick_ms().saturating_sub(since_input);
+    // The two clocks tick in steps of about 16 ms.
+    (input_at > LAST_CALL.load(SeqCst) + 40).then_some(input_at)
+}
+
+/// The hooks are missed and setting them again did not help: Drawdoo turns off (the main thread is told).
+pub fn give_up() {
+    ACTIVE.store(false, SeqCst);
+    RELATIVE.store(false, SeqCst);
+    push(Raw::HooksGone);
+}
+
 /// While active, the hooks take the input (they are set again each time).
 pub fn set_active(on: bool) {
+    if on {
+        REFUSE.store(false, SeqCst);
+    }
     ACTIVE.store(on, SeqCst);
     let t = HOOK_THREAD.load(SeqCst);
     if t != 0 {
@@ -234,6 +341,25 @@ pub fn rehook() {
     }
 }
 
+/// Tests (command 92, --test only): the hooks cannot be set again either (as if their thread were stuck).
+static REFUSE: AtomicBool = AtomicBool::new(false);
+
+/// Tests (commands 91 and 92, --test only): the hooks go as if Windows had removed them (Drawdoo stays on); `refuse`:
+/// and they cannot be set again until Drawdoo is turned on again.
+pub fn lose_hooks(refuse: bool) {
+    REFUSE.store(refuse, SeqCst);
+    let t = HOOK_THREAD.load(SeqCst);
+    if t != 0 {
+        unsafe { W::PostThreadMessageW(t, CMD_LOSE, 0, 0) };
+    }
+}
+
+/// The hook thread answers (it takes its messages): false when it seems stuck.
+pub fn thread_answers() -> bool {
+    let t = HOOK_THREAD.load(SeqCst);
+    t != 0 && unsafe { W::PostThreadMessageW(t, W::WM_NULL, 0, 0) } != 0
+}
+
 /// Lets everything through at once (a panic, the end).
 pub fn release_all() {
     ACTIVE.store(false, SeqCst);
@@ -256,6 +382,9 @@ fn set_hooks() {
         }
         let kb = W::SetWindowsHookExW(W::WH_KEYBOARD_LL, Some(kbd_proc), module, 0);
         let ms = W::SetWindowsHookExW(W::WH_MOUSE_LL, Some(mouse_proc), module, 0);
+        if kb.is_null() || ms.is_null() {
+            crate::log(&format!("the hooks could not be set (keyboard {}, mouse {}): error {}", !kb.is_null(), !ms.is_null(), F::GetLastError()));
+        }
         KB.store(kb as isize, SeqCst);
         MS.store(ms as isize, SeqCst);
     }
@@ -272,7 +401,7 @@ fn unhook() {
 
 /// Once inactive, the hooks go when no key or button they swallowed is still down.
 fn maybe_unhook(s: &mut State) {
-    if s.want_unhook && s.swallowed.is_empty() && s.buttons.is_empty() && !ACTIVE.load(SeqCst) {
+    if s.want_unhook && s.swallowed.is_empty() && s.buttons.is_empty() && !s.lwin && !ACTIVE.load(SeqCst) {
         s.want_unhook = false;
         unhook();
     }
@@ -298,6 +427,15 @@ fn key(vk: u16, down: bool) -> bool {
             }
             send_keys(&[(0xA2, true), (0xA0, true), (0x1B, true), (0x1B, false), (0xA0, false), (0xA2, false)]);
             return true;
+        }
+        if down && !s.swallowed.contains(&vk) && !(vk == 0x5B && s.lwin) && windows_holds(vk) {
+            // Windows holds it down already (its going down passed, or came before the hooks were set: the LWin
+            // of LWin+RButton, auto-repeating through the snip): its repeats pass, and so will its going up.
+            // Taking them would leave the key down for Windows until it is pressed again.
+            if WIN.contains(&vk) {
+                s.win = true;
+            }
+            return false;
         }
         if vk == 0x5B && (s.lwin || (down && ACTIVE.load(SeqCst) && !s.caps && !s.win && !TEXT.load(SeqCst) && !stale() && takes_keys())) {
             // LWin alone (or with the mouse) is Drawdoo's: its handles.
@@ -333,6 +471,12 @@ fn key(vk: u16, down: bool) -> bool {
             // The Windows keys are not Drawdoo's: they, and whatever goes with them, pass.
             s.win = down;
             if !s.swallowed.contains(&vk) {
+                if !down && std::mem::take(&mut s.win_mask) {
+                    // Drawdoo took a click or a key while Windows held it: a masking key first, so the Start menu
+                    // doesn't open (Windows sees the key go down, vkE8, the key go up).
+                    send_keys(&[(MASK, true), (MASK, false), (vk, false)]);
+                    return true;
+                }
                 return false;
             }
         }
@@ -345,6 +489,7 @@ fn key(vk: u16, down: bool) -> bool {
                 false
             } else {
                 s.swallowed.insert(vk);
+                note_taken(&mut s);
                 push(Raw::Key { vk, down: true });
                 true
             }
@@ -377,12 +522,16 @@ fn send_keys(keys: &[(u16, bool)]) {
 }
 
 unsafe extern "system" fn kbd_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    LAST_CALL.store(crate::sys::tick_ms(), SeqCst);
     if code == W::HC_ACTION as i32 {
         let k = unsafe { &*(lparam as *const W::KBDLLHOOKSTRUCT) };
         let marked = k.dwExtraInfo == TEST_MARK;
         let injected = k.flags & W::LLKHF_INJECTED != 0;
         let counts = if TEST_ONLY.load(SeqCst) { marked } else { marked || !injected };
         let down = matches!(wparam as u32, W::WM_KEYDOWN | W::WM_SYSKEYDOWN);
+        if marked || !injected {
+            STATE.with(|s| s.borrow_mut().phys.insert(k.vkCode as u16, down));
+        }
         if k.vkCode == 0x2C && (marked || !injected) {
             // Ctrl+Shift+Alt+PrintScreen, the user's own (in --test too): AutoHotkey and Drawdoo end at once (the
             // guard does it, a moment later). The PrintScreen is swallowed, and its going up.
@@ -423,6 +572,7 @@ fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
                 if constrained {
                     PIN_FOCUS.store(true, SeqCst);
                 }
+                note_taken(&mut s);
                 s.buttons.insert(code);
                 push(Raw::Button { b, down: true, x, y });
                 true
@@ -443,6 +593,7 @@ fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
+    LAST_CALL.store(crate::sys::tick_ms(), SeqCst);
     if code == W::HC_ACTION as i32 {
         let m = unsafe { &*(lparam as *const W::MSLLHOOKSTRUCT) };
         let marked = m.dwExtraInfo == TEST_MARK;
@@ -494,6 +645,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LP
                     let d = ((m.mouseData >> 16) & 0xFFFF) as u16 as i16;
                     push(Raw::Wheel { notches: d as f64 / 120.0 });
                 }
+                STATE.with(|s| note_taken(&mut s.borrow_mut()));
                 return 1;
             }
         }
@@ -517,10 +669,29 @@ pub fn start(main_thread: u32, test_only: bool) {
             let _ = tx.send(());
             while W::GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 match msg.message {
+                    CMD_HOOK if REFUSE.load(SeqCst) && ACTIVE.load(SeqCst) => {}
                     CMD_HOOK => {
                         if ACTIVE.load(SeqCst) {
-                            STATE.with(|s| s.borrow_mut().want_unhook = false);
+                            STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.want_unhook = false;
+                                if !hooked() {
+                                    // Keys went up and down unseen meanwhile.
+                                    s.phys.clear();
+                                }
+                            });
                             set_hooks();
+                            LAST_CALL.store(crate::sys::tick_ms(), SeqCst);
+                        }
+                    }
+                    CMD_RELEASE => release_stuck(),
+                    CMD_LOSE => {
+                        // Only the hook handles go, as Windows would remove them: `hooked` stays true.
+                        for slot in [&KB, &MS] {
+                            let old = slot.load(SeqCst);
+                            if old != 0 {
+                                W::UnhookWindowsHookEx(old as W::HHOOK);
+                            }
                         }
                     }
                     CMD_UNHOOK => STATE.with(|s| {
@@ -553,4 +724,23 @@ pub fn stop() {
 
 pub fn installed() -> bool {
     hooked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stuck_windows_key_is_let_go_behind_a_masking_key() {
+        assert_eq!(release_keys(&[0xA2]), vec![(0xA2, false)]);
+        assert_eq!(release_keys(&[0x5B, 0xA0]), vec![(MASK, true), (MASK, false), (0x5B, false), (0xA0, false)]);
+        assert!(release_keys(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_keys_seen_going_up_count_as_stuck() {
+        // A key never seen (it went down before the hooks were set) is the user's: never let go of.
+        let s = State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false };
+        assert!(stuck_keys(&s).iter().all(|vk| s.phys.get(vk) == Some(&false)));
+    }
 }

@@ -2,8 +2,11 @@
 //! keeps Drawdoo from ever locking the user out (2026-12-04: a CapsLock+D picture covered the whole screen, Task
 //! Manager over it and every virtual desktop, and only a restart got rid of it):
 //! - Ctrl+Shift+Alt+PrintScreen, the emergency key (`emergency`), ends AutoHotkey (which would start Drawdoo again)
-//!   and every drawdoo.exe at once. It is registered with Windows (RegisterHotKey); the hooks catch it too, since
-//!   while they swallow Ctrl, Shift or Alt Windows doesn't see them down and the registered key can't fire.
+//!   and every drawdoo.exe at once. It is registered with Windows (RegisterHotKey), with and without a Windows key
+//!   down (a stuck LWin is when it is needed most); the hooks catch it too, whatever else is down, since while they
+//!   swallow Ctrl, Shift or Alt Windows doesn't see them down and the registered key can't fire.
+//! - Input going by the hooks while Drawdoo is on (`hooks::uncovered_input`): they are set again, and if that does not help,
+//!   Drawdoo turns off (2026-12-04: a CapsLock+G left the screen covered while keys and clicks went by Drawdoo).
 //! - Drawdoo's windows (`register`) are cloaked (DWM: not drawn, and the mouse goes through them to the windows
 //!   below; it works while their thread is stuck) while
 //!   - Task Manager (or another program of `hide_for` in config.yaml) is the window in front;
@@ -32,6 +35,8 @@ const WM_WAKE: u32 = W::WM_APP + 61;
 /// Posted to the guard by the hooks: the emergency key.
 const WM_EMERGENCY: u32 = W::WM_APP + 62;
 const HOTKEY_ID: i32 = 0x0DD0;
+/// Input going by the hooks this long while Drawdoo is on: they are set again (and twice as long after: it turns off).
+const MISSED_MS: u64 = 1500;
 /// The main thread has not answered for this long: its windows are cloaked.
 const HUNG_MS: u64 = 3000;
 
@@ -320,9 +325,13 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
         GUARD_THREAD.store(crate::sys::thread_id(), SeqCst);
         let _ = tx.send(());
         if hotkey {
+            // Also with a Windows key down: a stuck LWin is when it is needed most (Windows matches a registered
+            // key's modifiers exactly).
             let mods = K::MOD_CONTROL | K::MOD_SHIFT | K::MOD_ALT | K::MOD_NOREPEAT;
-            if K::RegisterHotKey(null_mut(), HOTKEY_ID, mods, K::VK_SNAPSHOT as u32) == 0 {
-                crate::log(&format!("the emergency key Ctrl+Shift+Alt+PrintScreen could not be registered ({}): only the hooks catch it, while Drawdoo is on", F::GetLastError()));
+            for (id, mods, name) in [(HOTKEY_ID, mods, "Ctrl+Shift+Alt+PrintScreen"), (HOTKEY_ID + 1, mods | K::MOD_WIN, "Ctrl+Shift+Alt+Win+PrintScreen")] {
+                if K::RegisterHotKey(null_mut(), id, mods, K::VK_SNAPSHOT as u32) == 0 {
+                    crate::log(&format!("the emergency key {name} could not be registered ({}): only the hooks catch it, while Drawdoo is on", F::GetLastError()));
+                }
             }
         }
         let watch = Watch::new();
@@ -332,6 +341,10 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
         let mut last_fg = 0isize;
         let mut last_tm = false;
         let mut hung = false;
+        // Input going by the hooks while Drawdoo is on: when they were set again for it (None: they are fine).
+        let mut rehooked: Option<u64> = None;
+        // The first input that went by them, since they were last called.
+        let mut uncovered: Option<u64> = None;
         loop {
             let handles: Vec<F::HANDLE> = watch.iter().map(|w| w.event).collect();
             let r = W::MsgWaitForMultipleObjects(handles.len() as u32, if handles.is_empty() { null() } else { handles.as_ptr() }, 0, 100, W::QS_ALLINPUT);
@@ -343,6 +356,7 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
             while W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_REMOVE) != 0 {
                 match msg.message {
                     W::WM_HOTKEY if msg.wParam == HOTKEY_ID as usize => emergency("Ctrl+Shift+Alt+PrintScreen"),
+                    W::WM_HOTKEY if msg.wParam == (HOTKEY_ID + 1) as usize => emergency("Ctrl+Shift+Alt+PrintScreen (with a Windows key down)"),
                     WM_EMERGENCY => emergency("Ctrl+Shift+Alt+PrintScreen (the hooks)"),
                     W::WM_QUIT => return,
                     _ => {}
@@ -373,6 +387,34 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
             let want = now != Away::No || stuck;
             if want != CLOAKED.load(SeqCst) {
                 set_cloaked(want);
+            }
+            // The hooks must be called for every input while Drawdoo is on; if input goes by them (Windows removed
+            // them after a timeout, or their thread is stuck), the keys and clicks reach the programs while the
+            // drawing window covers them: set them again, and if that does not help, Drawdoo turns off.
+            let missed = match crate::hooks::uncovered_input() {
+                Some(t) => crate::sys::tick_ms().saturating_sub(*uncovered.get_or_insert(t)),
+                None => {
+                    uncovered = None;
+                    0
+                }
+            };
+            match rehooked {
+                None if missed > MISSED_MS => {
+                    crate::log(&format!("input went by Drawdoo's hooks for {missed} ms (the hook thread answers: {}): they are set again", crate::hooks::thread_answers()));
+                    crate::hooks::rehook();
+                    rehooked = Some(crate::sys::tick_ms());
+                }
+                Some(t) if missed == 0 => {
+                    crate::log(&format!("the hooks are called again ({} ms after they were set again)", crate::sys::tick_ms().saturating_sub(t)));
+                    rehooked = None;
+                }
+                Some(t) if missed > MISSED_MS && crate::sys::tick_ms().saturating_sub(t) > 2 * MISSED_MS => {
+                    crate::log("input still goes by the hooks: Drawdoo turns off");
+                    crate::hooks::give_up();
+                    rehooked = None;
+                    uncovered = None;
+                }
+                _ => {}
             }
         }
     });
