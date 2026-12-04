@@ -225,7 +225,8 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
-| n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included) |
+| n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included). F2 waits while the magnifier is on (N renames) |
+| F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered (prefs.json `magnifier`); it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
@@ -252,9 +253,9 @@ dissolve points, S delete segments, for everything the circle passes over. Only 
 Ctrl+Z and Ctrl+Shift+Z work besides.
 
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
-them become new objects, pasted centred on the pointer), F1 the recent idexes (the 100 changed last, newest first;
-the wheel scrolls; a click, or Up / Down and Enter, opens one), F3 a menu: open an idex, save it as a new one, import
-an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open, its pins
+them become new objects, pasted centred on the pointer), F1 the magnifier (below), F3 a menu: open an idex, save it as
+a new one, import an idex, drawdoos or pictures, the recent idexes (R: the 100 changed last, newest first; the wheel
+scrolls; a click, or Up / Down and Enter, opens one; F1 until 2026-12-04), the tips bar (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open, its pins
 too; since 2026-12-04 each dialog opens in front of Drawdoo's windows with the focus, and they stay below it).
 RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen. While a menu is
 open every key is Drawdoo's, so each item's letter chooses it (L and H too). Every menu's items have short labels, their

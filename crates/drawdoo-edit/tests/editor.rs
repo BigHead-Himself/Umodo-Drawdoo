@@ -1141,14 +1141,18 @@ fn alt_click_on_a_point_selects_only_it() {
 }
 
 #[test]
-fn f2_renames_and_f1_lists_the_recent_files() {
+fn f2_renames_and_f3s_menu_lists_the_recent_files() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
     tap(&mut e, vk::F2);
     assert!(matches!(&e.ui, Ui::Text(t) if t.title.starts_with("Rename line-")));
     tap(&mut e, vk::ESC);
     e.effects.clear();
-    tap(&mut e, vk::F1);
+    // The recent idexes: F3's menu, R (F1 until 2026-12-04).
+    tap(&mut e, vk::F3);
+    let Ui::Context(m) = &e.ui else { panic!("F3's menu") };
+    assert!(m.menu.items.iter().any(|i| i.key == 'r' && i.label == "Recent idexes"));
+    tap(&mut e, vk::R);
     assert_eq!(e.effects, vec![Effect::ListRecent]);
     e.effects.clear();
     let f = |n: &str, cur: bool| RecentFile { name: n.into(), path: format!("C:/d/{n}.json"), when: "just now".into(), objects: 1, current: cur };
@@ -2306,8 +2310,11 @@ fn f1_with_a_key_sets_what_lmouse_draws_and_f2_flips_s_and_d() {
     key(&mut e, vk::F1, true);
     tap(&mut e, vk::A);
     key(&mut e, vk::F1, false);
+    assert!(!e.mag.on, "F1 with a key: not the magnifier");
     tap(&mut e, vk::F1);
-    assert!(e.effects.contains(&Effect::ListRecent), "F1 alone: the recent idexes");
+    assert!(e.mag.on, "F1 alone: the magnifier");
+    tap(&mut e, vk::F1);
+    assert!(!e.mag.on);
     // F2 and S: S grows from a corner.
     key(&mut e, vk::F2, true);
     tap(&mut e, vk::S);
@@ -2645,4 +2652,36 @@ fn an_older_files_pinned_picture_opens_sticky() {
     e.replace_doc(doc, Vec::new());
     assert!(e.doc.objects[0].is_sticky());
     assert!(!e.sticky_rects(0.0).is_empty());
+}
+
+#[test]
+fn f1_toggles_the_magnifier_and_f2_f3_with_the_wheel_set_its_size_and_zoom() {
+    let mut e = ed();
+    let (size0, zoom0) = (e.mag.size, e.mag.zoom);
+    tap(&mut e, vk::F1);
+    assert!(e.mag.on);
+    // F2 held + wheel: larger; F2 let go: no rename.
+    key(&mut e, vk::F2, true);
+    e.input(Input::Wheel { notches: 2.0 });
+    key(&mut e, vk::F2, false);
+    assert!(e.mag.size > size0 && e.mag.zoom == zoom0);
+    assert!(matches!(e.ui, Ui::None), "no rename while the magnifier is on");
+    // F3 held + wheel: more zoom; no menu.
+    key(&mut e, vk::F3, true);
+    e.input(Input::Wheel { notches: 3.0 });
+    key(&mut e, vk::F3, false);
+    assert!(e.mag.zoom > zoom0);
+    assert!(matches!(e.ui, Ui::None), "no F3 menu while the magnifier is on");
+    // The tips bar says so.
+    assert!(e.tips_now().iter().any(|t| t.text == "Magnifier: its zoom"));
+    // Limits.
+    key(&mut e, vk::F2, true);
+    e.input(Input::Wheel { notches: -100.0 });
+    key(&mut e, vk::F2, false);
+    assert!(e.mag.size >= 80.0);
+    // Off: F2 renames and F3 opens its menu again; the wheel with them does nothing to the magnifier.
+    tap(&mut e, vk::F1);
+    assert!(!e.mag.on);
+    tap(&mut e, vk::F3);
+    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Idex")));
 }

@@ -357,6 +357,39 @@ pub enum CursorShape {
 /// keys with what they do, in the plan's way of writing keys.
 /// The source of a CapsLock+D picture (the screen under everything): `Editor::is_screen_background`.
 pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
+/// F1's magnifier (2026-12-04): a circle round the pointer showing what is under it (programs and drawings)
+/// enlarged, following the pointer; only a view (clicks and drawing happen at the real pointer). While it is
+/// on, F2 + wheel sets its size and F3 + wheel its zoom (F2's rename and F3's menu wait until it is off).
+/// The host draws it in the editing layer (left out of screen captures) from a copy of the screen under it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Magnifier {
+    #[serde(skip)]
+    pub on: bool,
+    /// Its diameter, full-HD pixels (times the screen's scale).
+    pub size: f64,
+    /// How many times larger.
+    pub zoom: f64,
+}
+
+impl Default for Magnifier {
+    fn default() -> Magnifier {
+        Magnifier { on: false, size: MAG_SIZE, zoom: MAG_ZOOM }
+    }
+}
+
+/// The magnifier's default diameter and zoom, and their limits.
+pub const MAG_SIZE: f64 = 260.0;
+pub const MAG_ZOOM: f64 = 2.5;
+const MAG_SIZES: (f64, f64) = (80.0, 900.0);
+const MAG_ZOOMS: (f64, f64) = (1.25, 12.0);
+
+impl Magnifier {
+    /// Within its limits (a prefs.json edited by hand).
+    pub fn clamped(self) -> Magnifier {
+        Magnifier { on: self.on, size: self.size.clamp(MAG_SIZES.0, MAG_SIZES.1), zoom: self.zoom.clamp(MAG_ZOOMS.0, MAG_ZOOMS.1) }
+    }
+}
+
 /// A snip's `source` (LWin+RButton): what makes a picture a snip, Sticky on or off.
 pub const SNIP_SOURCE: &str = "a snip of the screen (LWin+RButton)";
 
@@ -459,9 +492,11 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
     ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idex folder merged into this idex, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
-    ("F1", "Recent idexes (the latest 100): Wheel scrolls; a click, or Up / Down and Enter, opens one"),
+    ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
+    ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
+    ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
     ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
-    ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs); T: the tips bar on / off"),
+    ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs); R: the recent idexes (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
     ("Menus", "A click or an item's letter (or digit) chooses; a click outside or Esc closes"),
     ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
@@ -1108,6 +1143,8 @@ pub struct Editor {
     pub defaults: Defaults,
     /// What the eyedropper sees (the host fills it while `sampling()`).
     pub loupe: Option<Loupe>,
+    /// F1's magnifier.
+    pub mag: Magnifier,
     /// 4 switched the corners during the gesture (for its note).
     even_used: bool,
     /// The colour panel's padlock (S, V and A locked), kept between panels.
@@ -1245,6 +1282,7 @@ impl Editor {
             art: Art::None,
             defaults,
             loupe: None,
+            mag: Magnifier::default(),
             even_used: false,
             color_locked: true,
             wheel_mode: None,
@@ -1771,6 +1809,9 @@ impl Editor {
         if self.cheat {
             c |= CHEAT;
         }
+        if self.mag.on {
+            c |= MAGNIFIER;
+        }
         let mut held = Vec::new();
         let f = |k: u16| self.held.contains(&k);
         for (on, name) in [
@@ -1783,6 +1824,7 @@ impl Editor {
             (self.lwin.is_some(), "LWin"),
             (f(vk::F1), "F1"),
             (f(vk::F2), "F2"),
+            (f(vk::F3) && self.mag.on, "F3"),
         ] {
             if on {
                 held.push(name);
@@ -2724,6 +2766,10 @@ impl Editor {
         }
         let old = self.cursor;
         self.cursor = p;
+        if self.mag.on {
+            // The magnifier follows the pointer.
+            self.dirty = true;
+        }
         if self.busy() {
             self.gesture_move(p);
             return;
@@ -2800,6 +2846,9 @@ impl Editor {
     }
 
     fn on_wheel(&mut self, notches: f64) {
+        if self.mag.on && (self.held.contains(&vk::F2) || self.held.contains(&vk::F3)) {
+            return self.magnifier_wheel(self.held.contains(&vk::F2), notches);
+        }
         if let Some(r) = self.batch {
             if !self.busy() || matches!(self.gesture, Gesture::Batch { .. }) {
                 let s = self.scale;
@@ -3638,7 +3687,10 @@ impl Editor {
             L::F => self.close_or_join(false),
             L::N => self.open_rename(false),
             L::Ins => self.open_menu(MenuKind::Rename, None, self.cursor),
-            L::F1 => self.effects.push(Effect::ListRecent),
+            L::F1 => self.toggle_magnifier(),
+            // While the magnifier is on, F2 and F3 are its size and zoom (held with the wheel).
+            L::F2 if self.mag.on => {}
+            L::F3 if self.mag.on => {}
             L::F2 => self.open_rename(false),
             L::F3 => self.open_menu(MenuKind::File, None, self.cursor),
             L::F4 => self.open_defaults_panel(None),
@@ -6417,6 +6469,7 @@ impl Editor {
             labels.push(item('i', "Import an idex...", true, "Another idex's drawdoos and pictures added to this one."));
             labels.push(item('d', "Import drawdoos...", true, "The objects of drawdoo files added to this drawdoo."));
             labels.push(item('p', "Import pictures...", true, "Picture files added to this drawdoo."));
+            labels.push(item('r', "Recent idexes", true, "The idexes changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
             labels.push(item('t', format!("Tips bar: {}", on_off(self.tips)), true, "The keys that matter now, in a bar along the bottom of the screen."));
             return self.show_menu(kind, title, labels, target, p);
         }
@@ -6533,8 +6586,8 @@ impl Editor {
                 labels.push(item('a', "Select all (Ctrl+A)", !self.doc.objects.is_empty(), "Every point of every object selected."));
                 labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
                 labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
-                labels.push(item('r', "Recent idexes (F1)", true, "The idexes changed last, newest first: a click, or Up / Down and Enter, opens one."));
-                labels.push(item('o', "Idex (F3)", true, "F3's menu: open an idex, save it as a new one, import, the tips bar."));
+                labels.push(item('r', "Recent idexes", true, "The idexes changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
+                labels.push(item('o', "Idex (F3)", true, "F3's menu: open an idex, save it as a new one, import, the recent idexes, the tips bar."));
                 labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
             }
         }
@@ -6614,6 +6667,7 @@ impl Editor {
                 self.set_tips(on);
                 self.toast(if on { "Tips bar on: the keys that matter now, at the bottom (F3: off)" } else { "Tips bar off (F3: on)" }, 1400);
             }
+            MenuKind::File if key == 'r' => self.effects.push(Effect::ListRecent),
             MenuKind::File => self.effects.push(Effect::Dialog(match key {
                 'o' => Dialog::OpenIdex,
                 's' => Dialog::SaveIdexAs,
@@ -7448,11 +7502,6 @@ impl Editor {
                 None
             }
             Main::Key(vk::ENTER) => Some(menu.at),
-            Main::Key(vk::F1) => {
-                self.ui = Ui::None;
-                self.dirty = true;
-                return;
-            }
             _ => None,
         };
         self.dirty = true;
@@ -8450,6 +8499,29 @@ impl Editor {
             let (key, flip) = (if k == vk::S { "S" } else { "D" }, *f);
             self.toast(if flip { format!("{key} grows from a corner, Space+{key} from the centre") } else { format!("{key} grows from the centre, Space+{key} from a corner") }, 1600);
         }
+    }
+
+    /// F1 tapped alone: the magnifier on or off.
+    pub fn toggle_magnifier(&mut self) {
+        self.mag.on = !self.mag.on;
+        self.toast(if self.mag.on { "Magnifier on · F2+Wheel: its size · F3+Wheel: its zoom · F1: off" } else { "Magnifier off (F2 renames, F3 opens its menu again)" }, 1600);
+        self.dirty = true;
+    }
+
+    /// F2 (`size`) or F3 held, the wheel turned, the magnifier on: its size or its zoom.
+    fn magnifier_wheel(&mut self, size: bool, notches: f64) {
+        if let Some((fk, _)) = self.fkey {
+            // F2 let go after this is no rename.
+            self.fkey = Some((fk, true));
+        }
+        if size {
+            self.mag.size = (self.mag.size * 1.12f64.powf(notches)).clamp(MAG_SIZES.0, MAG_SIZES.1);
+            self.toast(format!("Magnifier: {:.0} px across", self.mag.size), 900);
+        } else {
+            self.mag.zoom = (self.mag.zoom * 1.15f64.powf(notches)).clamp(MAG_ZOOMS.0, MAG_ZOOMS.1);
+            self.toast(format!("Magnifier: {:.1} times", self.mag.zoom), 900);
+        }
+        self.dirty = true;
     }
 
     /// Lmouse on the empty screen: what F1 chose (a line unless changed); A: a line.

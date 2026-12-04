@@ -393,7 +393,7 @@ struct App {
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
     /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines, the tips
     /// bar): prefs.json.
-    views: (bool, Art, bool, ed::Defaults, bool, bool),
+    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64)),
     /// The tips bar's own window (over the taskbar, along the bottom of the screen under the pointer), and
     /// what it shows (drawn again when that changes).
     tips_layer: Option<Layer>,
@@ -412,7 +412,14 @@ struct App {
     pins_veil: Vec<[i32; 4]>,
     /// A snip under way started a new snip idex: the idex that was open, put back if it ends with nothing.
     snip_back: Option<PathBuf>,
+    /// F1's magnifier: the copy of the screen under it (an `n` x `n` square centred on `at`), and when it was
+    /// taken (taken again as the pointer moves, and every `MAG_REFRESH` for what changes under it).
+    mag_shot: Option<(i32, (i32, i32), Vec<u8>)>,
+    mag_at: Instant,
 }
+
+/// How often the magnifier's copy of the screen is taken again while the pointer stands still.
+const MAG_REFRESH: Duration = Duration::from_millis(40);
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
     Space { kind: "screen".into(), desktop, monitors: screens.iter().map(|s| Monitor { rect: s.rect, work: s.work, scale: s.scale, primary: s.primary }).collect() }
@@ -469,7 +476,10 @@ impl App {
         }
         editor.parent_lines = prefs["parent_lines"].as_bool().unwrap_or(true);
         editor.set_tips(prefs["tips"].as_bool().unwrap_or(true));
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips);
+        if let Ok(m) = serde_json::from_value::<ed::Magnifier>(prefs["magnifier"].clone()) {
+            editor.mag = m.clamped();
+        }
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom));
         let store_idex = store.idex.clone();
         let draw = Layer::new("Drawdoo", desktop, true, false)?;
         let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
@@ -517,6 +527,8 @@ impl App {
             pins,
             pins_veil: Vec::new(),
             snip_back: None,
+            mag_shot: None,
+            mag_at: Instant::now(),
         })
     }
 
@@ -536,7 +548,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips);
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom));
         if now == self.views {
             return;
         }
@@ -549,7 +561,7 @@ impl App {
         if now.3 != self.views.3 {
             self.event("defaults", json!({"defaults": now.3}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5});
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -720,6 +732,9 @@ impl App {
         }
         self.editor.cancel_all();
         self.editor.effects.clear();
+        // The magnifier is a tool of the moment: off with Drawdoo.
+        self.editor.mag.on = false;
+        self.mag_shot = None;
         sys::clip_cursor(None);
         hooks::set_relative(false);
         self.relative = false;
@@ -1304,6 +1319,28 @@ impl App {
         }
     }
 
+    /// F1's magnifier: the screen under it copied (as it is shown: programs and Drawdoo's drawing, not its
+    /// editing layer, which holds the magnifier itself) when the pointer moved or `MAG_REFRESH` went by.
+    fn update_magnifier(&mut self) {
+        let e = &self.editor;
+        if !(e.mag.on && self.active && !self.constrained) {
+            if self.mag_shot.take().is_some() {
+                self.editor.dirty = true;
+            }
+            return;
+        }
+        let n = ((e.mag.size * e.scale / e.mag.zoom).ceil() as i32 + 2).max(4);
+        let at = (e.cursor.x.floor() as i32, e.cursor.y.floor() as i32);
+        if self.mag_at.elapsed() < MAG_REFRESH && self.mag_shot.as_ref().is_some_and(|m| m.0 == n && m.1 == at) {
+            return;
+        }
+        if let Some(px) = sys::capture_rgba(at.0 - n / 2, at.1 - n / 2, n, n) {
+            self.mag_shot = Some((n, at, px));
+            self.mag_at = Instant::now();
+            self.editor.dirty = true;
+        }
+    }
+
     fn rename_file(&mut self, wanted: &str) {
         let old = self.editor.doc.name.clone();
         match self.store.rename(&self.editor.doc, wanted) {
@@ -1700,6 +1737,9 @@ impl App {
         if self.editor.dirty {
             next = next.min(self.last_render + RENDER_GAP);
         }
+        if self.mag_shot.is_some() {
+            next = next.min(self.mag_at + MAG_REFRESH);
+        }
         next.saturating_duration_since(now).as_millis().clamp(1, 250) as u32
     }
 
@@ -1998,6 +2038,10 @@ impl App {
         if let Some(t) = &toast {
             dyn_rect = rect_union(dyn_rect, render::toast_rect(t, e.screen, s));
         }
+        let mag = self.mag_shot.as_ref().filter(|_| e.mag.on && self.active && !self.constrained).map(|(n, at, px)| (*n, *at, px.as_slice(), e.mag.zoom, e.mag.size * s));
+        if let Some((_, at, _, _, d)) = &mag {
+            dyn_rect = rect_union(dyn_rect, render::magnifier_rect(*at, *d, s));
+        }
         let cheat = if cheat { self.cheat_cache.as_ref().map(|(_, l)| l) } else { None };
         let cheat_scroll = e.cheat_scroll;
         let draw_base = |c: &Canvas| {
@@ -2054,6 +2098,9 @@ impl App {
                 Ui::Defaults(p) => render::defaults_panel(c, p, cursor),
                 Ui::Recent(m) => render::recent_menu(c, m, cursor),
                 Ui::None => {}
+            }
+            if let Some((n, at, px, zoom, d)) = mag {
+                render::magnifier(c, px, n, at, zoom, d, s);
             }
             if let Some(t) = &toast {
                 render::toast(c, t, e.screen, s);
@@ -2170,6 +2217,7 @@ impl App {
             }
             self.sync_pins();
             self.tick();
+            self.update_magnifier();
             if self.editor.dirty && self.last_render.elapsed() >= RENDER_GAP {
                 self.render();
             }
@@ -2472,6 +2520,7 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
                 }
             }
             "shot" => {
+                app.update_magnifier();
                 app.editor.dirty = true;
                 app.render();
                 if let Some(dir) = shots {

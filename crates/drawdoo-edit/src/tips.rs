@@ -98,6 +98,8 @@ pub mod ctx {
     pub const COLOR: u64 = 1 << 30;
     pub const EYEDROPPER: u64 = 1 << 31;
     pub const DEFAULTS: u64 = 1 << 32;
+    /// F1's magnifier is on.
+    pub const MAGNIFIER: u64 = 1 << 33;
     /// Where the pointer is (and the cheat sheet shown): their tips come first.
     pub const UNDER: u64 = ON_POINT | ON_END | ON_CURVE | ON_HANDLE | ON_TICK | CHEAT;
     /// The general ones; between both, what is selected or shown (`SEL`, `TICKS`, `HANDLES`) a little ahead.
@@ -128,8 +130,11 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "C", '-', "Batch mode: a circle that selects or deletes", 38),
     (IDLE, "Space+Mmouse", 'D', "Delete the segments the drag crosses", 35),
     (IDLE, "Esc", '-', "Leave Drawdoo", 34),
-    (IDLE, "F3", '-', "Open, save as, import; the tips bar on / off", 32),
-    (IDLE, "F1", '-', "Recent idexes", 30),
+    (IDLE, "F3", '-', "Open, save as, import, recent idexes, tips bar", 32),
+    (IDLE, "F1", '-', "Magnifier on / off", 30),
+    (MAGNIFIER, "F2+Wheel", 'H', "Magnifier: its size", 70),
+    (MAGNIFIER, "F3+Wheel", 'H', "Magnifier: its zoom", 69),
+    (MAGNIFIER, "F1", '-', "Magnifier off", 68),
     (IDLE, "Space+A", 'D', "A new point or line, even on a point", 30),
     (IDLE, "Alt+Lmouse", 'Q', "Select nothing (on a point: only it)", 30),
     (IDLE, "Ctrl+Shift+V", '-', "Paste where it was copied, on top", 30),
@@ -279,7 +284,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (RECENT, "Lmouse", 'Q', "Open the idex", 96),
     (RECENT, "Up/Down", '-', "Move along the list (Enter: open)", 90),
     (RECENT, "Wheel", '-', "Scroll", 88),
-    (RECENT, "F1/Esc", '-', "Close", 86),
+    (RECENT, "Esc", '-', "Close", 86),
     (TEXT, "Enter", '-', "Done", 96),
     (COMMENT, "Shift+Enter", '-', "A new line", 94),
     (TEXT, "Esc", '-', "Cancel", 92),
