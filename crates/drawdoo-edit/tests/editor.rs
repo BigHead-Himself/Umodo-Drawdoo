@@ -2312,3 +2312,88 @@ fn two_held_with_a_tick_selected_sets_that_sides_roundness() {
     let r = e.doc.objects[0].points[0].round;
     assert!(r[1] < r0[1] - 5.0 && (r[0] - r0[0]).abs() < 1e-9, "{r0:?} -> {r:?}");
 }
+
+/// A rectangle 200 x 100 from (400, 450), nothing selected.
+fn a_rectangle(e: &mut Editor) -> u64 {
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(e, 500.0, 500.0);
+    key(e, vk::D, true);
+    mv(e, 600.0, 550.0);
+    key(e, vk::D, false);
+    end_creating(e);
+    key(e, vk::ALT, true);
+    tap(e, vk::A);
+    key(e, vk::ALT, false);
+    e.doc.objects.last().unwrap().id
+}
+
+/// RButton on (x, y), then the menu item with letter `k`.
+fn menu_item(e: &mut Editor, x: f64, y: f64, k: u16) {
+    mv(e, x, y);
+    btn(e, Btn::R, true);
+    btn(e, Btn::R, false);
+    assert!(matches!(&e.ui, Ui::Context(_)), "a menu at {x} {y}");
+    tap(e, k);
+}
+
+#[test]
+fn any_object_may_lock_its_aspect_ratio_then_a_dragged_corner_scales_it() {
+    let mut e = ed();
+    let id = a_rectangle(&mut e);
+    assert!(!e.doc.get(id).unwrap().lock_aspect, "free, as before");
+    menu_item(&mut e, 600.0, 550.0, vk::L);
+    assert!(e.doc.get(id).unwrap().lock_aspect);
+    assert!(!matches!(e.ui, Ui::Context(_)), "the menu closed");
+    // The bottom right corner dragged 40 px to the right: the whole rectangle grows 1.2 times from its
+    // top left corner (the opposite one), proportions kept.
+    mv(&mut e, 600.0, 550.0);
+    btn(&mut e, Btn::L, true);
+    for _ in 0..4 {
+        e.input(Input::Delta { dx: 10.0, dy: 0.0 });
+    }
+    btn(&mut e, Btn::L, false);
+    assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (640.0, 450.0), (640.0, 570.0), (400.0, 570.0)]);
+    // Saved with the object; undone in one step.
+    let saved = serde_json::to_value(e.doc.get(id).unwrap()).unwrap();
+    assert_eq!(saved["lock_aspect"], serde_json::json!(true));
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::Z);
+    key(&mut e, vk::CTRL, false);
+    assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (600.0, 450.0), (600.0, 550.0), (400.0, 550.0)]);
+    // Free again (the same item): a dragged corner moves alone.
+    menu_item(&mut e, 600.0, 550.0, vk::L);
+    assert!(!e.doc.get(id).unwrap().lock_aspect);
+    mv(&mut e, 600.0, 550.0);
+    btn(&mut e, Btn::L, true);
+    for _ in 0..4 {
+        e.input(Input::Delta { dx: 10.0, dy: 0.0 });
+    }
+    btn(&mut e, Btn::L, false);
+    assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (600.0, 450.0), (640.0, 550.0), (400.0, 550.0)]);
+}
+
+#[test]
+fn any_object_may_take_new_objects_drawn_on_it_as_children() {
+    let mut e = ed();
+    let id = a_rectangle(&mut e);
+    menu_item(&mut e, 600.0, 550.0, vk::P);
+    assert!(e.doc.get(id).unwrap().parent_here);
+    assert_eq!(serde_json::to_value(e.doc.get(id).unwrap()).unwrap()["parent_here"], serde_json::json!(true));
+    // A line drawn on it: its child; one drawn elsewhere: no parent.
+    drag_btn(&mut e, Btn::L, (450.0, 500.0), (550.0, 520.0));
+    let on = e.doc.objects.last().unwrap().clone();
+    assert_ne!(on.id, id);
+    assert_eq!(on.parent, Some(id));
+    drag_btn(&mut e, Btn::L, (1000.0, 800.0), (1100.0, 800.0));
+    assert_eq!(e.doc.objects.last().unwrap().parent, None);
+    // An open object (a slanted line) with it on: what starts within its bounds goes to it.
+    drag_btn(&mut e, Btn::L, (1200.0, 300.0), (1400.0, 500.0));
+    let line = e.doc.objects.last().unwrap().id;
+    e.doc.get_mut(line).unwrap().parent_here = true;
+    drag_btn(&mut e, Btn::L, (1380.0, 320.0), (1500.0, 320.0));
+    assert_eq!(e.doc.objects.last().unwrap().parent, Some(line));
+    // Off again: no more children.
+    menu_item(&mut e, 600.0, 550.0, vk::P);
+    assert!(!e.doc.get(id).unwrap().parent_here);
+}

@@ -11,10 +11,10 @@
 //!   (its handles). A keyboard key pressed with it hands it to Windows after
 //!   all: LWin and that key are sent again, in order, and the rest passes;
 //! - CapsLock, and whatever is pressed while it is held, go on to AutoHotkey
-//!   (CapsLock & d/f/g reach Drawdoo through AutoHotkey; Mindoo's CapsLock
+//!   (CapsLock & f/h/g/d reach Drawdoo through AutoHotkey; Mindoo's CapsLock
 //!   keys keep working while you draw);
 //! - a key going up whose going down was passed on is passed on too (the
-//!   CapsLock & d that turned Drawdoo on);
+//!   CapsLock & f that turned Drawdoo on);
 //! - a key going up whose going down was swallowed is swallowed too, even
 //!   after Drawdoo went inactive;
 //! - keys and clicks sent by other programs pass (AutoHotkey's Send), except

@@ -1,13 +1,13 @@
 //! Drawdoo for Windows. One process (mutex `Local\Drawdoo`), a hidden window
 //! of class `Drawdoo` that takes commands (message 0x8541; AutoHotkey's
-//! CapsLock & d / f / g, Mindoo's capture asks for the state), the hook
+//! CapsLock & f / h / g / d, Mindoo's capture asks for the state), the hook
 //! thread, the two see-through layers, and the files.
 //!
 //! Commands (wParam of 0x8541; lParam: a window to post the state to, 0x8542,
 //! wParam = bits 1 active, 2 visible, 4 peeking, 8 has objects):
 //! 0 hello (AutoHotkey started or reloaded: the hooks are set again),
-//! 1 CapsLock & d: on / off, 2 CapsLock & f down: hide / show (while active:
-//! hidden while held), 3 CapsLock & f up, 4 CapsLock & g: on with a new file,
+//! 1 CapsLock & f: on / off, 2 CapsLock & h down: hide / show (while active:
+//! hidden while held), 3 CapsLock & h up, 4 CapsLock & g: on with a new file,
 //! 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state (the reply's value),
 //! 11 CapsLock alone while on: the cheat sheet on / off, 12 glitch pixels on,
 //! 13 the artistic looks off, 14 glitch pixels switched, 15 scribbles on,
@@ -1065,7 +1065,7 @@ impl App {
         }
     }
 
-    /// CapsLock+P: the screen (without the drawdoo) as a picture under everything (Drawdoo off: in a new idex).
+    /// CapsLock+D: the screen (without the drawdoo) as a picture under everything (Drawdoo off: in a new idex).
     fn screenshot_picture(&mut self) {
         if !self.active {
             self.new_file();
@@ -1199,7 +1199,7 @@ impl App {
                 self.force_render();
             }
             22 => self.recording_changed(),
-            // CapsLock+P: the screen as a picture under everything.
+            // CapsLock+D: the screen as a picture under everything.
             23 => self.screenshot_picture(),
             100 => self.refresh_screens(),
             _ => {}
@@ -1259,8 +1259,9 @@ impl App {
             }
             Raw::Wheel { notches } => self.editor.input(Input::Wheel { notches }),
         }
-        // A text field open (renaming, a colour field): every key is Drawdoo's; else only those it uses.
-        hooks::set_text(self.active && self.editor.wants_text());
+        // A text field open (renaming, a colour field) or a menu: every key is Drawdoo's; else only those
+        // it uses.
+        hooks::set_text(self.active && (self.editor.wants_text() || self.editor.menu_open()));
     }
 
     fn effects(&mut self) {
@@ -2119,7 +2120,7 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             "cheat" => app.command(11, 0),
             "artistic" => app.command(14, 0),
             "scribbles" => app.command(16, 0),
-            // picture <file>: a picture file added at the pointer (as P with a file copied); screenshot: CapsLock+P.
+            // picture <file>: a picture file added at the pointer (as P with a file copied); screenshot: CapsLock+D.
             "picture" => {
                 let f = PathBuf::from(line.splitn(2, ' ').nth(1).unwrap_or("").trim());
                 app.import_pictures(&[f]);

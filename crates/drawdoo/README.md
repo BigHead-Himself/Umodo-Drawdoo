@@ -195,7 +195,15 @@ Ctrl+Z and Ctrl+Shift+Z work besides.
 them become new objects, pasted centred on the pointer), F1 the recent idexes (the 100 changed last, newest first;
 the wheel scrolls; a click, or Up / Down and Enter, opens one), F3 a menu: open an idex, save it as a new one, import
 an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open).
-RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen.
+RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen. While a menu is
+open every key is Drawdoo's, so each item's letter chooses it (L and H too).
+
+**Every object's menu** (2026-12-03, as pictures had): *Aspect ratio: locked / free* (L; free at first): locked, a
+dragged point (a corner) scales the whole object from the opposite side of its bounds, the dragged point leading (the
+larger of its two stretches wins), instead of distorting it. *Parent new objects here: On / Off* (P): new objects
+drawn on it become its children: their first point inside a closed shape's outline, or within an open object's bounds
+(16 px round them); the topmost such object wins, then the topmost picture with it on (as before). In the file:
+`lock_aspect` and `parent_here` on the object, written only when on (pictures keep theirs in `picture`).
 
 The cheat sheet says what each key does without leaving room for two readings (for example Alt+Q: "Only the active
 object's selected points remain selected").
@@ -229,8 +237,8 @@ turned on again, all its padlocks lock. The colour panel's Picture column: hue 0
 value 0-2 (1 unchanged), as Blender's Hue/Saturation/Value node, and opacity. In the drawdoo file: `picture` (file,
 w, h, padlocks, hsv, opacity, source), looks_like "a picture (pictures/x.png, 800 x 600 pixels, from ...) shown ...",
 and each child of a picture gets `derived.in_picture`: its points in the picture's own pixels (exact whatever the
-picture's place, size and turn). CapsLock+P: the screen as a picture covering the desktop, the bottom layer, not
-selectable, new objects parented to it.
+picture's place, size and turn). CapsLock+D (CapsLock+P until 2026-12-03): the screen as a picture covering the
+desktop, the bottom layer, not selectable, new objects parented to it.
 
 **Parenting.** T: the objects with a selected point become children of the active point's object (centre to centre;
 one parent each, never an object's own ancestor). A parent moved, turned or scaled whole takes its children along

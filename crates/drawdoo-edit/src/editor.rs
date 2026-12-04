@@ -57,6 +57,8 @@ pub mod vk {
     pub const D: u16 = 0x44;
     pub const E: u16 = 0x45;
     pub const F: u16 = 0x46;
+    pub const H: u16 = 0x48;
+    pub const L: u16 = 0x4C;
     pub const M: u16 = 0x4D;
     pub const N: u16 = 0x4E;
     pub const O: u16 = 0x4F;
@@ -386,7 +388,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("CapsLock+P", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, new objects its children (Drawdoo off: in a new idex)"),
+    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on)"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
     ("#", "Changing the selected points"),
     ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
@@ -456,7 +458,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
-    ("CapsLock+D / F / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
+    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
@@ -1511,6 +1513,12 @@ impl Editor {
         matches!(&self.ui, Ui::Text(_)) || matches!(&self.ui, Ui::Color(c) if c.editing.is_some())
     }
 
+    /// A menu is open: every letter is its (the host's hooks take all keys, so items with letters Drawdoo
+    /// has no other use for, such as L or H, can be chosen too).
+    pub fn menu_open(&self) -> bool {
+        matches!(&self.ui, Ui::Context(_) | Ui::Align(_))
+    }
+
     /// A number that changes whenever the object's curve changes.
     pub fn rev(&self, id: Id) -> u64 {
         self.revs.get(&id).copied().unwrap_or(0)
@@ -2058,7 +2066,7 @@ impl Editor {
 
     /// Ends the gesture's edit as one operation (nothing when nothing changed).
     fn commit(&mut self, action: &str, note: String, path: Vec<[f64; 3]>) -> bool {
-        // New objects drawn go to a picture with "Parent new objects here" on.
+        // New objects drawn go to an object (a picture, a shape) with "Parent new objects here" on.
         if action == "drew" {
             let fresh: Vec<(Id, V)> = self
                 .doc
@@ -2068,7 +2076,7 @@ impl Editor {
                 .filter_map(|o| o.points.first().map(|p| (o.id, p.p())))
                 .collect();
             for (id, at) in fresh {
-                if let Some(pic) = self.picture_parent_at(at) {
+                if let Some(pic) = self.parent_at(at).filter(|p| *p != id) {
                     if let Some(o) = self.doc.get_mut(id) {
                         o.parent = Some(pic);
                     }
@@ -2324,6 +2332,7 @@ impl Editor {
             Input::Char(c) => self.on_char(c),
         }
         if self.busy() && self.snap.is_some() {
+            self.fix_aspect();
             self.fix_pictures();
             self.follow_parents();
         }
@@ -5598,7 +5607,7 @@ impl Editor {
         }
     }
 
-    // ------------------------------------------------------------------ pictures (P, CapsLock+P)
+    // ------------------------------------------------------------------ pictures (Ctrl+V, CapsLock+D)
 
     /// A picture that is not selectable: Drawdoo acts as if it were not there (its points show only within
     /// their zone, where RButton brings its menu back).
@@ -5606,9 +5615,19 @@ impl Editor {
         o.picture.as_ref().is_some_and(|p| !p.selectable)
     }
 
+    /// "Parent new objects here" (RButton menu): a picture's own setting, else the object's.
+    pub fn parent_here(o: &Object) -> bool {
+        o.picture.as_ref().map_or(o.parent_here, |p| p.parent_here)
+    }
+
+    /// The aspect-ratio padlock (RButton menu): a picture's own, else the object's.
+    pub fn aspect_locked(o: &Object) -> bool {
+        o.picture.as_ref().map_or(o.lock_aspect, |p| p.lock_aspect)
+    }
+
     /// A new picture object: `file` (relative to the idex) `w` x `h` pixels, `source` where it came from (a
     /// file's path, or the place a copied image came from). `cover`: the whole desktop, the bottom layer,
-    /// not selectable, new objects parented to it (CapsLock+P); else at its own size on the screen (smaller
+    /// not selectable, new objects parented to it (CapsLock+D); else at its own size on the screen (smaller
     /// if it does not fit), centred on the pointer (P).
     pub fn add_picture(&mut self, file: String, w: u32, h: u32, source: Option<String>, cover: bool) -> Option<Id> {
         if w == 0 || h == 0 {
@@ -5642,7 +5661,7 @@ impl Editor {
             let st = e.settings_for(Group::Picture, id);
             let mut o = Object::new(id, Kind::Picture, e.now);
             o.closed = true;
-            // CapsLock+P copies nothing: no border (0 px, see-through), sharp corners.
+            // CapsLock+D copies nothing: no border (0 px, see-through), sharp corners.
             let (t, c, f, even) = if cover {
                 (0.0, 0.0, 0.0, true)
             } else {
@@ -5683,11 +5702,22 @@ impl Editor {
         new_id
     }
 
-    /// The picture new objects go to (its "Parent new objects here" on): the topmost one the place is on,
-    /// else the topmost with it on.
-    fn picture_parent_at(&self, p: V) -> Option<Id> {
-        let here: Vec<&Object> = self.doc.objects.iter().rev().filter(|o| o.picture.as_ref().is_some_and(|x| x.parent_here)).collect();
-        here.iter().find(|o| geom::in_polygon(&o.points.iter().map(|q| q.p()).collect::<Vec<_>>(), p)).or(here.first()).map(|o| o.id)
+    /// The object new objects go to (its "Parent new objects here" on): the topmost one the place is on
+    /// (inside a closed shape's outline, within an open one's bounds), else the topmost picture with it on
+    /// (a screen picture covers everything anyway).
+    fn parent_at(&self, p: V) -> Option<Id> {
+        let here: Vec<&Object> = self.doc.objects.iter().rev().filter(|o| Editor::parent_here(o)).collect();
+        let on = |o: &Object| {
+            let q: Vec<V> = o.points.iter().map(|q| q.p()).collect();
+            if o.is_closed_shape() {
+                geom::in_polygon(&q, p)
+            } else {
+                let b = o.point_bounds();
+                let m = self.sz(16.0);
+                p.x >= b[0] - m && p.x <= b[2] + m && p.y >= b[1] - m && p.y <= b[3] + m
+            }
+        };
+        here.iter().find(|o| on(o)).or(here.iter().find(|o| o.picture.is_some())).map(|o| o.id)
     }
 
     /// A picture's frame from its corners (top left, top right, bottom right, bottom left): centre, the
@@ -5706,6 +5736,54 @@ impl Editor {
     /// The corners of a frame.
     fn corners_of(c: V, u: V, w: V) -> [V; 4] {
         [c - u * 0.5 - w * 0.5, c + u * 0.5 - w * 0.5, c + u * 0.5 + w * 0.5, c - u * 0.5 + w * 0.5]
+    }
+
+    /// Objects with the aspect ratio locked (pictures: `fix_pictures`): when a gesture drags some of their
+    /// points but not all, the whole object is scaled instead, from the opposite side of its bounds (the
+    /// dragged point leads; the larger of its two stretches wins), so it keeps its proportions.
+    fn fix_aspect(&mut self) {
+        let Gesture::Move { pts, from_pt, .. } = &self.gesture else { return };
+        let Some(snap) = self.snap.as_ref() else { return };
+        let moving: HashSet<Id> = pts.iter().map(|p| p.0).collect();
+        let lead = *from_pt;
+        let mut fixes: Vec<(Id, Vec<V>)> = Vec::new();
+        for o in &self.doc.objects {
+            if o.picture.is_some() || !o.lock_aspect {
+                continue;
+            }
+            let Some(b) = snap.iter().find(|x| x.id == o.id) else { continue };
+            if b.points.len() != o.points.len() || o.points.len() < 2 {
+                continue;
+            }
+            let moved: Vec<usize> = (0..o.points.len()).filter(|&i| moving.contains(&o.points[i].id)).collect();
+            if moved.is_empty() || moved.len() == o.points.len() {
+                continue;
+            }
+            let i = lead.and_then(|l| moved.iter().copied().find(|&i| o.points[i].id == l)).unwrap_or(moved[0]);
+            let old: Vec<V> = b.points.iter().map(|p| p.p()).collect();
+            let (x0, x1) = old.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.x), a.1.max(q.x)));
+            let (y0, y1) = old.iter().fold((f64::MAX, f64::MIN), |a, q| (a.0.min(q.y), a.1.max(q.y)));
+            let (p0, p1) = (old[i], o.points[i].p());
+            let a = v(if p0.x - x0 <= x1 - p0.x { x1 } else { x0 }, if p0.y - y0 <= y1 - p0.y { y1 } else { y0 });
+            let stretch = |from: f64, to: f64, at: f64| ((from - at).abs() > 1e-6).then(|| (to - at) / (from - at));
+            let k = match (stretch(p0.x, p1.x, a.x), stretch(p0.y, p1.y, a.y)) {
+                (Some(kx), Some(ky)) => kx.max(ky),
+                (Some(k), None) | (None, Some(k)) => k,
+                (None, None) => continue,
+            };
+            let k = k.max(0.05);
+            fixes.push((o.id, old.iter().map(|q| a + (*q - a) * k).collect()));
+        }
+        let now = self.now;
+        for (id, pts) in fixes {
+            if let Some(o) = self.doc.get_mut(id) {
+                for (p, q) in o.points.iter_mut().zip(pts) {
+                    p.set(q);
+                    p.modified = now;
+                }
+            }
+            self.touched(id);
+        }
     }
 
     /// Pictures stay rectangles, as their padlocks allow: what a gesture did to a picture's corners is
@@ -6230,6 +6308,8 @@ impl Editor {
                 labels.push(('n', "Rename it (N)".into(), true));
                 labels.push(('c', "Its colour (4)".into(), true));
                 labels.push(('a', "Select all of it (Tab+A)".into(), true));
+                labels.push(('l', format!("Aspect ratio: {} (locked: a dragged point scales it whole)", if o.lock_aspect { "locked" } else { "free" }), true));
+                labels.push(('p', format!("Parent new objects here: {}", if o.parent_here { "On" } else { "Off" }), true));
                 if open && o.points.len() >= 3 {
                     labels.push(('f', "Close it (F)".into(), true));
                 }
@@ -6386,6 +6466,20 @@ impl Editor {
             return self.points_action(key, pts, pt);
         }
         match (target, key) {
+            (Some(t), 'l' | 'p') => {
+                self.edit(|e| {
+                    let o = e.doc.get_mut(t)?;
+                    let note = if key == 'l' {
+                        o.lock_aspect = !o.lock_aspect;
+                        format!("the aspect ratio of {} {}", o.name, if o.lock_aspect { "locked" } else { "free" })
+                    } else {
+                        o.parent_here = !o.parent_here;
+                        format!("new objects {}parented to {}", if o.parent_here { "" } else { "not " }, o.name)
+                    };
+                    o.modified = e.now;
+                    Some(("object".into(), note))
+                });
+            }
             (Some(t), 'y') => {
                 self.edit(|e| {
                     let o = e.doc.get_mut(t)?;

@@ -251,7 +251,7 @@ pub fn screen_pixels(x: i32, y: i32, n: i32) -> Option<Vec<[u8; 3]>> {
 }
 
 /// A part of the screen as it is shown (layered windows included, windows left out of captures not), as
-/// RGBA rows, top first: CapsLock+P's screenshot.
+/// RGBA rows, top first: CapsLock+D's screenshot.
 pub fn capture_rgba(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
     use windows_sys::Win32::Graphics::Gdi as G;
     if w <= 0 || h <= 0 {

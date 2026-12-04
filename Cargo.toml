@@ -9,7 +9,9 @@ publish = false
 
 [workspace.dependencies]
 # The drawdoo data and files: the core service in Umodo-Core, pinned to a release (see its README, "Versions").
-draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", tag = "draw-core-v0.1.0" }
+# For now the commit of draw-core 0.2.0 on Umodo-Core's branch draw-core-object-options (not tagged yet): pin
+# tag = "draw-core-v0.2.0" once that branch is merged and tagged.
+draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "59530ba36964400e71411a6361de1a188bf2ab61" }
 serde = { version = "1", features = ["derive"] }
 serde_norway = "0.9"
 
