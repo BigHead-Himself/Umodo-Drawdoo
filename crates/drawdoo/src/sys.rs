@@ -135,6 +135,11 @@ pub fn window_info(hwnd: isize) -> WinInfo {
 }
 
 pub fn process_exe(pid: u32) -> String {
+    process_path(pid).rsplit('\\').next().unwrap_or("").to_string()
+}
+
+/// A program's full path ("" when it can't be asked).
+pub fn process_path(pid: u32) -> String {
     unsafe {
         let p = T::OpenProcess(T::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if p.is_null() {
@@ -147,8 +152,7 @@ pub fn process_exe(pid: u32) -> String {
         if ok == 0 {
             return String::new();
         }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        path.rsplit('\\').next().unwrap_or("").to_string()
+        String::from_utf16_lossy(&buf[..size as usize])
     }
 }
 

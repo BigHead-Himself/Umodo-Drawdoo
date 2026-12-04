@@ -366,6 +366,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
     ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idex is a folder holding drawdoos and pictures: one is open at a time."),
     ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet."),
+    ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
     ("#", "Drawing"),
     ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
     ("Lmouse (drag)", "Same as above; on the empty screen it draws what F1 chose (a line unless changed)."),

@@ -16,7 +16,10 @@
 //! after each, everyone sees plain strokes, so the video never shows the
 //! artistic looks), 21 the recording ended, 23 CapsLock & d: the screen as a
 //! picture under everything, 24 LWin & RButton: the snip (pins: on only where
-//! the pinned pictures are, `sync_pins`).
+//! the pinned pictures are, `sync_pins`), 90 (--test only) the main thread stops for
+//! lparam ms. The guard thread (guard.rs) hides Drawdoo in front of Task Manager,
+//! on other virtual desktops and while the main thread is stuck, and has the
+//! emergency key (Ctrl+Shift+Alt+PrintScreen).
 //! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 glitch, 32 names,
 //! 64 scribbles, 128 plain strokes shown for a recording.
 //!
@@ -28,6 +31,7 @@
 mod clipboard;
 mod cursor;
 mod dialogs;
+mod guard;
 mod hooks;
 mod layers;
 mod render;
@@ -92,6 +96,9 @@ fn recording_now() -> bool {
 
 static LOG_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Started with --test (command 90, the stall, only then).
+static TEST_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 fn debug_on() -> bool {
@@ -140,6 +147,8 @@ struct Settings {
     rehook_seconds: f64,
     /// Look up what shapes point at (window, UI element).
     targets: bool,
+    /// While one of these programs is the window in front, Drawdoo hides and turns off (Task Manager always does).
+    hide_for: Vec<String>,
 }
 
 impl Default for Settings {
@@ -167,6 +176,7 @@ impl Default for Settings {
             free_smoothing: c.free_smoothing,
             rehook_seconds: 5.0,
             targets: true,
+            hide_for: vec!["Taskmgr.exe".into()],
         }
     }
 }
@@ -188,6 +198,7 @@ const DEFAULT_SETTINGS: &str = "# Drawdoo's settings, read when it starts (sizes
 # free_smoothing: 6      # free-hand lines: the hand's wobble smoothed over this many pixels
 # rehook_seconds: 5      # the hooks set again while active (AutoHotkey reloads)
 # targets: true          # look up what shapes point at (window, UI element)
+# hide_for: [Taskmgr.exe]  # in front of these programs Drawdoo hides and turns off (Task Manager always)
 ";
 
 impl Settings {
@@ -639,6 +650,12 @@ impl App {
     }
 
     fn activate(&mut self) {
+        let away = guard::away();
+        if away != guard::Away::No && !self.replay {
+            // Hidden (guard.rs): it stays off. A command first brings it to the desktop shown (`command`).
+            log(&format!("not on: {}", away.why()));
+            return;
+        }
         if self.constrained {
             // Pins only: now fully on.
             self.leave_constrained();
@@ -726,7 +743,7 @@ impl App {
 
     /// The pinned pictures' rectangles (with room for their points' zones), while the drawings show.
     fn pin_rects(&self) -> Vec<[i32; 4]> {
-        if !self.visible || self.peek {
+        if !self.visible || self.peek || (guard::away() != guard::Away::No && !self.replay) {
             return Vec::new();
         }
         let m = 16.0 * self.editor.scale;
@@ -1289,10 +1306,46 @@ impl App {
         }
     }
 
+    /// The guard (guard.rs) hid Drawdoo's windows (Task Manager in front, another virtual desktop shown): off.
+    fn guard_changed(&mut self) {
+        let away = guard::away();
+        if away != guard::Away::No && self.active {
+            log(&format!("{}: off", away.why()));
+            self.deactivate(false);
+        }
+        self.sync_pins();
+    }
+
     fn command(&mut self, cmd: usize, lparam: isize) {
         log(&format!("command {cmd}"));
+        if cmd == 90 {
+            // Tests (--test only): the main thread stops for lparam ms, as if stuck (the guard hides the windows).
+            if TEST_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(lparam.clamp(0, 20_000) as u64));
+                log("stall over");
+            }
+            return;
+        }
         if lparam != 0 && lparam != self.msg_hwnd as isize {
             self.listener = lparam;
+        }
+        // The commands that show Drawdoo or turn it on: on another virtual desktop they bring it to the one shown
+        // (CapsLock & h shows it there, as it was); in front of Task Manager they do nothing.
+        if matches!(cmd, 1 | 2 | 4 | 5 | 8 | 23 | 24) && !self.replay {
+            match guard::away() {
+                guard::Away::TaskManager => {
+                    log("Task Manager is in front: Drawdoo stays hidden and off");
+                    return;
+                }
+                guard::Away::Desktop => {
+                    guard::claim_desktop();
+                    if cmd == 2 {
+                        self.set_visible(true);
+                        return;
+                    }
+                }
+                guard::Away::No => guard::claim_desktop(),
+            }
         }
         match cmd {
             0 => {
@@ -2041,6 +2094,7 @@ impl App {
                     match msg.message {
                         hooks::WM_INPUT_READY => input_ready = true,
                         targets::WM_TARGETS_DONE => targets_ready = true,
+                        guard::WM_AWAY => self.guard_changed(),
                         dialogs::WM_DIALOG_DONE => {
                             self.dialog_done();
                         }
@@ -2449,6 +2503,7 @@ fn main() {
         return;
     }
     sys::dpi_aware();
+    TEST_MODE.store(a.test, std::sync::atomic::Ordering::SeqCst);
     std::panic::set_hook(Box::new(|info| {
         // Never leave the keyboard trapped: the hooks let go, and the process ends (which removes them).
         hooks::release_all();
@@ -2473,6 +2528,8 @@ fn main() {
         return;
     }
     hooks::start(sys::thread_id(), a.test);
+    // After the hooks (they say the main thread is alive): Task Manager, the virtual desktops, the emergency key.
+    guard::start(sys::thread_id(), app.settings.hide_for.clone(), true);
     app.event("started", json!({"pid": std::process::id()}));
     app.publish();
     // Pinned pictures in the drawdoo opened: on where they are.

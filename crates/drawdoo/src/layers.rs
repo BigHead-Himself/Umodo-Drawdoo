@@ -92,6 +92,8 @@ impl Layer {
             if hidden_from_capture {
                 W::SetWindowDisplayAffinity(hwnd, W::WDA_EXCLUDEFROMCAPTURE);
             }
+            // Cloaked with the others while Task Manager is in front, on another desktop, or stuck (guard.rs).
+            crate::guard::register(hwnd as isize);
             let screen = G::GetDC(null_mut());
             let mem = G::CreateCompatibleDC(screen);
             G::ReleaseDC(null_mut(), screen);
@@ -179,6 +181,7 @@ impl Layer {
 
 impl Drop for Layer {
     fn drop(&mut self) {
+        crate::guard::unregister(self.hwnd as isize);
         unsafe {
             W::DestroyWindow(self.hwnd);
             G::SelectObject(self.mem, self.old);

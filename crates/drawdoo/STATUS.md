@@ -522,6 +522,50 @@ Not tested live: the real LWin+RButton and CapsLock keys pressed by hand (their 
 AutoHotkey was reloaded; the commands themselves were tested), a snip across two screens, a pin on a screen scaled
 other than 100 %.
 
+## Thirteenth round (2026-12-04, same branch): never locked out again (`guard.rs`)
+
+The user tried CapsLock & d (installed build of round twelve) and had to restart the PC: the screen picture covered
+the whole screen while Drawdoo was on, Task Manager came up under it, and switching virtual desktops showed it on
+every desktop. The log has nothing after the last operation at 01:38:21 (no Esc, no command from AutoHotkey for four
+minutes), so most likely the main thread was stuck: the hooks then let the keys go (3 s), but the clicks still landed
+on the frozen veil, which was topmost. The user commented out the Drawdoo lines in Master AHK V1 (and its hello at
+start). Asked for: Drawdoo never over Task Manager, never on other desktops, and Ctrl+Shift+Alt+PrintScreen (not
+AutoHotkey's) ending drawdoo.exe and AutoHotkey (which would start it again).
+- **The guard** (`guard.rs`): a thread that does nothing else. It cloaks every layer (DWM `DWMWA_CLOAK`: not drawn,
+  and the mouse goes through to the windows below; tested from another thread while the window's thread is blocked:
+  instant, and `WindowFromPoint` skips it) while
+  - Task Manager is the window in front (class `TaskManagerWindow`, or a program of config.yaml's `hide_for`, default
+    `[Taskmgr.exe]`): Drawdoo also turns off (`WM_AWAY` to the main thread);
+  - another virtual desktop is shown than Drawdoo's own: the layers are tool windows, which Windows shows on every
+    desktop, so Drawdoo keeps its desktop itself: the one shown when it started, or when a command last showed it or
+    turned it on (1, 2, 4, 5, 8, 23, 24 bring it to the desktop shown; 2 there shows it rather than switching it).
+    The current desktop comes from the registry (`Explorer\VirtualDesktops\CurrentVirtualDesktop`; Windows 10's
+    `SessionInfo\<n>` too), with `RegNotifyChangeKeyValue`: hidden as the desktop switches. A closed desktop: the one
+    shown becomes Drawdoo's. Also off;
+  - the main thread has not proved it is alive for 3 s (`hooks::since_alive`): hidden until it answers again.
+- **The emergency key** Ctrl+Shift+Alt+PrintScreen: `RegisterHotKey` on the guard thread; and the hooks catch it
+  while Drawdoo is on (they swallow Ctrl, Shift and Alt, so Windows doesn't see them and the registered key can't
+  fire), swallow the PrintScreen and tell the guard. It ends every AutoHotkey*.exe, the other drawdoo.exe, then
+  itself (`TerminateProcess`, nothing saved: the operations are on disk already), logged. PrintScreen always passes
+  the hooks otherwise.
+- **Ctrl+Shift+Esc** opens Task Manager while Drawdoo is on (it swallowed the Ctrl and Shift; the three are sent
+  again).
+- A layer made while cloaked (the tips bar) is cloaked at once (`guard::register` in `Layer::new`).
+- Command 90 (--test only): the main thread stops for lparam ms (the stuck-thread test).
+
+Tested live (debug build, `--test` with its own data and app folders, `--cmd` from outside): the stuck main thread
+(command 90 for 5 s with the screen picture on: cloaked after 3 s, the point under it another program's, back after);
+a `hide_for` program in front (Notepad in the test's config: cloaked and off, back when it closed, on again with
+command 5); the desktops (Ctrl+Win+Right sent: cloaked and off; command 5 on desktop 2 brought it there; back on
+desktop 1 cloaked again; command 2 showed it there); the emergency key registered, four times (Drawdoo off), and
+through the hooks (Drawdoo on, marked Ctrl/Shift/Alt swallowed): with `DRAWDOO_EMERGENCY_SCOPE` set (--test only) only
+programs in that folder end, so a copy of ping.exe named AutoHotkeyDummy.exe was ended instead of the user's
+AutoHotkey. Two tests (`guard::tests`).
+Not tested live: Task Manager itself (its class name is the one Windows 8 and later use) and Ctrl+Shift+Esc while on;
+the emergency key ending the real AutoHotkey; pressed by hand.
+Found while testing: keys sent in one burst through AutoHotkey's remaps (RCtrl::RCtrl...) can leave Ctrl, Shift and
+Alt down for Windows; send them with pauses, check `GetAsyncKeyState` afterwards.
+
 ## Next
 
 

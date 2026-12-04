@@ -25,6 +25,18 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 | LWin & RButton | The snip (Drawdoo off, or only its pins on; it was Snipaste's): see "Snip and pins" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
+| Ctrl+Shift+Alt+PrintScreen | The emergency key, Drawdoo's own (not AutoHotkey's): ends AutoHotkey (which would start Drawdoo again) and every drawdoo.exe at once. Start Master AHK V1 again afterwards |
+
+### Never locked out (2026-12-04)
+
+- While Task Manager is the window in front (Ctrl+Shift+Esc opens it, also while Drawdoo is on), Drawdoo is hidden
+  and off; it shows again when another window is in front. More programs: `hide_for` in config.yaml.
+- Drawdoo stays on its own virtual desktop: on another one it is hidden and off. CapsLock & d / f / g / h and the snip
+  bring it to the desktop shown (CapsLock & h shows it there).
+- If Drawdoo stops answering for 3 seconds, its windows are hidden (the mouse reaches the programs under them) and its
+  hooks let the keys go; they come back if it answers again.
+- Hidden here means cloaked: Windows neither draws the windows nor gives them the mouse, even while Drawdoo is stuck.
+  See `guard.rs`.
 
 While it is on, Drawdoo takes the mouse and the keys it uses itself: its hooks come before AutoHotkey's, and the
 program in front sees none of them (not even the pointer's hover). Keys it has no use for (the Windows keys, other
@@ -364,13 +376,16 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
   under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
   goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
-  plain strokes shown for a recording).
-  `drawdoo.exe --cmd N` hands N to the running one.
+  plain strokes shown for a recording). 90 (`--test` only): the main thread stops for lparam ms (the guard's test).
+  `drawdoo.exe --cmd N [--ahk L]` hands N (and lparam L) to the running one.
+- **The guard** (`guard.rs`, a thread of its own): Task Manager in front, another virtual desktop (from the registry,
+  told of each change), the main thread silent for 3 s: the layers cloaked (`DWMWA_CLOAK`); the emergency key
+  (`RegisterHotKey`, and the hooks while they swallow Ctrl / Shift / Alt).
 
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (136 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (138 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
@@ -388,6 +403,9 @@ never show in a screenshot: check the log, state.json and the drawdoo file inste
 `key v`, `up ctrl` pastes what is on the clipboard (put it back afterwards). The eyedropper copies the screen with
 BitBlt without CAPTUREBLT (layered windows come along on a composed desktop; CAPTUREBLT can make the pointer
 flicker); `DRAWDOO_CAPTUREBLT=1` adds it. Replay keys also take `up`, `down`, `left`, `right` and `4`.
+The emergency key in a test: `--test` with `DRAWDOO_EMERGENCY_SCOPE=<folder>` ends only programs in that folder (a
+copy of ping.exe named AutoHotkeyDummy.exe stands in for AutoHotkey). Keys sent in one burst through AutoHotkey's
+remaps can leave Ctrl / Shift / Alt down for Windows: pause between them and check `GetAsyncKeyState` afterwards.
 
 Not done yet: one pair of windows per screen (one pair covers the whole desktop now; sizes follow the scale of the
 screen under the pointer), taking the focus when a program run as administrator is in front

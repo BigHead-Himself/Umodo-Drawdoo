@@ -18,7 +18,11 @@
 //! - a key going up whose going down was swallowed is swallowed too, even
 //!   after Drawdoo went inactive;
 //! - keys and clicks sent by other programs pass (AutoHotkey's Send), except
-//!   the tests' own, marked ones.
+//!   the tests' own, marked ones;
+//! - PrintScreen always passes, and with Ctrl, Shift and Alt (swallowed or
+//!   not) it is the emergency key: AutoHotkey and Drawdoo end (`guard`);
+//! - Ctrl+Shift+Esc always opens Task Manager: the Ctrl and Shift Drawdoo
+//!   swallowed are sent to Windows again with the Esc.
 //! Pointer moves pass (the pointer must move); they are handed over too. While
 //! a gesture steers the pointer itself (`set_relative`: a popup bar, dragging a
 //! point) they are swallowed instead and handed over as distances: in the
@@ -90,6 +94,8 @@ static REGION: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
 static PIN_FOCUS: AtomicBool = AtomicBool::new(false);
 /// The last move handed over was inside the region (the first one out is handed over too).
 static INSIDE: AtomicBool = AtomicBool::new(false);
+/// The emergency key went down (Drawdoo ends in a moment).
+static EMERGENCY: AtomicBool = AtomicBool::new(false);
 
 struct State {
     caps: bool,
@@ -129,7 +135,30 @@ pub fn alive() {
 }
 
 fn stale() -> bool {
-    crate::sys::tick_ms().saturating_sub(ALIVE.load(SeqCst)) > 3000
+    since_alive() > 3000
+}
+
+/// How long ago the main thread last proved it is alive, in ms (the guard hides Drawdoo's windows past 3 s).
+pub fn since_alive() -> u64 {
+    crate::sys::tick_ms().saturating_sub(ALIVE.load(SeqCst))
+}
+
+const CTRL: [u16; 3] = [0x11, 0xA2, 0xA3];
+const SHIFT: [u16; 3] = [0x10, 0xA0, 0xA1];
+const ALT: [u16; 3] = [0x12, 0xA4, 0xA5];
+
+/// One of the keys is down: swallowed by these hooks (Windows doesn't know), or as Windows knows it.
+fn held(s: &State, vks: &[u16]) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    vks.iter().any(|v| s.swallowed.contains(v) || unsafe { GetAsyncKeyState(*v as i32) } < 0)
+}
+
+/// Ctrl, Shift and Alt are down (the emergency key's, with PrintScreen).
+fn emergency_mods() -> bool {
+    STATE.with(|s| {
+        let s = s.borrow();
+        held(&s, &CTRL) && held(&s, &SHIFT) && held(&s, &ALT)
+    })
 }
 
 /// While active, the hooks take the input (they are set again each time).
@@ -256,6 +285,20 @@ fn key(vk: u16, down: bool) -> bool {
             s.caps = down;
             return false;
         }
+        if vk == 0x2C {
+            // PrintScreen always passes (the emergency key's, `guard`; screenshots).
+            return false;
+        }
+        if vk == 0x1B && down && held(&s, &CTRL) && held(&s, &SHIFT) {
+            // Ctrl+Shift+Esc opens Task Manager, also while Drawdoo is on: if Drawdoo swallowed the Ctrl or Shift,
+            // Windows never saw them, so the three go to it again, in order (marked as sent: these hooks pass them).
+            let mine = [CTRL, SHIFT].iter().flatten().any(|v| s.swallowed.contains(v));
+            if !mine {
+                return false;
+            }
+            send_keys(&[(0xA2, true), (0xA0, true), (0x1B, true), (0x1B, false), (0xA0, false), (0xA2, false)]);
+            return true;
+        }
         if vk == 0x5B && (s.lwin || (down && ACTIVE.load(SeqCst) && !s.caps && !s.win && !TEXT.load(SeqCst) && !stale() && takes_keys())) {
             // LWin alone (or with the mouse) is Drawdoo's: its handles.
             if down {
@@ -339,8 +382,20 @@ unsafe extern "system" fn kbd_proc(code: i32, wparam: F::WPARAM, lparam: F::LPAR
         let marked = k.dwExtraInfo == TEST_MARK;
         let injected = k.flags & W::LLKHF_INJECTED != 0;
         let counts = if TEST_ONLY.load(SeqCst) { marked } else { marked || !injected };
+        let down = matches!(wparam as u32, W::WM_KEYDOWN | W::WM_SYSKEYDOWN);
+        if k.vkCode == 0x2C && (marked || !injected) {
+            // Ctrl+Shift+Alt+PrintScreen, the user's own (in --test too): AutoHotkey and Drawdoo end at once (the
+            // guard does it, a moment later). The PrintScreen is swallowed, and its going up.
+            if down && emergency_mods() {
+                EMERGENCY.store(true, SeqCst);
+                crate::guard::emergency_soon("Ctrl+Shift+Alt+PrintScreen (the hooks)");
+                return 1;
+            }
+            if !down && EMERGENCY.load(SeqCst) {
+                return 1;
+            }
+        }
         if counts {
-            let down = matches!(wparam as u32, W::WM_KEYDOWN | W::WM_SYSKEYDOWN);
             if key(k.vkCode as u16, down) {
                 return 1;
             }
