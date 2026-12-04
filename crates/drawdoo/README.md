@@ -229,8 +229,8 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered (prefs.json `magnifier`); it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
-| F5 | Glitch pixels on / off: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
-| F6 | Scribbles on / off: the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
+| F5 | The looks, a menu (2026-12-04; F5 again closes it): D default (smooth strokes), G glitch pixels, S scribbles. Glitch pixels: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
+| F6 | What screen recordings, the magnifier and snips show, a menu in sections (2026-12-04; F6 again closes it; see "Recordings, the magnifier and snips"): 1 Record Mindoo, 2 Record Drawdoo; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo's widgets; Z X C V snips hold objects, widgets, magnifier, Mindoo's widgets. A switch keeps the menu open. Scribbles (F5's S): the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
 **Selecting**: LButton a point (only it, unless it was selected already), Ctrl+LButton (in or out of the selection),
 Shift+LButton (the points from the active one to it, the short way round, added), Ctrl+A (all), Alt+A or Alt+LButton
@@ -356,11 +356,45 @@ the padlock, and F4's `defaults`: per kind colour, fill, thickness, curvature, e
 `events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
 change.
 
+## Recordings, the magnifier and snips (F6, 2026-12-04)
+
+Every screen recorder (Mindoo's ffmpeg, OBS, Windows' own) copies the screen as Windows composes it: a window is in
+all of them or in none (`SetWindowDisplayAffinity`, WDA_EXCLUDEFROMCAPTURE). So Drawdoo keeps what it shows in
+windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capture`, prefs.json `capture`):
+
+- **Objects**: the drawing window. **Widgets**: the editing window (points, handles, menus, toasts, the cheat sheet,
+  parenting lines, and since this round the names and comments, which stay on it while Drawdoo is off) and the tips
+  bar; what is hidden on the screen is hidden in recordings too. **Magnifier**: F1's magnifier, a window of its own,
+  beside the pointer while it is recorded (on it, its window would be in the screen it copies: it would magnify
+  itself).
+- Defaults, as before the menu: objects recorded, widgets and magnifier not; the magnifier shows the objects; a snip
+  is the screen alone; Mindoo's widgets out of recordings.
+- **Record Drawdoo** off: none of Drawdoo's windows in recordings, and the items under it greyed and counted as off.
+- **A switch takes effect from the next frame on**, recording or not: nothing pauses and what was recorded stays as it
+  was (tested with Desktop Duplication: the editing marks left a running recording and came back with the switch).
+- **The magnifier** copies the screen as recordings see it, then adds the objects and widgets recordings leave out if
+  it is to show them. What is recorded can't be taken out of that copy, and a window left out of recordings can't be
+  copied (`PrintWindow` gives black, tested): the menu greys those items, with "(recorded)" / "(not recorded)".
+  Mindoo's widgets in the magnifier always follow Record Mindoo.
+- **Snips** copy the screen without any of Drawdoo's windows (they step out of the screen copy for 80 ms, as before:
+  a recording misses the recorded ones for that instant), then add the drawing, the widgets and the magnifier as F6
+  says, never the snip's own frame and marks. Mindoo's widgets step into or out of the copy for that moment (Mindoo's
+  command 33). A snip that starts a snip idex keeps the drawing that was open on the screen while it is drawn (its
+  window's picture), so a snip can hold it.
+- **Other programs** set and read these with command 30 (lParam = mask << 16 | values over the 11 bits, in the order
+  record, rec_objects, rec_widgets, rec_magnifier, mag_objects, mag_widgets, mag_mindoo, snip_objects, snip_widgets,
+  snip_magnifier, snip_mindoo; the answer: all 11 now, plus bit 15). Mindoo's recodoo menu has the same settings
+  (its Recording button). Drawdoo asks Mindoo with its commands 31 (running, recorded) and sets Record Mindoo with 30.
+- `G` (a picture of the screen under an object) and CapsLock & d leave all of Drawdoo's windows out, then put them
+  back as set (until this round the drawing and editing windows came back *into* every copy afterwards: the editing
+  marks were in recordings after the first G or snip).
+
 ## Mindoo
 
 During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\drawdoo.py`):
 - The drawing window is in the screen recording; the points, menus and popups are not (they are in a window left out
-  of screen capture).
+  of screen capture). Since 2026-12-04 F6 (or Mindoo's recodoo menu) chooses: see "Recordings, the magnifier and
+  snips". Plain strokes for the recording only while the drawing is recorded.
 - The video never shows the artistic looks (F5, F6): `capture.py` asks Drawdoo's state with command 20 (a recodoo
   records) five times a second, and first waits until Drawdoo has drawn plain strokes (state bit 128) before the screen
   recorder starts. For 2.5 s after each ask Drawdoo shows plain strokes, to you too (a window cannot show you art and
@@ -407,7 +441,8 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
   under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
   goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
-  plain strokes shown for a recording). 90 (`--test` only): the main thread stops for lparam ms (the guard's test);
+  plain strokes shown for a recording). 30 what recordings, the magnifier and snips show (lParam mask << 16 | values;
+  answered at once: see "Recordings, the magnifier and snips"). 90 (`--test` only): the main thread stops for lparam ms (the guard's test);
   91 / 92 (`--test` only): the hooks go as if Windows had removed them (92: and can't be set again).
   `drawdoo.exe --cmd N [--ahk L]` hands N (and lparam L) to the running one.
 - **The guard** (`guard.rs`, a thread of its own): Task Manager in front, another virtual desktop (from the registry,
@@ -418,7 +453,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (147 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (152 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```

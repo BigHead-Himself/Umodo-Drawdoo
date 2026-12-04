@@ -641,3 +641,41 @@ emergency key pressed by hand with a stuck Windows key, the magnifier on a scree
 - One window pair per screen; focus fallback for administrator windows.
 - Curator and Ideator hosting `drawdoo-core` (2026-12-03: they will read and write drawdoos through draw-core, the
   core service; drawing them stays to be settled).
+
+## Fifteenth round (2026-12-04, gh-i + persist-m): F5 and F6 menus, recordings, magnifier, snips; issues #12, #13
+
+Branch `recording-options` (from `fix-pictures-capslock-d-snip`), in a temporary worktree. The user's request, typed:
+F5 a menu of the artistic modes; F6 a menu of what is recorded (Mindoo and other recorders alike) and what appears in
+the magnifier and snips, in the hierarchy Record Mindoo / Record Drawdoo (off disables the rest) / recorded (objects,
+widgets, magnifier) / magnifier shows (objects, widgets, Mindoo widgets) / snipped (objects, widgets, magnifier, Mindoo
+widgets); other apps (Mindoo) can set it; widgets hidden on screen stay hidden in recordings; switching mid-recording,
+a warning if it must pause; subsections in the menus of both apps (Umodo Core's standard panels later).
+
+Done (README "Recordings, the magnifier and snips"):
+- F5: a menu (D, G, S). F6: a menu with section titles and indented items (`MenuItem.level`, `header`); keys by rows
+  of the keyboard (1 2, Q W E, A S D, Z X C V). Switches keep the menu open; greyed items say why.
+- One window per kind: drawing (objects), editing + tips bar (widgets; names and comments moved here, also drawn while
+  off), magnifier (its own window, beside the pointer while recorded). WDA per window, applied at once.
+- Magnifier: screen copy + Drawdoo's own unrecorded layers composited (`composite_layers`). Snips: screen without
+  Drawdoo + chosen layers composited, the snip's frame hidden first (`hide_obj`), Mindoo asked (command 33); the
+  drawing open before a snip that opens a new snip idex stays on screen meanwhile (`snip_backdrop`).
+- Command 30 (answer | 0x8000); replay `cmd N [lparam]`; Mindoo's commands 30/31/33 used.
+- Fixed on the way: `capture_under` used to put the drawing and editing windows *into* captures afterwards (WDA_NONE),
+  so after a G or a snip the editing marks were in recordings.
+
+Decisions (mine):
+- "Subsections" = section titles with indented items in one menu (everything visible at once, one key each), not
+  fly-out submenus. Mindoo: a pop-up with the same nesting under a fourth button.
+- No pause and no "Switching recording mode, hold on..." warning: Windows applies the change on the next frame of a
+  running recording (tested with ffmpeg ddagrab, the editing marks left and came back mid-recording). A short toast /
+  flash confirms the switch instead.
+- What Windows can't do is greyed in the menu: the magnifier can't drop what is recorded (it copies the screen as
+  recorders see it) nor show a window left out of recordings (PrintWindow gives black): "Mindoo widgets" in the
+  magnifier follows Record Mindoo; recorded objects/widgets always show in it.
+- Record Drawdoo off counts every item under it as off (also the magnifier's and snips' items).
+- Defaults keep the old behaviour (objects recorded; widgets, magnifier, Mindoo not; snips the screen alone).
+- While the drawing isn't recorded, a recodoo's recording no longer forces plain strokes on screen.
+
+Tested: 152 tests; replay shots of both menus, names while off, the magnifier beside the pointer; WDA of each window
+after command 30; a ddagrab recording switched mid-way; snips with and without objects (the previous drawing in, the
+frame never). Not tested by hand: the live snip with Mindoo's widgets stepping in/out (command 33 unit path only).
