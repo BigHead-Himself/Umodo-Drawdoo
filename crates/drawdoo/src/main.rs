@@ -410,6 +410,8 @@ struct App {
     /// with Drawdoo's pointer, and to the programs everywhere else.
     pins: Layer,
     pins_veil: Vec<[i32; 4]>,
+    /// A snip under way started a new snip idex: the idex that was open, put back if it ends with nothing.
+    snip_back: Option<PathBuf>,
 }
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
@@ -514,6 +516,7 @@ impl App {
             constrained: false,
             pins,
             pins_veil: Vec::new(),
+            snip_back: None,
         })
     }
 
@@ -844,13 +847,26 @@ impl App {
         log("pins off");
     }
 
-    /// LWin+RButton (command 24): the snip. A rectangle dragged (Lmouse, or the RButton still held) becomes
-    /// a picture of the screen under it, pinned on top of everything in the open drawdoo; Drawdoo stays
-    /// off everywhere else. `held`: the RButton is down (AutoHotkey's hotkey fires as it goes down, and
-    /// it swallows it, so Windows cannot tell; command 25 says when it went up).
-    fn snip(&mut self, held: bool) {
+    /// LWin+RButton (command 24): the snip, click, move, click: its first corner where the pointer is, the
+    /// rectangle follows the pointer, a click sets the opposite corner and the screen under it becomes a sticky
+    /// picture (in a snip idex); Drawdoo stays off everywhere else. Command 25 (its RButton let go) changes
+    /// nothing.
+    fn snip(&mut self) {
         if !self.visible {
             self.set_visible(true);
+        }
+        // Snips go to a snip idex of their own (snips\snip-#####): the open one while it is a snip idex holding
+        // nothing but snips, else a new one (snipping no longer mixes into real work). The idex that was open
+        // comes back if the snip ends with nothing.
+        if !(self.store.in_snip_idex() && self.store.holds_only(&self.editor.doc, ed::Editor::is_snip)) {
+            if self.snip_back.is_none() {
+                self.snip_back = Some(self.store.idex.clone());
+            }
+            self.leave_current();
+            self.store.new_snip_idex();
+            let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
+            self.show_doc(d, Vec::new());
+            log(&format!("snip: a new snip idex, {}", self.store.idex_name()));
         }
         if !self.active {
             self.enter_constrained();
@@ -859,8 +875,7 @@ impl App {
         self.update_screen_at(x, y);
         self.editor.now = sys::now_ms();
         self.editor.input(Input::Move { x: x as f64, y: y as f64 });
-        let held = (held || sys::button_down(0x02)).then_some(ed::Btn::R);
-        self.editor.begin_snip(held);
+        self.editor.begin_snip();
         self.effects();
         self.sync_pins();
         self.force_render();
@@ -1426,7 +1441,7 @@ impl App {
             23 => self.screenshot_picture(),
             // LWin+RButton: the snip, the RButton down; 25: it went up (AutoHotkey's KeyWait: in case the hooks
             // were not set yet when it did).
-            24 => self.snip(true),
+            24 => self.snip(),
             25 => {
                 if self.editor.snipping() {
                     self.editor.snip_released(ed::Btn::R);
@@ -1476,7 +1491,7 @@ impl App {
             }
             Raw::Button { b: ed::Btn::R, down: true, .. } if self.constrained && !self.editor.snipping() && (self.keys.contains(&0x5B) || sys::button_down(0x5B)) => {
                 // LWin+RButton on a pin (Drawdoo's there, so AutoHotkey never sees it): a new snip all the same.
-                self.snip(true);
+                self.snip();
             }
             Raw::Button { b, down, x, y } => {
                 if !self.relative {
@@ -1543,9 +1558,21 @@ impl App {
                 Effect::PastePicture => self.paste_picture(),
                 Effect::Paste => self.paste(),
                 Effect::Copied => clipboard::clear(self.msg_hwnd),
-                Effect::Grab(id) => self.grab_picture(id),
-                // A key held through the snip that Windows kept down after it went up is let go.
-                Effect::SnipEnded => hooks::release_stuck_soon(),
+                Effect::Grab(id) => {
+                    self.grab_picture(id);
+                    // The snip has its picture: its idex stays open.
+                    self.snip_back = None;
+                }
+                // A key held through the snip that Windows kept down after it went up is let go; a snip that
+                // started a new snip idex and ended with nothing puts the idex that was open back.
+                Effect::SnipEnded => {
+                    hooks::release_stuck_soon();
+                    if let Some(back) = self.snip_back.take() {
+                        if self.editor.doc.objects.is_empty() && back.is_dir() {
+                            self.open_idex(&back);
+                        }
+                    }
+                }
                 Effect::BakePicture(id) => self.bake_picture(id),
             }
         }

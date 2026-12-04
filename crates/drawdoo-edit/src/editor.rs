@@ -357,6 +357,8 @@ pub enum CursorShape {
 /// keys with what they do, in the plan's way of writing keys.
 /// The source of a CapsLock+D picture (the screen under everything): `Editor::is_screen_background`.
 pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
+/// A snip's `source` (LWin+RButton): what makes a picture a snip, Sticky on or off.
+pub const SNIP_SOURCE: &str = "a snip of the screen (LWin+RButton)";
 
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Basics"),
@@ -465,7 +467,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
     ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
-    ("LWin+Rmouse (Drawdoo off, or on a pin)", "The snip: drag a rectangle with Rmouse still held (or click, then drag with Lmouse; Space moves it); let go: the screen under it becomes a picture pinned on top. A pin pressed: dragged; its corners scale it (aspect ratio locked); Rmouse: its menu (Delete it). Outside the pins Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
+    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip idex of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
@@ -1089,8 +1091,9 @@ pub struct Editor {
     pub cheat_max_scroll: f64,
     /// Where the host drew it (the wheel scrolls it there).
     pub cheat_rect: Option<[f64; 4]>,
-    /// The snip (LWin+RButton, `begin_snip`): the next drag draws a rectangle that becomes a pinned picture of
-    /// the screen under it; `snip_obj`, that rectangle until the host's capture comes back (`grabbed`).
+    /// The snip (LWin+RButton, `begin_snip`): a rectangle from the pointer, following it, that a click makes a
+    /// sticky picture of the screen under it; `snip_obj`, that rectangle until the host's capture comes back
+    /// (`grabbed`).
     snip: bool,
     snip_obj: Option<Id>,
     /// The gesture began on a pinned picture: its points are let go when it ends (a pin shows no handles).
@@ -5769,6 +5772,12 @@ impl Editor {
         !o.is_sticky() && o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SCREEN_SOURCE))
     }
 
+    /// A snip: a picture made by the snip (LWin+RButton), whether still sticky or not. Snips go to snip idexes
+    /// of their own as long as those hold only snips (the host's store).
+    pub fn is_snip(o: &Object) -> bool {
+        o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SNIP_SOURCE))
+    }
+
     /// "Parent new objects here" (RButton menu): a picture's own setting, else the object's.
     pub fn parent_here(o: &Object) -> bool {
         o.picture.as_ref().map_or(o.parent_here, |p| p.parent_here)
@@ -8529,40 +8538,35 @@ impl Editor {
         }
     }
 
-    /// LWin+RButton: the snip. The next Lmouse drag (or the RButton still held: `held`) draws a rectangle from
-    /// the corner where it starts, always as sharp (Space moves it while drawn, as always); let go, the
-    /// screen under it becomes a picture pinned there (`Effect::Grab`, then `grabbed`). A click without a
-    /// drag waits for one; Esc or an RButton click ends the snip with nothing.
-    pub fn begin_snip(&mut self, held: Option<Btn>) {
+    /// LWin+RButton: the snip, drawn as every other object is (2026-12-04: click, move, click; no drag any
+    /// more): its first corner where the pointer is now, the rectangle following the pointer with no button held
+    /// (Space moves it, as always), always sharp; a Lmouse click sets the opposite corner and the screen under it
+    /// becomes a sticky picture (`Effect::Grab`, then `grabbed`). Esc or a Rmouse click ends it with nothing.
+    pub fn begin_snip(&mut self) {
         self.cancel_all();
         if let Some((_, used)) = self.lwin.as_mut() {
-            // LWin+RButton on a pin: LWin let go is no tap.
+            // LWin+RButton on a sticky object: LWin let go is no tap.
             *used = true;
         }
         self.snip = true;
         self.snip_obj = None;
-        if let Some(b) = held {
-            self.begin_snip_rect(b);
-        }
-        self.toast("Snip: drag a rectangle (Space moves it); let go: a picture of it, pinned · Esc: none", 2500);
+        self.begin_snip_rect();
+        self.toast("Snip: click the opposite corner (Space moves it) · Esc or Rmouse: none", 2500);
         self.dirty = true;
     }
 
-    /// The snip is under way (waiting for its drag, or drawing it).
+    /// The snip is under way (its rectangle following the pointer).
     pub fn snipping(&self) -> bool {
         self.snip
     }
 
-    /// The button the snip's rectangle is drawn with went up where the hooks could not see it (AutoHotkey's
-    /// LWin+RButton, command 25): as if they had. Else nothing (they saw it already).
-    pub fn snip_released(&mut self, b: Btn) {
-        if self.snip && matches!(self.gesture, Gesture::Rect { main: Main::Btn(m), .. } if m == b) {
-            self.input(Input::Button { b, down: false });
-        }
-    }
+    /// The RButton of LWin+RButton went up (AutoHotkey's command 25): the rectangle goes on following the
+    /// pointer, as after any key or button that starts an object. Nothing to do.
+    pub fn snip_released(&mut self, _b: Btn) {}
 
-    fn begin_snip_rect(&mut self, b: Btn) {
-        self.begin_rect(Main::Btn(b), false, false);
+    fn begin_snip_rect(&mut self) {
+        // Its "main" is the RButton that started it: going up (seen by the hooks or not) it changes nothing.
+        self.begin_rect(Main::Btn(Btn::R), false, false);
         if let Gesture::Rect { grab, round, curv, even, .. } = &mut self.gesture {
             *grab = true;
             *round = [SNIP_ROUND; 2];
@@ -8573,38 +8577,30 @@ impl Editor {
 
     /// The input while snipping: true when the snip took it.
     fn snip_input(&mut self, ev: Input) -> bool {
-        let drawing = matches!(self.gesture, Gesture::Rect { .. });
         match ev {
-            Input::Button { b: Btn::L, down: true } if !drawing => {
-                self.begin_snip_rect(Btn::L);
-                true
-            }
-            Input::Button { b: Btn::R, down: true } if !drawing => {
-                self.snip_end();
-                true
-            }
-            Input::Button { b, down: false } if matches!(self.gesture, Gesture::Rect { main: Main::Btn(m), .. } if m == b) => {
+            Input::Button { b: Btn::L, down: true } => {
                 let obj = if let Gesture::Rect { obj, .. } = &self.gesture { *obj } else { None };
                 match obj {
                     Some(id) => {
+                        // The opposite corner: the picture is taken.
                         self.snip_obj = Some(id);
                         self.snip = false;
                         self.finish_gesture();
                     }
-                    None => {
-                        // A click, no drag: the snip waits for a drag.
-                        self.restore();
-                        self.end_gesture();
-                    }
+                    None if !matches!(self.gesture, Gesture::Rect { .. }) => self.begin_snip_rect(),
+                    // A click on the first corner itself: nothing to take yet; it goes on following.
+                    None => {}
                 }
                 self.dirty = true;
                 true
             }
-            Input::Key { vk: vk::ESC, down: true } => {
+            Input::Button { b: Btn::R, down: true } | Input::Key { vk: vk::ESC, down: true } => {
                 self.snip_end();
                 true
             }
-            // Space moves the rectangle while it is drawn; the pointer moves it.
+            // Buttons going up (the RButton of LWin+RButton, the click's Lmouse): nothing.
+            Input::Button { down: false, .. } => true,
+            // Space moves the rectangle while it is drawn; the pointer grows it.
             Input::Key { vk: vk::SPACE, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
             _ => true,
         }
@@ -8644,7 +8640,7 @@ impl Editor {
             if pin {
                 // A snip is only options every object has: Sticky on, the aspect ratio locked, nobody's child.
                 pic.lock_aspect = true;
-                pic.source = Some("a snip of the screen (LWin+RButton)".into());
+                pic.source = Some(SNIP_SOURCE.into());
                 o.parent = None;
             }
             o.picture = Some(pic);

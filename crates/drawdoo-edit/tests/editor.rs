@@ -2471,35 +2471,50 @@ fn any_object_may_take_new_objects_drawn_on_it_as_children() {
 }
 
 #[test]
-fn the_snip_drawn_with_the_rbutton_held_ends_when_autohotkey_says_it_went_up() {
+fn the_snip_is_click_move_click_and_its_rbutton_going_up_changes_nothing() {
     let mut e = ed();
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
     e.desktop = [0.0, 0.0, 1920.0, 1080.0];
-    // LWin+RButton (command 24): the RButton is down; dragged, the rectangle grows from where it went down.
+    // LWin+RButton (command 24): the first corner where the pointer is; drawn as any object, it goes on after.
     mv(&mut e, 100.0, 100.0);
-    e.begin_snip(Some(Btn::R));
+    e.begin_snip();
+    assert!(e.snipping() && e.creating());
+    // The RButton let go (AutoHotkey's command 25, or the hooks): it goes on following the pointer.
+    e.snip_released(Btn::R);
+    btn(&mut e, Btn::R, false);
+    assert!(e.snipping());
     for k in 1..=10 {
         mv(&mut e, 100.0 + 20.0 * k as f64, 100.0 + 10.0 * k as f64);
     }
-    assert!(e.snipping() && e.creating());
-    // Its going up never reached the hooks; AutoHotkey says so (command 25): the snip ends as if they had.
-    e.snip_released(Btn::R);
-    assert!(!e.snipping());
+    assert!(e.snipping() && e.creating(), "no button held, the rectangle follows");
+    // A Lmouse click: the opposite corner, the picture taken.
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(!e.snipping() && !e.creating());
     let id = e.doc.objects.last().unwrap().id;
     assert_eq!(xy(&e, e.doc.objects.len() - 1), vec![(100.0, 100.0), (300.0, 100.0), (300.0, 200.0), (100.0, 200.0)]);
     assert!(e.effects.contains(&Effect::Grab(id)));
-    // Said again (the hooks saw it too): nothing more.
-    let n = e.doc.objects.len();
-    e.snip_released(Btn::R);
-    assert_eq!(e.doc.objects.len(), n);
-    // A click (no drag), then its going up: the snip waits for an Lmouse drag.
+    // A click on the first corner itself (no move yet): nothing to take; it goes on.
     e.effects.clear();
+    let n = e.doc.objects.len();
     mv(&mut e, 500.0, 500.0);
-    e.begin_snip(Some(Btn::R));
-    e.snip_released(Btn::R);
-    assert!(e.snipping() && !e.creating() && e.doc.objects.len() == n);
-    drag_btn(&mut e, Btn::L, (500.0, 500.0), (560.0, 530.0));
+    e.begin_snip();
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(e.snipping() && e.doc.objects.len() == n);
+    mv(&mut e, 530.0, 515.0);
+    mv(&mut e, 560.0, 530.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
     assert!(!e.snipping() && e.doc.objects.len() == n + 1);
+    assert_eq!(xy(&e, n)[0], (500.0, 500.0));
+    // A Rmouse click while it follows: nothing made.
+    e.effects.clear();
+    e.begin_snip();
+    mv(&mut e, 700.0, 650.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    assert!(!e.snipping() && e.doc.objects.len() == n + 1 && e.effects.contains(&Effect::SnipEnded));
 }
 
 #[test]
@@ -2509,13 +2524,16 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     e.desktop = [0.0, 0.0, 1920.0, 1080.0];
     // A screen picture with "Parent new objects here" on: the pin is not its child.
     let bg = e.add_picture("pictures/screen.png".into(), 1920, 1080, None, true).unwrap();
-    // LWin+RButton, the RButton let go without a drag: the snip waits for one.
+    // LWin+RButton, the RButton let go: the rectangle follows the pointer from its first corner; a click ends it.
     mv(&mut e, 100.0, 100.0);
-    e.begin_snip(Some(Btn::R));
+    e.begin_snip();
     btn(&mut e, Btn::R, false);
-    assert!(e.snipping() && !e.creating());
-    // The wheel does nothing to it; an Lmouse drag draws the rectangle from its corner.
-    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 200.0));
+    assert!(e.snipping() && e.creating());
+    mv(&mut e, 200.0, 150.0);
+    mv(&mut e, 300.0, 200.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    // The wheel does nothing to it.
     e.input(Input::Wheel { notches: 5.0 });
     assert!(!e.snipping());
     let id = e.doc.objects.last().unwrap().id;
@@ -2556,9 +2574,8 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     assert!(e.selected().is_empty());
     // Esc while snipping: nothing made.
     let n = e.doc.objects.len();
-    e.begin_snip(None);
     mv(&mut e, 500.0, 500.0);
-    btn(&mut e, Btn::L, true);
+    e.begin_snip();
     mv(&mut e, 600.0, 600.0);
     tap(&mut e, vk::ESC);
     assert!(!e.snipping() && e.doc.objects.len() == n && e.effects.contains(&Effect::SnipEnded));
@@ -2593,8 +2610,10 @@ fn sticky_is_an_option_of_every_object_and_a_snip_without_it_is_an_ordinary_pict
     assert!(e.selected().is_empty());
     // A snip turned not sticky: an ordinary picture (a press inside draws, as on any picture).
     mv(&mut e, 1000.0, 600.0);
-    e.begin_snip(None);
-    drag_btn(&mut e, Btn::L, (1000.0, 600.0), (1200.0, 700.0));
+    e.begin_snip();
+    mv(&mut e, 1200.0, 700.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
     let snip = e.doc.objects.last().unwrap().id;
     e.grabbed(snip, "pictures/snip.png".into(), 200, 100, drawdoo_edit::geom::v(1000.0, 600.0));
     assert!(e.doc.get(snip).unwrap().is_sticky());

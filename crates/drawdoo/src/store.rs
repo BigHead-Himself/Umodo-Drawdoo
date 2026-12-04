@@ -6,7 +6,11 @@
 //! `idex.json` naming the drawdoo open in it. Drawdoos are numbered like
 //! recodoos: one more than the highest ever given (`.last-drawdoo-number`, in
 //! `dir`), never used twice; idexes likewise (`idex-#####`,
-//! `.last-idex-number`). `events.jsonl` (in `dir`) says when Drawdoo was
+//! `.last-idex-number`). Snips (LWin+RButton) go to idexes of their own,
+//! `snips\snip-#####` (`snips\.last-snip-number`; their drawdoos share the
+//! common drawdoo numbers): see `new_snip_idex`. A folder whose name is not a
+//! number after its prefix (a literal `snip-#####`) is not counted.
+//! `events.jsonl` (in `dir`) says when Drawdoo was
 //! active, shown, and which file was open: what Mindoo's recodoo processing
 //! reads.
 //!
@@ -118,10 +122,71 @@ impl Store {
         dfile::log_path(&self.idex, name)
     }
 
-    /// The idexes in the drawdoos folder.
+    /// The idexes in the drawdoos folder (not the snips').
     fn idex_folders(&self) -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        Store::idexes_in(&self.dir)
+    }
+
+    fn idexes_in(folder: &Path) -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
         rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.join("idex.json").exists()).collect()
+    }
+
+    /// Where the snips' idexes are: `snips` in the drawdoos folder.
+    pub fn snips_dir(&self) -> PathBuf {
+        self.dir.join("snips")
+    }
+
+    /// Every idex: the drawdoos folder's and the snips'.
+    fn all_idex_folders(&self) -> Vec<PathBuf> {
+        let mut all = self.idex_folders();
+        all.extend(Store::idexes_in(&self.snips_dir()));
+        all
+    }
+
+    /// The open idex is a snip idex (in `snips`).
+    pub fn in_snip_idex(&self) -> bool {
+        self.idex.parent() == Some(self.snips_dir().as_path())
+    }
+
+    /// The open idex holds nothing but what `is_snip` says is a snip: in the open drawdoo `doc`, and in its
+    /// other drawdoos' files.
+    pub fn holds_only(&self, doc: &Doc, is_snip: impl Fn(&drawdoo_edit::model::Object) -> bool) -> bool {
+        if !doc.objects.iter().all(&is_snip) {
+            return false;
+        }
+        Store::list_in(&self.idex).iter().filter(|e| e.name != doc.name).all(|e| dfile::read(&e.path).map(|d| d.objects.iter().all(&is_snip)).unwrap_or(true))
+    }
+
+    /// The number after `prefix` in a folder's name (None: not a number, like a literal `snip-#####`).
+    fn number_of(folder: &Path, prefix: &str) -> Option<u64> {
+        folder.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(prefix)).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok())
+    }
+
+    /// One more than the highest number given in `folder` (its `counter` file, and the `prefix`##### folders
+    /// there, whether idexes yet or not), kept in the counter.
+    fn next_folder_number(folder: &Path, counter: &str, prefix: &str) -> u64 {
+        let counter = folder.join(counter);
+        let mut top = fs::read_to_string(&counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+        if let Ok(rd) = fs::read_dir(folder) {
+            for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+                if let Some(n) = Store::number_of(&p, prefix) {
+                    top = top.max(n);
+                }
+            }
+        }
+        let n = top + 1;
+        if fs::create_dir_all(folder).is_ok() {
+            let _ = fs::write(&counter, format!("{n}\n"));
+        }
+        n
+    }
+
+    /// A new snip idex, `snips\snip-#####` (its own counter, `snips\.last-snip-number`; the folder is made when its
+    /// drawdoo is first saved).
+    pub fn new_snip_idex(&mut self) {
+        let n = Store::next_folder_number(&self.snips_dir(), ".last-snip-number", "snip-");
+        self.idex = self.snips_dir().join(format!("snip-{n:05}"));
     }
 
     /// The drawdoos in a folder, in the order they were made.
@@ -132,7 +197,7 @@ impl Store {
     /// The idexes changed last (by their newest file), newest first, at most `limit`.
     pub fn recent(&self, limit: usize) -> Vec<Recent> {
         let mut all: Vec<(std::time::SystemTime, PathBuf)> = self
-            .idex_folders()
+            .all_idex_folders()
             .into_iter()
             .map(|f| {
                 let newest = fs::read_dir(&f).ok().into_iter().flatten().flatten().filter_map(|e| modified(&e.path())).max();
@@ -168,15 +233,7 @@ impl Store {
 
     /// A new idex (its folder is made when its drawdoo is first saved).
     pub fn new_idex(&mut self) {
-        let counter = self.dir.join(".last-idex-number");
-        let mut top = fs::read_to_string(&counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-        for f in self.idex_folders() {
-            if let Some(n) = f.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("idex-")).and_then(|n| n.parse::<u64>().ok()) {
-                top = top.max(n);
-            }
-        }
-        let n = top + 1;
-        let _ = fs::write(&counter, format!("{n}\n"));
+        let n = Store::next_folder_number(&self.dir, ".last-idex-number", "idex-");
         self.idex = self.dir.join(format!("idex-{n:05}"));
     }
 
@@ -207,7 +264,7 @@ impl Store {
     pub fn next_number(&self) -> u64 {
         let counter = self.dir.join(".last-drawdoo-number");
         let mut top = fs::read_to_string(&counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-        for f in self.idex_folders().iter().chain(std::iter::once(&self.idex)) {
+        for f in self.all_idex_folders().iter().chain(std::iter::once(&self.idex)) {
             for e in Store::list_in(f) {
                 top = top.max(e.number);
             }
@@ -267,19 +324,21 @@ impl Store {
         Ok(name)
     }
 
-    /// Space+N: the idex's new name (its folder renamed; not one taken in the drawdoos folder).
+    /// Space+N: the idex's new name (its folder renamed where it is, in the drawdoos folder or `snips`; not one
+    /// taken there).
     pub fn rename_idex(&mut self, wanted: &str, doc: &Doc) -> Result<String, String> {
         let clean = clean_name(wanted);
         if clean.is_empty() {
             return Err("an empty name".into());
         }
+        let parent = self.idex.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.dir.clone());
         let mut name = clean.clone();
         let mut k = 2;
-        while name != self.idex_name() && self.dir.join(&name).exists() {
+        while name != self.idex_name() && parent.join(&name).exists() {
             name = format!("{clean} ({k})");
             k += 1;
         }
-        let to = self.dir.join(&name);
+        let to = parent.join(&name);
         if self.idex.exists() && to != self.idex {
             fs::rename(&self.idex, &to).map_err(|e| format!("{}: {e}", self.idex.display()))?;
         }
@@ -396,4 +455,60 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("drawdoo-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn snip_idexes_have_their_own_numbers_and_a_literal_example_folder_is_not_counted() {
+        let dir = folder("snips");
+        let mut st = Store::new(dir.clone()).unwrap();
+        // The user's example of the layout, literally named: not a number.
+        fs::create_dir_all(dir.join("snips").join("snip-#####")).unwrap();
+        fs::create_dir_all(dir.join("idex-00007")).unwrap();
+        st.new_snip_idex();
+        assert_eq!(st.idex, dir.join("snips").join("snip-00001"));
+        assert!(st.in_snip_idex());
+        assert_eq!(fs::read_to_string(dir.join("snips").join(".last-snip-number")).unwrap().trim(), "1");
+        st.new_snip_idex();
+        assert_eq!(st.idex, dir.join("snips").join("snip-00002"));
+        // Work idexes keep their own counter.
+        st.new_idex();
+        assert_eq!(st.idex, dir.join("idex-00008"));
+        assert!(!st.in_snip_idex());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drawdoo_in_a_snip_idex_takes_the_common_drawdoo_numbers_and_shows_in_the_recent_idexes() {
+        let dir = folder("numbers");
+        let mut st = Store::new(dir.clone()).unwrap();
+        st.new_idex();
+        let mut a = st.new_doc(0, Space::default());
+        a.objects.push(drawdoo_edit::model::Object::new(1, drawdoo_edit::model::Kind::Line, 0));
+        let mut h = History::default();
+        h.ops.push(serde_json::from_value::<Op>(json!({"seq": 1, "t": 0, "action": "drew", "note": ""})).unwrap());
+        st.save(&mut a, &mut h, &HashMap::new()).unwrap();
+        assert_eq!(a.number, 1);
+        st.new_snip_idex();
+        let mut b = st.new_doc(0, Space::default());
+        let mut h2 = History::default();
+        h2.ops.push(serde_json::from_value::<Op>(json!({"seq": 1, "t": 0, "action": "grabbed", "note": ""})).unwrap());
+        st.save(&mut b, &mut h2, &HashMap::new()).unwrap();
+        assert_eq!((b.number, b.name.as_str()), (2, "drawdoo-00002"));
+        assert!(dir.join("snips").join("snip-00001").join("drawdoo-00002.json").exists());
+        let names: Vec<String> = st.recent(10).into_iter().map(|r| r.name).collect();
+        assert!(names.contains(&"snip-00001".to_string()) && names.contains(&"idex-00001".to_string()), "{names:?}");
+        // The snip idex holds only what is a snip (here: nothing yet in the doc).
+        assert!(st.holds_only(&b, |_| false));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

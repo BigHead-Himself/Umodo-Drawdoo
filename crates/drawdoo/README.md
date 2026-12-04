@@ -18,11 +18,11 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 
 | Key | Does |
 | --- | --- |
-| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on; on: added to the open drawdoo). Shown only while Drawdoo is on (since 2026-12-04): off, or with only its pins on, the drawings stay over the real screen. Was CapsLock & p until 2026-12-03 |
+| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on; on: added to the open drawdoo). Shown only while Drawdoo is on (since 2026-12-04): off, or with only its sticky objects on, the drawings stay over the real screen. Was CapsLock & p until 2026-12-03 |
 | CapsLock & f | On / off, with the latest file open (was CapsLock & d) |
 | CapsLock & g | On, with a new idex holding a new drawdoo |
 | CapsLock & h | Off: hide / show the drawings. On: the drawings are hidden while h is held (peek) (was CapsLock & f) |
-| LWin & RButton | The snip (Drawdoo off, or only its pins on; it was Snipaste's): see "Snip and pins" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
+| LWin & RButton | The snip (Drawdoo off, or only its sticky objects on; it was Snipaste's): click, move, click; a sticky picture in a snip idex of its own: see "Snip and sticky objects" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 | Ctrl+Shift+Alt+PrintScreen | The emergency key, Drawdoo's own (not AutoHotkey's): ends AutoHotkey (which would start Drawdoo again) and every drawdoo.exe at once, whatever other keys are down (a Windows key too, since 2026-12-04). Start Master AHK V1 again afterwards |
@@ -56,28 +56,43 @@ AutoHotkey: CapsLock & d / f / g / h, and Mindoo's CapsLock keys, keep working w
 d / f / g / h (Explorer, Premiere, Obsidian's AdHoc Format, Excel, Blender, DAZ Studio) are commented out ("Commented for
 implementing Drawdoo."); Blender's CapsLock & p is back since Drawdoo no longer uses it.
 
-### Snip and pins (LWin & RButton, 2026-12-03)
+### Snip and sticky objects (LWin & RButton, 2026-12-03; sticky since 2026-12-04)
 
-As Snipaste did on the same keys. LWin+RButton turns Drawdoo on only for the snip: its cross pointer, and a drag with
-the RButton still held (or, after an RButton click, an Lmouse drag) draws a rectangle from the corner where it starts,
-always sharp (the wheel does nothing to it; Space moves it while drawn). Let go: the screen under it (without the
-drawdoo) becomes a picture (`pictures\grabbed <ms>.png` in the open idex), pinned on top of the open drawdoo's objects:
-`picture.pinned`, its aspect ratio locked, nobody's child. A click without a drag waits for a drag; Esc or an RButton
-click ends the snip with nothing. AutoHotkey (`DD_Snip`) sends command 24 as the RButton goes down (it swallows it, so
-Windows cannot tell Drawdoo it is held), then 25 once it is let go, in case Drawdoo's hooks were not set yet to see it.
-On a pin, where Drawdoo has the keys and AutoHotkey never sees LWin+RButton, Drawdoo starts the snip itself.
+As Snipaste did on the same keys. LWin+RButton turns Drawdoo on only for the snip, which is drawn as every other object
+is (since 2026-12-04: click, move, click; there is no drag any more): its first corner where the pointer is when
+LWin+RButton is pressed, then the rectangle follows the pointer with no button held (always sharp; the wheel does
+nothing to it; Space moves it), and a Lmouse click sets the opposite corner: the screen under it (without the drawdoo)
+becomes a picture (`pictures\grabbed <ms>.png`). A click on the first corner itself waits for a move; Esc or an RButton
+click ends the snip with nothing. AutoHotkey (`DD_Snip`, unchanged) sends command 24 as the RButton goes down (it
+swallows it), then 25 once it is let go, which now changes nothing (the rectangle goes on following the pointer). On a
+sticky object, where Drawdoo has the mouse and AutoHotkey never sees LWin+RButton, Drawdoo starts the snip itself.
 
-Pins: while Drawdoo is off and the open drawdoo has pinned pictures showing, Drawdoo is on only where they are (and
-16 px round them, for their points): there the mouse is Drawdoo's, with its pointer (a window as large as the desktop,
-see-through except for an alpha-1 veil over each pin), and the keys are too once a click went to a pin (until a click
-goes elsewhere). Everywhere else the programs get the mouse and the keys as if Drawdoo were off, and AutoHotkey sees it
-off (CapsLock alone stays the Keyboard Override). On a pin: pressed anywhere, it is dragged whole; its corners scale it
-from the opposite one (never distorted); let go, no point of it stays selected (a pin shows no handles, only the
-points near the pointer); RButton: its menu (Delete it, padlocks, modes...); Esc hides the drawings and the pins (CapsLock & h
-shows them again); while a snip is drawn, a pin dragged or a menu is open, Drawdoo takes the whole screen for that
-moment. CapsLock & f turns Drawdoo fully on (the pins are ordinary pictures then, LWin+RButton its own gesture); off
-again, the pins are back. The pins belong to the drawdoo they were snipped in: opening another one (F1, CapsLock & d
-or g) leaves them there, and they come back with it (Drawdoo starts with them on if it is the one opened).
+A snip is only options every object has (since 2026-12-04): a picture of the screen, **Sticky** on, its aspect ratio
+locked, nobody's child. Every object's RButton menu (pictures' too) has *Sticky: On / Off* (T): a line, a rectangle or a
+pasted picture can be made sticky, and a snip made not sticky (it is then an ordinary picture). Files from before, with
+a picture's `pinned`, open with that picture sticky (draw-core's `Object::sticky` / `is_sticky`).
+
+Snips go to idexes of their own (since 2026-12-04): `snips\snip-#####` in the drawdoos folder, with their own counter
+(`snips\.last-snip-number`; the drawdoos in them share the common drawdoo numbers, e.g.
+`snips\snip-00001\drawdoo-00035.json`, its pictures beside it). On a snip, if the open idex is a snip idex holding
+nothing but snips (pictures made by the snip, sticky or not), the snip is added to its drawdoo; otherwise (a work idex
+is open, or something else was drawn in the snip idex) a new snip idex is made and opened first, and if that snip ends
+with nothing the idex that was open comes back. A folder whose name is not a number (a literal `snip-#####`) is not
+counted. Snip idexes show in the recent idexes and are opened like any other (they are in `snips` in F3's dialog).
+
+Sticky objects while Drawdoo is off: Drawdoo is on only where the open drawdoo's sticky objects are: a closed one's
+inside (in 12 px bands, not its whole box), an open one's stroke (in 24 px pieces), and 16 px round every point. There
+the mouse is Drawdoo's, with its pointer (a window as large as the desktop, see-through except for an alpha-1 veil over
+those places), and the keys are too once a click went to one (until a click goes elsewhere). Everywhere else the
+programs get the mouse and the keys as if Drawdoo were off, and AutoHotkey sees it off (CapsLock alone stays the
+Keyboard Override). On a sticky object: pressed anywhere on it (inside, or on an open one's stroke), it is dragged whole;
+a point of it is dragged alone (a snip's corners scale it from the opposite one, never distorted); let go, no point of it
+stays selected; RButton: its menu (Sticky, Delete, padlocks, modes...); Esc hides the drawings and the sticky objects
+(CapsLock & h shows them again); while a snip is drawn, an object dragged or a menu is open, Drawdoo takes the whole
+screen for that moment. CapsLock & f turns Drawdoo fully on (LWin+RButton is then its own gesture); off again, the sticky
+objects are usable again. They belong to their drawdoo: opening another one (F1, F3, CapsLock & d or g, a snip that
+starts a new snip idex) leaves them there, and they come back with it (Drawdoo starts with them on if it is the one
+opened). Sticky objects keep their layer (One layer up / down); a snip is put on top when it is made.
 
 ## Keys while it is on
 
