@@ -277,7 +277,9 @@ rectangle with even corners (curvature 0.08) and a border (its colour, thickness
 in every look. Its padlocks (RButton): aspect ratio and rotation locked at first, scale and position free: corners
 dragged resize it from the opposite corner (from its centre if its position is locked), moves and turns follow the
 padlocks, its corners are never deleted alone. Parent new objects here: new objects drawn on it become its children.
-Fit to screen: as large as fits, centred, not turned (padlocks ignored). Selectable off: Drawdoo acts as if it were not
+Fit to screen (since 2026-12-04 as the aspect-ratio padlock says): locked, as large as fits the screen it is on (the
+whole screen, taskbar included) keeping the ratio it is shown at, centred, touching two opposite edges; free, stretched
+over the whole screen. Not turned; the other padlocks don't hold it back. Selectable off: Drawdoo acts as if it were not
 there (clicks pass, Ctrl+A skips it, its points show only within their zone, where RButton brings its menu back);
 turned on again, all its padlocks lock. The colour panel's Picture column: hue 0-1 (0.5 unchanged), saturation and
 value 0-2 (1 unchanged), as Blender's Hue/Saturation/Value node, and opacity. In the drawdoo file: `picture` (file,

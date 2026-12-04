@@ -1037,6 +1037,8 @@ pub struct Editor {
     mirror_dup: bool,
     /// The tips bar (F3's menu): hints of the keys that matter now along the bottom of the screen.
     pub tips: bool,
+    /// The edit under way puts pictures exactly where it says (Fit to screen): `fix_pictures` leaves them be.
+    exact_edit: bool,
     /// The screen under the pointer: its work area and the whole monitor (the host sets them, `set_screen`).
     work: [f64; 4],
     monitor: [f64; 4],
@@ -1196,6 +1198,7 @@ impl Editor {
             comments: true,
             mirror_dup: false,
             tips: false,
+            exact_edit: false,
             work: [0.0, 0.0, 1920.0, 1080.0],
             monitor: [0.0, 0.0, 1920.0, 1080.0],
             tips_more: None,
@@ -5215,7 +5218,9 @@ impl Editor {
         self.begin_edit();
         match f(self) {
             Some((action, note)) => {
-                self.fix_pictures();
+                if !self.exact_edit {
+                    self.fix_pictures();
+                }
                 self.follow_parents();
                 let changed: Vec<Id> = self.doc.objects.iter().map(|o| o.id).collect();
                 for id in changed {
@@ -6021,17 +6026,28 @@ impl Editor {
         }
     }
 
-    /// Fit to screen: as large as fits the screen it is on, centred, its aspect ratio kept, not turned
-    /// (whatever its padlocks).
+    /// Fit to screen, as the aspect-ratio padlock says (2026-12-04): locked, as large as fits the screen it is on
+    /// keeping the ratio it is shown at (its frame's, which may differ from the image file's after its corners
+    /// were dragged with the ratio free), centred; free, stretched over the whole screen. Not turned. Its other
+    /// padlocks don't hold it back (it was asked for), and `fix_pictures` leaves the result be: a distorted
+    /// picture fitted with the ratio locked is no turn or scale of what it was, and was taken back before.
+    /// Mirror and Edge: the image is fitted with it.
     fn fit_picture(&mut self, t: Id) {
         let Some(o) = self.doc.get(t) else { return };
-        let Some((c, u, w)) = Editor::frame_of(o) else { return };
-        let sc = self.screen;
+        let Some((_, u, w)) = Editor::frame_of(o) else { return };
+        let locked = Editor::aspect_locked(o);
+        let sc = self.screen_of(o);
+        let (sw, sh) = (sc[2] - sc[0], sc[3] - sc[1]);
         let (lu, lw) = (u.len().max(1e-9), w.len().max(1e-9));
-        let k = ((sc[2] - sc[0]) / lu).min((sc[3] - sc[1]) / lw);
+        let (fw, fh) = if locked {
+            let k = (sw / lu).min(sh / lw);
+            (lu * k, lw * k)
+        } else {
+            (sw, sh)
+        };
         let centre = v((sc[0] + sc[2]) / 2.0, (sc[1] + sc[3]) / 2.0);
-        let _ = c;
-        let pts = Editor::corners_of(centre, v(lu * k, 0.0), v(0.0, lw * k));
+        let pts = Editor::corners_of(centre, v(fw, 0.0), v(0.0, fh));
+        self.exact_edit = true;
         self.edit(|e| {
             let now = e.now;
             let o = e.doc.get_mut(t)?;
@@ -6039,9 +6055,15 @@ impl Editor {
                 p.set(q);
                 p.modified = now;
             }
+            if let Some(pic) = o.picture.as_mut() {
+                if pic.mode != model::PicMode::Clip {
+                    pic.frame = Some([[pts[0].x, pts[0].y], [fw, 0.0], [0.0, fh]]);
+                }
+            }
             o.modified = now;
-            Some(("picture".into(), format!("fitted {} to the screen", o.name)))
+            Some(("picture".into(), format!("fitted {} to the screen{}", o.name, if locked { ", its aspect ratio kept" } else { ", stretched over it" })))
         });
+        self.exact_edit = false;
     }
 
     // ------------------------------------------------------------------ parenting (T)

@@ -1878,7 +1878,7 @@ fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_child
 }
 
 #[test]
-fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
+fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_keeps_its_aspect_ratio() {
     let mut e = ed();
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
     e.desktop = [0.0, 0.0, 1920.0, 1080.0];
@@ -1906,6 +1906,65 @@ fn a_pictures_colours_are_blender_hsv_and_fit_to_screen_ignores_its_padlocks() {
     tap(&mut e, vk::F);
     let b = e.doc.get(id).unwrap().point_bounds();
     assert_eq!((b[0].round(), b[1].round(), b[2].round(), b[3].round()), (0.0, 60.0, 1920.0, 1020.0));
+}
+
+/// Opens `id`'s menu (RButton near its first corner) and taps `k`.
+fn picture_menu(e: &mut Editor, id: u64, k: u16) {
+    let c = e.doc.get(id).unwrap().points[0].p();
+    mv(e, c.x + 30.0, c.y + 30.0);
+    btn(e, Btn::R, true);
+    btn(e, Btn::R, false);
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Picture));
+    tap(e, k);
+}
+
+/// Puts `id`'s corners there, as if dragged one by one (the document handed back to the editor).
+fn set_corners(e: &mut Editor, id: u64, q: [(f64, f64); 4]) {
+    let mut doc = e.doc.clone();
+    for (p, q) in doc.get_mut(id).unwrap().points.iter_mut().zip(q) {
+        p.x = q.0;
+        p.y = q.1;
+    }
+    e.replace_doc(doc, Vec::new());
+}
+
+fn rounded(b: [f64; 4]) -> (f64, f64, f64, f64) {
+    (b[0].round(), b[1].round(), b[2].round(), b[3].round())
+}
+
+#[test]
+fn fit_to_screen_keeps_the_ratio_shown_when_locked_and_fills_the_screen_when_free() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1040.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    mv(&mut e, 600.0, 500.0);
+    // A 200 x 100 image, shown 600 x 200 (its corners dragged with the ratio free): 3 to 1, not the file's 2 to 1.
+    let id = e.add_picture("pictures/a.png".into(), 200, 100, None, false).unwrap();
+    set_corners(&mut e, id, [(300.0, 400.0), (900.0, 400.0), (900.0, 600.0), (300.0, 600.0)]);
+    assert!(e.doc.get(id).unwrap().picture.as_ref().unwrap().lock_aspect);
+    // Locked: as large as fits the whole screen (not only its work area), 3 to 1, centred.
+    picture_menu(&mut e, id, vk::F);
+    assert_eq!(rounded(e.doc.get(id).unwrap().point_bounds()), (0.0, 220.0, 1920.0, 860.0));
+    // Free: over the whole screen, all four edges.
+    picture_menu(&mut e, id, vk::A);
+    assert!(!e.doc.get(id).unwrap().picture.as_ref().unwrap().lock_aspect);
+    picture_menu(&mut e, id, vk::F);
+    assert_eq!(rounded(e.doc.get(id).unwrap().point_bounds()), (0.0, 0.0, 1920.0, 1080.0));
+    // A distorted picture (one corner dragged with the ratio free), then locked: the ratio of its frame (the
+    // average of its opposite sides), not turned back to what it was (the fit was taken back before).
+    set_corners(&mut e, id, [(100.0, 100.0), (500.0, 100.0), (600.0, 300.0), (100.0, 300.0)]);
+    picture_menu(&mut e, id, vk::A);
+    picture_menu(&mut e, id, vk::F);
+    let o = e.doc.get(id).unwrap();
+    let q: Vec<(f64, f64)> = o.points.iter().map(|p| (p.x.round(), p.y.round())).collect();
+    // Frame 450 x 200 + the sides' slant: width (400 + 500) / 2, height the average of (0, 200) and (100, 200).
+    let (fw, fh) = (450.0f64, (200.0f64 * 200.0 + 50.0 * 50.0).sqrt());
+    let k = (1920.0 / fw).min(1080.0 / fh);
+    let (w, h) = ((fw * k).round(), (fh * k).round());
+    assert_eq!(q[0], ((960.0 - w / 2.0).round(), (540.0 - h / 2.0).round()));
+    assert_eq!(q[2], ((960.0 + w / 2.0).round(), (540.0 + h / 2.0).round()));
+    assert!(q[0].1 == 0.0 || q[0].0 == 0.0, "it reaches the screen's edges on one axis: {q:?}");
+    assert_eq!(q[1].1, q[0].1, "not turned");
 }
 
 #[test]
