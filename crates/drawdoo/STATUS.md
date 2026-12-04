@@ -573,6 +573,68 @@ showed the whole stale screen, and at start it opened the last idex, idex-00019,
 hidden), on again. Test `only_capslock_d_screen_pictures_count_as_screen_backgrounds`. The Drawdoo lines in Master
 AHK V1 commented out after the lockout are back (backup in `Other AHK\![Discard Line]`).
 
+## Fourteenth round (2026-12-04, persist-m, same branch): recodoo 00008, issues #6-#11
+
+A test session of the snip and its pins, recorded with Mindoo (its screen recording stopped after 56 s, so the
+requests come from the voice, the key log and drawdoo.log).
+- **LWin stayed down after a snip** (#7). Confirmed with the build of `0e21214` in `--test` mode: LWin held, the snip
+  started (command 24), LWin's auto-repeats were taken as Drawdoo's own LWin and its going up swallowed, and Windows
+  kept LWin down (hence Win+F Feedback Hub, Win+G Game Bar, Win+PrintScreen for the emergency key). Fixed in
+  `hooks.rs`: a key Windows already holds down is never taken half-way (its repeats and its going up pass); a Windows
+  key Drawdoo took input under is let go behind a masking key (vkE8: no Start menu); when a mode that takes the keys
+  ends (off, the pins off, a snip done) a Ctrl / Shift / Alt / Win that Windows holds but that went up is let go
+  (`release_stuck`, logged). Checked live in `--test` mode with LWin let go before, during and after the drawing,
+  between the RButton and command 25, and through the real AutoHotkey `#RButton` (marked keys, one at a time): never
+  left down, no Start menu. The emergency key is also registered with a Windows key down (fired with LWin held, Drawdoo
+  off and on, `DRAWDOO_EMERGENCY_SCOPE` with a dummy AutoHotkey).
+  - **The first lockout of the session** (CapsLock+G at 15:35:01, out only through Task Manager at 15:36:17), cause not
+    found. drawdoo.log: command 4, "activated (a new drawdoo)", then nothing until the guard hid Drawdoo in front of
+    Task Manager: no command 11 for the eight CapsLock taps, no Esc reaching the editor, no fail-safe, no stuck-thread
+    hiding (the main thread answered). Mindoo's key log: the CapsLock taps and the Esc presses reached Windows, so
+    neither AutoHotkey's `#If DD_On()` CapsLock nor Drawdoo's hooks acted on them; Drawdoo's hooks were set again every
+    5 s meanwhile. Most likely the hooks were not being called (removed by Windows after a timeout, or their thread
+    stuck) while the drawing window covered the screen. Added: the guard watches for input that goes by the hooks
+    while Drawdoo is on (`GetLastInputInfo` newer than their last call for 1.5 s), sets them again, and turns Drawdoo
+    off if that does not help (tested with commands 91 / 92, `--test` only); SetWindowsHookEx failures are logged.
+- **Sticky** (#8): every object's and picture's menu, *Sticky: On / Off* (T). A snip is a picture with it on, its
+  aspect ratio locked, nobody's child; older files' pinned pictures open sticky (draw-core `Object::sticky`,
+  `is_sticky`, `set_sticky`; Umodo-Core `8f68d49` on `draw-core-object-options`, pinned by rev). While Drawdoo is off,
+  sticky objects take the mouse only where they are: closed ones' insides in 12 px bands, open ones' strokes in 24 px
+  pieces, 16 px round every point (a slanted line no longer takes its whole box). Live: a sticky line dragged on its
+  stroke and its end dragged while Drawdoo was off, the veil only along it.
+- **Snip idexes** (#9): `snips\snip-#####`, own counter `snips\.last-snip-number`, common drawdoo numbers; a literal
+  `snip-#####` folder is not counted. Live: two snips into snip-00001, a line drawn there, the next snip opened
+  snip-00002; a snip cancelled after leaving a work idex put that idex back.
+- **The snip is click, move, click** (#6, request 4): no drag variant; Esc or a RButton click cancels; command 25
+  changes nothing (AutoHotkey unchanged).
+- **Short menu labels, explanations in tooltips** (#10): every menu (objects', pictures', handles', rounded corners',
+  the empty screen's, F3's, Space+N's, Mirror's, Align's); short key hints stay in labels. Replays checked.
+- **F1 magnifier** (#11): F1 alone on / off; F2 / F3 held + wheel its size / zoom; recent idexes in F3's menu (R).
+  Replay checked (the screen and a drawn line magnified); live: the keys through the hooks; about 110 ms of CPU in 3 s
+  idle with it on (debug build), 16 ms off.
+- **Fit to screen follows the aspect-ratio padlock** (#6, request 7): `fix_pictures` took the fitted corners back as a
+  drag the padlock forbids (the seen bug); now an exact edit. Test failed with the old code.
+- **F3's dialogs in front** (#6, request 8): topmost owner, the dialog made topmost with the focus, layers raised just
+  below it, the pins off while it is open. Live, Drawdoo fully on and pins only: the dialog was the foreground window
+  above every layer.
+
+Decisions taken without asking (the open questions):
+- Sticky objects keep their own layer (One layer up / down); a snip is put on top when made, as before. An open sticky
+  object is usable on its stroke (10 px, or its half width + 4) and round its points.
+- Snip idexes have their own counter; they show in the recent idexes and in F3's dialogs (in `snips`). CapsLock & f does
+  not skip them: it turns on the idex that is open, which after a snip is the snip idex (its sticky snips are the ones
+  on the screen). Drawdoo still starts with the idex changed last. A snip whose Sticky was turned off still counts as a
+  snip (its source says so). Only the open drawdoo's sticky objects are usable while Drawdoo is off, so a snip that
+  starts snip-00002 leaves snip-00001's snips behind (they come back with it).
+- A RButton click during the snip cancels it, as before.
+- Short key hints ("(Tab+1)") stay in the labels; tooltips show at once on hover (no delay), beside the menu.
+- The magnifier: F1 alone toggles it, F1 + Q / A / Z / S / D kept; only a view; left out of captures (editing layer);
+  default 260 px, 2.5 times; off when Drawdoo goes off. The editing marks (points, handles) are not in it.
+- Fit to screen uses the whole screen the picture is on (taskbar included), not the work area.
+
+Not tested live: CapsLock+F / CapsLock+G after a snip pressed by hand (the root cause, LWin left down, was tested), the
+emergency key pressed by hand with a stuck Windows key, the magnifier on a screen scaled other than 100 %.
+
 ## Next
 
 

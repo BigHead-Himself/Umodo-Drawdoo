@@ -418,7 +418,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (139 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (147 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
