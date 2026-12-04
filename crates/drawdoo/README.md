@@ -370,7 +370,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (131 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (136 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
@@ -380,7 +380,12 @@ target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-
 `scribbles` (switched), `recording on` / `recording off`, `shot name`, `cursorshot name 1.5`,
 `lookups`, `wait 300`) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
-`DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps to drawdoo.log. The eyedropper copies the screen with
+`DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps, and the keys and buttons handed over, to drawdoo.log.
+Testing the installed one live with marked input (`SendInput` with `dwExtraInfo` 0x0D0DD00D): `SetCursorPos` moves
+reach no low-level hook (move with `SendInput`, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, or Drawdoo learns the place
+only from the next button); the editing and pins layers are left out of screen captures (menus, points, the veil
+never show in a screenshot: check the log, state.json and the drawdoo file instead); `--replay` with `down ctrl`,
+`key v`, `up ctrl` pastes what is on the clipboard (put it back afterwards). The eyedropper copies the screen with
 BitBlt without CAPTUREBLT (layered windows come along on a composed desktop; CAPTUREBLT can make the pointer
 flicker); `DRAWDOO_CAPTUREBLT=1` adds it. Replay keys also take `up`, `down`, `left`, `right` and `4`.
 
