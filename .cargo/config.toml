@@ -1,0 +1,9 @@
+# The tests that draw each make a graphics device. Several at once crashed
+# the test program now and then, so the tests of one program run one by one.
+[env]
+RUST_TEST_THREADS = "1"
+
+# draw-core comes from the private Umodo-Core repository: fetched with git itself,
+# which has the GitHub login (Git Credential Manager).
+[net]
+git-fetch-with-cli = true

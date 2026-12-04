@@ -479,4 +479,5 @@ either, and the point stays smooth).
 
 
 - One window pair per screen; focus fallback for administrator windows.
-- Curator and Ideator hosting `drawdoo-core`.
+- Curator and Ideator hosting `drawdoo-core` (2026-12-03: they will read and write drawdoos through draw-core, the
+  core service; drawing them stays to be settled).

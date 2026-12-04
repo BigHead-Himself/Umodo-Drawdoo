@@ -59,5 +59,5 @@ window.scrollY as the truth (device pixel ratio 1 here).
   a recodoo records); per-object "scrolls with the page" (an anchor: window or element, and an offset log in the
   ops so post-production can use it); the wheel passed through to the page in that mode.
 
-How to run again: copy export_timeline.rs into crates/drawdoo-core/examples/, `cargo run --release -p drawdoo-core
+How to run again (since 2026-12-03 the crate is `drawdoo-edit`: rename `drawdoo_core` to `drawdoo_edit` in it): copy export_timeline.rs into crates/drawdoo-edit/examples/, `cargo run --release -p drawdoo-core
 --example export_timeline -- <drawdoo.json> > t.json`, then `python t2_writeon.py t.json <out folder>`.

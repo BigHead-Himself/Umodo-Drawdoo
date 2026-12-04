@@ -25,7 +25,6 @@
 //! first half belongs to the edge before the corner, the second to the edge after it, so every piece of the
 //! curve belongs to exactly one edge.
 
-use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -101,17 +100,8 @@ impl V {
 /// A point's handles pinned (not automatic), relative to the automatic ones: each handle's turn from the
 /// automatic tangent (radians; equal turns: the two handles aligned, a smooth point; different: broken) and
 /// each handle's length as a curvature (1: an arc's). Index 0: the incoming handle, 1: the outgoing one.
-#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
-pub struct Handles {
-    pub turn: [f64; 2],
-    pub len: [f64; 2],
-}
-
-impl Handles {
-    pub fn aligned(&self) -> bool {
-        (self.turn[0] - self.turn[1]).abs() < 1e-9
-    }
-}
+/// Pinned handles: data, so draw-core's (`draw_core::model::Handles`).
+pub use draw_core::model::Handles;
 
 /// A point of the model as the geometry sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,7 +1,7 @@
 //! The plan's gestures, fed to the editor as input events.
 
-use drawdoo_core::editor::{Art, Btn, Config, CursorShape, Defaults, Effect, Editor, Group, Input, Loupe, PointState, RecentFile, Ui, vary_color, vk};
-use drawdoo_core::model::{Doc, Kind, Space};
+use drawdoo_edit::editor::{Art, Btn, Config, CursorShape, Defaults, Effect, Editor, Group, Input, Loupe, PointState, RecentFile, Ui, vary_color, vk};
+use drawdoo_edit::model::{Doc, Kind, ObjectExt, PointExt, Space};
 
 fn ed() -> Editor {
     let doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
@@ -67,7 +67,7 @@ fn round_frac(e: &Editor, oi: usize, pi: usize) -> f64 {
     let o = &e.doc.objects[oi];
     let g = o.gpts();
     let c = o.is_closed_shape();
-    (drawdoo_core::geom::fraction_of(&g, c, pi, 0) + drawdoo_core::geom::fraction_of(&g, c, pi, 1)) / 2.0
+    (drawdoo_edit::geom::fraction_of(&g, c, pi, 0) + drawdoo_edit::geom::fraction_of(&g, c, pi, 1)) / 2.0
 }
 
 fn xy(e: &Editor, oi: usize) -> Vec<(f64, f64)> {
@@ -497,7 +497,7 @@ fn line_ends_have_a_16_px_selection_zone_and_a_36_px_insert_zone() {
     end_creating(&mut e);
     assert_eq!(e.selected(), &[mid]);
     mv(&mut e, 550.0, 835.0);
-    assert!(matches!(e.hint, Some(drawdoo_core::editor::Hint::Curve(_))));
+    assert!(matches!(e.hint, Some(drawdoo_edit::editor::Hint::Curve(_))));
 }
 
 #[test]
@@ -926,7 +926,7 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     assert!(!e.defaults.copy_any);
     tap(&mut e, vk::F4);
     drag_key(&mut e, vk::D, (800.0, 800.0), (900.0, 860.0));
-    assert_eq!(e.doc.objects[3].color, drawdoo_core::model::DEFAULT_COLOR);
+    assert_eq!(e.doc.objects[3].color, drawdoo_edit::model::DEFAULT_COLOR);
     // 1: the active object (the new rectangle, made thicker) as its kind's default; only its kind's.
     for p in &mut e.doc.objects[3].points {
         p.thickness = 5.0;
@@ -956,7 +956,7 @@ fn f4_copies_the_last_object_sets_defaults_and_varies_new_colours() {
     tap(&mut e, vk::F4);
     drag_key(&mut e, vk::Z, (100.0, 700.0), (300.0, 700.0));
     let c1 = e.doc.objects[4].color;
-    assert_eq!(c1, vary_color(drawdoo_core::model::DEFAULT_COLOR, 0.3, e.doc.objects[4].id));
+    assert_eq!(c1, vary_color(drawdoo_edit::model::DEFAULT_COLOR, 0.3, e.doc.objects[4].id));
     // R twice: as Drawdoo came, copying on again.
     tap(&mut e, vk::F4);
     tap(&mut e, vk::R);
@@ -1078,8 +1078,8 @@ fn key_2_switches_even_and_free_roundness_and_d_starts_even() {
     let o = &e.doc.objects[0];
     assert!(o.points.iter().all(|p| p.even && p.curvature == 0.0));
     assert!((round_frac(&e, 0, 0) - 1.0).abs() < 1e-9);
-    assert_eq!(o.kind, drawdoo_core::model::Kind::Rectangle);
-    assert!(drawdoo_core::describe::looks_like(o).contains("stadium"), "{}", drawdoo_core::describe::looks_like(o));
+    assert_eq!(o.kind, drawdoo_edit::model::Kind::Rectangle);
+    assert!(drawdoo_edit::describe::looks_like(o).contains("stadium"), "{}", drawdoo_edit::describe::looks_like(o));
     // 2 while drawing the next: free roundness, and all the way round is the ellipse.
     mv(&mut e, 500.0, 700.0);
     key(&mut e, vk::D, true);
@@ -1091,7 +1091,7 @@ fn key_2_switches_even_and_free_roundness_and_d_starts_even() {
     end_creating(&mut e);
     let o = &e.doc.objects[1];
     assert!(o.points.iter().all(|p| !p.even));
-    assert_eq!(o.kind, drawdoo_core::model::Kind::Ellipse);
+    assert_eq!(o.kind, drawdoo_edit::model::Kind::Ellipse);
     // 2 tapped with nothing under way: its bar stays; 2 again: the selected points (all 4 corners of the
     // ellipse) even; a click confirms, one operation.
     let n = e.history.ops.len();
@@ -1194,7 +1194,7 @@ fn the_colour_panel_fills_closed_shapes_and_the_eyedropper_takes_a_pixel() {
     end_creating(&mut e);
     let fill = e.doc.objects[1].fill.expect("filled");
     assert!((fill[0] - 180.0).abs() < 1.0 && fill[1] == 80.0 && fill[2] == 80.0 && fill[3] == 100.0, "{fill:?}");
-    assert_eq!(e.doc.objects[1].color, drawdoo_core::model::DEFAULT_COLOR, "the line keeps its colour");
+    assert_eq!(e.doc.objects[1].color, drawdoo_edit::model::DEFAULT_COLOR, "the line keeps its colour");
     // The eyedropper: the panel hides; a click takes the loupe's middle pixel.
     mv(&mut e, sample[0] + 5.0, sample[1] + 5.0);
     btn(&mut e, Btn::L, true);
@@ -1364,15 +1364,15 @@ fn holding_a_key_while_dragging_points_changes_them_with_the_wheel_while_held() 
 fn a_corner_far_from_its_curve_can_be_clicked() {
     // The user's "unselectable-points" (drawdoo-00004): an ellipse whose corners were dragged far out.
     let mut e = ed();
-    let mut o = drawdoo_core::model::Object::new(1, Kind::Ellipse, 0);
+    let mut o = drawdoo_edit::model::Object::new(1, Kind::Ellipse, 0);
     o.closed = true;
     o.points = [(364.0, 624.0), (866.0, 447.0), (313.0, 885.0), (250.0, 504.0)]
         .iter()
         .enumerate()
-        .map(|(i, &(x, y))| drawdoo_core::model::Point::at(394 + i as u64, drawdoo_core::geom::v(x, y), 2.0, 1.0, 0))
+        .map(|(i, &(x, y))| drawdoo_edit::model::Point::at(394 + i as u64, drawdoo_edit::geom::v(x, y), 2.0, 1.0, 0))
         .collect();
     e.doc.objects.push(o);
-    e.doc.ids = drawdoo_core::model::Ids { next_object: 2, next_point: 400 };
+    e.doc.ids = drawdoo_edit::model::Ids { next_object: 2, next_point: 400 };
     for (x, y, id) in [(866.0, 447.0, 395), (313.0, 885.0, 396)] {
         mv(&mut e, x + 3.0, y - 2.0);
         btn(&mut e, Btn::L, true);
@@ -1391,14 +1391,14 @@ fn space_n_renames_the_file_and_tab_n_shows_names() {
     tap(&mut e, vk::N);
     key(&mut e, vk::SPACE, false);
     // A menu: D the drawdoo, I the idex.
-    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_core::editor::MenuKind::Rename));
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Rename));
     tap(&mut e, vk::D);
-    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_core::editor::RenameTarget::File));
+    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::File));
     assert!(!e.names);
     tap(&mut e, vk::ESC);
     tap(&mut e, vk::INSERT);
     tap(&mut e, 0x49);
-    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_core::editor::RenameTarget::Idex && t.text == "idex-00007"));
+    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::Idex && t.text == "idex-00007"));
     // Typed and Enter: the host is asked to rename the idex's folder.
     e.input(Input::Char('w'));
     tap(&mut e, vk::ENTER);
@@ -1474,7 +1474,7 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     btn(&mut e, Btn::L, false);
     end_creating(&mut e);
     let before = e.doc.objects[0].clone();
-    let g = drawdoo_core::editor::make_geo(&before, 1.0);
+    let g = drawdoo_edit::editor::make_geo(&before, 1.0);
     let on = g.samples.iter().find(|s| s.p.x > 190.0 && s.edge == 0).unwrap().p;
     mv(&mut e, on.x, on.y + 12.0);
     btn(&mut e, Btn::L, true);
@@ -1482,11 +1482,11 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     assert_eq!(o.points.len(), 4);
     let ins = o.points[1].p();
     // On the curve, where the green dot was (the curve's point nearest the pointer).
-    assert!(drawdoo_core::geom::nearest_on(&g.samples, ins, false).0 < 0.5, "{ins:?}");
-    assert!(ins.dist(drawdoo_core::geom::v(on.x, on.y + 12.0)) <= 12.0 + 1e-6);
+    assert!(drawdoo_edit::geom::nearest_on(&g.samples, ins, false).0 < 0.5, "{ins:?}");
+    assert!(ins.dist(drawdoo_edit::geom::v(on.x, on.y + 12.0)) <= 12.0 + 1e-6);
     // The curve is close to what it was.
-    let after = drawdoo_core::editor::make_geo(o, 1.0);
-    let worst = g.samples.iter().map(|s| drawdoo_core::geom::nearest_on(&after.samples, s.p, false).0).fold(0.0, f64::max);
+    let after = drawdoo_edit::editor::make_geo(o, 1.0);
+    let worst = g.samples.iter().map(|s| drawdoo_edit::geom::nearest_on(&after.samples, s.p, false).0).fold(0.0, f64::max);
     // (The point must stay on the dot, and shorter chords give shorter handles: close, not exact.)
     assert!(worst < 4.0, "{worst}");
     // The wheel: the new point's curvature, 0.1 a notch.
@@ -1499,7 +1499,7 @@ fn the_wheel_sets_an_inserted_points_curvature_and_insertion_keeps_the_curve() {
     // A closed shape: the new corner may go a little way, the pointer with it.
     drag_key(&mut e, vk::D, (900.0, 500.0), (1100.0, 600.0));
     // Its top edge runs straight along y = 400 between the rounded corners.
-    let at = drawdoo_core::geom::v(780.0, 400.0);
+    let at = drawdoo_edit::geom::v(780.0, 400.0);
     mv(&mut e, at.x, at.y - 5.0);
     e.effects.clear();
     btn(&mut e, Btn::L, true);
@@ -1542,9 +1542,9 @@ fn f_closes_keeping_the_curve_and_ctrl_f_keeps_the_points() {
         let (open, closed) = close_arc(ctrl);
         assert!(closed.closed);
         assert_eq!(closed.points.iter().map(|p| p.p()).collect::<Vec<_>>(), open.points.iter().map(|p| p.p()).collect::<Vec<_>>());
-        let s = drawdoo_core::editor::make_geo(&closed, 1.0).samples;
-        for q in &drawdoo_core::editor::make_geo(&open, 1.0).samples {
-            assert!(drawdoo_core::geom::nearest_on(&s, q.p, true).0 < 0.5, "the old curve stays: {:?}", q.p);
+        let s = drawdoo_edit::editor::make_geo(&closed, 1.0).samples;
+        for q in &drawdoo_edit::editor::make_geo(&open, 1.0).samples {
+            assert!(drawdoo_edit::geom::nearest_on(&s, q.p, true).0 < 0.5, "the old curve stays: {:?}", q.p);
         }
     }
 }
@@ -1581,10 +1581,10 @@ fn a_point_inserted_on_a_circle_keeps_it_a_circle() {
     e.input(Input::Wheel { notches: 10.0 });
     key(&mut e, vk::S, false);
     end_creating(&mut e);
-    assert_eq!(e.doc.objects[0].kind, drawdoo_core::model::Kind::Circle);
+    assert_eq!(e.doc.objects[0].kind, drawdoo_edit::model::Kind::Circle);
     let round = |e: &Editor| {
-        let g = drawdoo_core::editor::make_geo(&e.doc.objects[0], 1.0);
-        g.samples.iter().map(|s| (s.p.dist(drawdoo_core::geom::v(500.0, 500.0)) - 100.0).abs()).fold(0.0, f64::max)
+        let g = drawdoo_edit::editor::make_geo(&e.doc.objects[0], 1.0);
+        g.samples.iter().map(|s| (s.p.dist(drawdoo_edit::geom::v(500.0, 500.0)) - 100.0).abs()).fold(0.0, f64::max)
     };
     assert!(round(&e) < 1e-6);
     // A press on the middle of an arc (up and right), a little outside the curve, and one on the right.
@@ -1796,13 +1796,13 @@ fn a_pasted_picture_is_a_locked_rectangle_at_its_pixel_size() {
     mv(&mut e, 600.0, 400.0);
     let id = e.add_picture("pictures/cat.png".into(), 400, 300, Some(r"C:\Users\x\cat.png".into()), false).unwrap();
     let o = e.doc.get(id).unwrap().clone();
-    assert_eq!(o.kind, drawdoo_core::model::Kind::Picture);
+    assert_eq!(o.kind, drawdoo_edit::model::Kind::Picture);
     assert_eq!(xy(&e, 0), vec![(400.0, 250.0), (800.0, 250.0), (800.0, 550.0), (400.0, 550.0)]);
     let pic = o.picture.as_ref().unwrap();
     assert!(pic.lock_aspect && pic.lock_rotation && pic.selectable);
     assert_eq!(pic.source.as_deref(), Some(r"C:\Users\x\cat.png"));
     assert!(o.points.iter().all(|p| p.even), "even corners");
-    assert!(drawdoo_core::describe::looks_like(&o).contains(r"from C:\Users\x\cat.png"));
+    assert!(drawdoo_edit::describe::looks_like(&o).contains(r"from C:\Users\x\cat.png"));
     // Too big for the screen: shrunk to fit (90 %), its aspect kept.
     let big = e.add_picture("pictures/big.png".into(), 4000, 2000, None, false).unwrap();
     let b = e.doc.get(big).unwrap().point_bounds();
@@ -1819,7 +1819,7 @@ fn a_pasted_picture_is_a_locked_rectangle_at_its_pixel_size() {
     e.input(Input::Delta { dx: 200.0, dy: 0.0 });
     btn(&mut e, Btn::L, false);
     end_creating(&mut e);
-    let q: Vec<drawdoo_core::geom::V> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
+    let q: Vec<drawdoo_edit::geom::V> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
     let (w, h) = ((q[1] - q[0]).len(), (q[3] - q[0]).len());
     assert!((w / h - 4.0 / 3.0).abs() < 1e-6, "{w} x {h}");
     assert!(w > 590.0, "it grew: {w}");
@@ -1850,7 +1850,7 @@ fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_child
     let line = e.doc.objects.last().unwrap().clone();
     assert_eq!(line.parent, Some(id), "new objects go to it");
     // In the picture's own pixels (the picture covers the screen 1:1).
-    let snap = drawdoo_core::describe::snapshot(&e.doc, &Default::default());
+    let snap = drawdoo_edit::describe::snapshot(&e.doc, &Default::default());
     let d = snap["objects"].as_array().unwrap().iter().find(|o| o["id"] == line.id).unwrap()["derived"].clone();
     assert_eq!(d["in_picture"]["points"][0], serde_json::json!([960.0, 540.0]));
     assert_eq!(d["in_picture"]["points"][1], serde_json::json!([1160.0, 640.0]));
@@ -1858,7 +1858,7 @@ fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_child
     mv(&mut e, 0.0, 0.0);
     btn(&mut e, Btn::R, true);
     btn(&mut e, Btn::R, false);
-    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_core::editor::MenuKind::Picture));
+    assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Picture));
     tap(&mut e, vk::E);
     let pic = e.doc.get(id).unwrap().picture.clone().unwrap();
     assert!(pic.selectable && pic.lock_aspect && pic.lock_scale && pic.lock_position && pic.lock_rotation);
@@ -1967,7 +1967,7 @@ fn v_held_with_the_wheel_while_drawing_gives_more_or_fewer_points() {
     end_creating(&mut e);
     let o = &e.doc.objects[0];
     assert_eq!((o.kind, o.name.as_str()), (Kind::Pentagon, "pentagon-1"));
-    assert!(drawdoo_core::describe::looks_like(o).contains("rounded pentagon"), "{}", drawdoo_core::describe::looks_like(o));
+    assert!(drawdoo_edit::describe::looks_like(o).contains("rounded pentagon"), "{}", drawdoo_edit::describe::looks_like(o));
     // Its points lie in the box drawn (400..600 both ways), the top one in the middle.
     assert!(o.points.iter().all(|p| p.x > 399.0 && p.x < 601.0 && p.y > 399.0 && p.y < 601.0));
     assert_eq!(xy(&e, 0)[0], (500.0, 400.0));
@@ -2087,7 +2087,7 @@ fn ticks_show_on_rounded_corners_and_drag_wheel_x_and_lwin_change_them() {
     assert_eq!(e.doc.objects[0].points.len(), 4);
     // LWin+click on a tick: the corner becomes two points on the curve.
     mv(&mut e, 590.0, 450.0);
-    let at = e.grips().ticks.iter().map(|t| t.0).find(|p| p.dist(drawdoo_core::geom::v(600.0, 440.0)) < 60.0).unwrap();
+    let at = e.grips().ticks.iter().map(|t| t.0).find(|p| p.dist(drawdoo_edit::geom::v(600.0, 440.0)) < 60.0).unwrap();
     mv(&mut e, at.x, at.y);
     key(&mut e, vk::LWIN, true);
     btn(&mut e, Btn::L, true);
@@ -2221,7 +2221,7 @@ fn f1_with_a_key_sets_what_lmouse_draws_and_f2_flips_s_and_d() {
     key(&mut e, vk::F1, true);
     tap(&mut e, vk::Q);
     key(&mut e, vk::F1, false);
-    assert_eq!(e.defaults.lmouse, drawdoo_core::stored::Make::Free);
+    assert_eq!(e.defaults.lmouse, drawdoo_edit::stored::Make::Free);
     assert!(!e.effects.contains(&Effect::ListRecent), "F1 with a key: not its own job");
     mv(&mut e, 100.0, 100.0);
     btn(&mut e, Btn::L, true);
@@ -2282,7 +2282,7 @@ fn pictures_distort_with_the_aspect_free_and_mirror_mode_keeps_the_image_in_plac
     btn(&mut e, Btn::L, false);
     let after: Vec<_> = e.doc.get(id).unwrap().points.iter().map(|p| p.p()).collect();
     assert_eq!((after[0], after[1], after[3]), (before[0], before[1], before[3]));
-    assert!(after[2].dist(before[2] + drawdoo_core::geom::v(40.0, -20.0)) < 0.5, "{:?}", after[2]);
+    assert!(after[2].dist(before[2] + drawdoo_edit::geom::v(40.0, -20.0)) < 0.5, "{:?}", after[2]);
 }
 
 #[test]
@@ -2301,7 +2301,7 @@ fn two_held_with_a_tick_selected_sets_that_sides_roundness() {
     let r0 = e.doc.objects[0].points[0].round;
     assert!(!e.doc.objects[0].points[0].even && r0[1] > 40.0, "{r0:?}");
     // The top left corner's outgoing tick (along the top side) selected, then 2 held: only that side.
-    let at = drawdoo_core::geom::v(400.0 + r0[1], 440.0);
+    let at = drawdoo_edit::geom::v(400.0 + r0[1], 440.0);
     mv(&mut e, at.x, at.y);
     btn(&mut e, Btn::L, true);
     btn(&mut e, Btn::L, false);

@@ -1,12 +1,14 @@
-//! Drawdoo's core: everything but the operating system and the pixels.
+//! Drawdoo's editing: everything but the operating system and the pixels. (Until 2026-12-03 `drawdoo-core`,
+//! in the Umodo repository; the drawdoo data and files then went to the core service draw-core, in
+//! Umodo-Core, which this crate builds on.)
 //!
 //! - `geom`: the shape model as plain math. Closed objects have their points
 //!   outside the curve (each corner one conic arc, so a rectangle at full
 //!   curvature is its exact ellipse); open objects have their points on the
 //!   curve. Flattening, stroke outlines, arrow heads, free-hand fitting, and
 //!   turning a cut closed curve into on-curve points.
-//! - `model`: files, objects and points, and how objects split, join and open.
-//! - `ops`: the history as operations with the objects before and after.
+//! - `model`: files, objects and points (draw-core's data), and how objects split, join and open.
+//! - `ops`: the history as operations with the objects before and after (draw-core's records), undo and redo.
 //! - `editor`: every key and gesture of the plan (`N-ALL\UMOD\Drawdoo.md`),
 //!   fed with input events, giving back what to show and what the host must do.
 //! - `describe`: what an object looks like, in words, for the AI reading it.

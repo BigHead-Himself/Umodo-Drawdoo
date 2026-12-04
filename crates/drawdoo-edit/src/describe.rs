@@ -3,7 +3,7 @@
 //! snapshot as the object's "derived" fields.
 
 use crate::geom::{self, V, v};
-use crate::model::{Doc, Id, Kind, Object};
+use crate::model::{Doc, Id, Kind, Object, ObjectExt, PointExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 

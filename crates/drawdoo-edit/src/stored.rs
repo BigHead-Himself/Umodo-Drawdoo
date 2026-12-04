@@ -19,7 +19,7 @@
 //! one it would have replaced as it was.
 
 use crate::geom;
-use crate::model::{DEFAULT_COLOR, Id, Kind, Object};
+use crate::model::{DEFAULT_COLOR, Id, Kind, Object, ObjectExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -450,7 +450,7 @@ pub fn vary_color(c: [f64; 4], amount: f64, n: u64) -> [f64; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Point;
+    use crate::model::{Point, PointExt};
 
     fn obj(id: Id, kind: Kind, closed: bool, pts: &[(f64, f64, f64)], modified: i64) -> Object {
         let mut o = Object::new(id, kind, 0);

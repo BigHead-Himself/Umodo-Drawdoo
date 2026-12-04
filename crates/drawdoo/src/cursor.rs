@@ -7,7 +7,7 @@
 //! The drawing window (the veil, while Drawdoo is on) is under the pointer,
 //! so it answers WM_SETCURSOR with the cursor chosen here.
 
-use drawdoo_core::editor::CursorShape;
+use drawdoo_edit::editor::CursorShape;
 use skia_safe::{Color4f, Paint, PaintCap, PaintJoin, PaintStyle, PathBuilder, PathEffect, surfaces};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};

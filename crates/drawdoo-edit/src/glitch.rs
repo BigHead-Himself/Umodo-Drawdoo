@@ -258,7 +258,7 @@ pub fn pixels(o: &Object, g: &Geo, scale: f64) -> Vec<Pix> {
 mod tests {
     use super::*;
     use crate::editor::make_geo;
-    use crate::model::{Kind, Point};
+    use crate::model::{Kind, Point, PointExt};
 
     fn line(id: u64, pts: &[(f64, f64)], thick: f64) -> Object {
         let mut o = Object::new(id, Kind::Line, 0);

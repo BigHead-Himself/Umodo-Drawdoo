@@ -4,7 +4,7 @@
 //! the main thread makes the veil click-through for the moment of the lookup,
 //! since "the element at this point" would otherwise be Drawdoo itself.
 
-use drawdoo_core::model::Id;
+use drawdoo_edit::model::Id;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};

@@ -7,12 +7,12 @@
 //! artistic looks: glitch pixels (F5) and scribbles (F6, pencil strokes with a
 //! paper grain tied to the screen).
 
-use drawdoo_core::editor::{ColorPanel, Editor, Geo, HSVA_MAX, Hint, Menu, PointState, PopupView, TextField};
-use drawdoo_core::geom::{self, Sample, V};
-use drawdoo_core::glitch::{self, Pix};
-use drawdoo_core::model::{Id, Object};
-use drawdoo_core::scribble;
-use drawdoo_core::tips::{How, MouseKey, Tip, TipKey};
+use drawdoo_edit::editor::{ColorPanel, Editor, Geo, HSVA_MAX, Hint, Menu, PointState, PopupView, TextField};
+use drawdoo_edit::geom::{self, Sample, V};
+use drawdoo_edit::glitch::{self, Pix};
+use drawdoo_edit::model::{Id, Object, PointExt};
+use drawdoo_edit::scribble;
+use drawdoo_edit::tips::{How, MouseKey, Tip, TipKey};
 use skia_safe::{BlendMode, Canvas, Color, Color4f, Data, Font, FontMgr, FontStyle, Image, ImageInfo, Paint, PaintJoin, PaintStyle, Path, PathBuilder, Point, RRect, Rect, SamplingOptions, TileMode, Typeface, font::Edging, gradient, images, shaders};
 use std::collections::HashMap;
 
@@ -281,7 +281,7 @@ pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
             let sampling = SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None);
             let n = q.len();
             match pic.mode {
-                drawdoo_core::model::PicMode::Clip if pic.tex.len() == n => {
+                drawdoo_edit::model::PicMode::Clip if pic.tex.len() == n => {
                     // On its points: triangles from the centre to each side (moved points distort it).
                     let ctr = q.iter().fold(geom::v(0.0, 0.0), |a, x| a + *x) * (1.0 / n as f64);
                     let tc = pic.tex.iter().fold((0.0, 0.0), |a, t| (a.0 + t[0], a.1 + t[1]));
@@ -303,8 +303,8 @@ pub fn draw_picture(c: &Canvas, o: &Object, g: &Geo, base: &std::path::Path) {
                     let f = pic.frame.unwrap_or([[q[0].x, q[0].y], [q[1].x - q[0].x, q[1].y - q[0].y], [q[n - 1].x - q[0].x, q[n - 1].y - q[0].y]]);
                     let m = skia_safe::Matrix::new_all((f[1][0] / iw) as f32, (f[2][0] / ih) as f32, f[0][0] as f32, (f[1][1] / iw) as f32, (f[2][1] / ih) as f32, f[0][1] as f32, 0.0, 0.0, 1.0);
                     let tm = match mode {
-                        drawdoo_core::model::PicMode::Mirror => TileMode::Mirror,
-                        drawdoo_core::model::PicMode::Edge => TileMode::Clamp,
+                        drawdoo_edit::model::PicMode::Mirror => TileMode::Mirror,
+                        drawdoo_edit::model::PicMode::Edge => TileMode::Clamp,
                         _ => TileMode::Decal,
                     };
                     if let Some(sh) = img.to_shader((tm, tm), sampling, &m) {
@@ -424,8 +424,8 @@ impl Renderer {
 
     /// A free-hand stroke while it is drawn, in pencil.
     pub fn preview_scribbles(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
-        let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point::at(0, *p, w, 1.0, 0)).collect();
+        let mut o = Object::new(0, drawdoo_edit::model::Kind::Free, 0);
+        o.points = raw.iter().map(|p| drawdoo_edit::model::Point::at(0, *p, w, 1.0, 0)).collect();
         o.color = color;
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
@@ -446,9 +446,9 @@ impl Renderer {
 
     /// A free-hand stroke while it is drawn, as pixels.
     pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
-        let mut o = Object::new(0, drawdoo_core::model::Kind::Free, 0);
+        let mut o = Object::new(0, drawdoo_edit::model::Kind::Free, 0);
         o.color = color;
-        o.points = raw.iter().map(|p| drawdoo_core::model::Point::at(0, *p, w, 1.0, 0)).collect();
+        o.points = raw.iter().map(|p| drawdoo_edit::model::Point::at(0, *p, w, 1.0, 0)).collect();
         let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
         let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
         let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
@@ -603,7 +603,7 @@ pub fn handles_ring(c: &Canvas, p: V, d: f64, pinned: bool, s: f64) {
 /// Handles (`Editor::grips`: from the point to the tip) and ticks (short strokes across the curve where a
 /// rounded corner's would-be points are): automatic handles and even ticks pale purple, hand-set handles
 /// and free ticks pale orange; selected ones bigger; the one under the pointer bigger still and brighter.
-pub fn grips(c: &Canvas, g: &drawdoo_core::editor::Grips, s: f64) {
+pub fn grips(c: &Canvas, g: &drawdoo_edit::editor::Grips, s: f64) {
     let col = |purple: bool, hot: bool| {
         let (r, g, b) = if purple { PALE_PURPLE } else { PALE_ORANGE };
         if hot {
@@ -635,7 +635,7 @@ pub fn grips(c: &Canvas, g: &drawdoo_core::editor::Grips, s: f64) {
 }
 
 /// Where `grips` draws (for the editing layer's changed area).
-pub fn grips_rect(g: &drawdoo_core::editor::Grips, s: f64) -> Option<[f64; 4]> {
+pub fn grips_rect(g: &drawdoo_edit::editor::Grips, s: f64) -> Option<[f64; 4]> {
     let m = 16.0 * s;
     let mut r: Option<[f64; 4]> = None;
     let mut add = |p: V| {
@@ -1166,7 +1166,7 @@ pub fn loupe_rect(cursor: V, screen: [f64; 4], s: f64) -> [f64; 4] {
 
 /// The eyedropper's loupe: the pixels round the pointer, large, the middle one (the one a click takes)
 /// framed, its colour written under it.
-pub fn loupe(c: &Canvas, l: &drawdoo_core::editor::Loupe, cursor: V, screen: [f64; 4], s: f64) {
+pub fn loupe(c: &Canvas, l: &drawdoo_edit::editor::Loupe, cursor: V, screen: [f64; 4], s: f64) {
     let s32 = s as f32;
     let ctr = loupe_centre(cursor, screen, s);
     let r = (LOUPE_R * s) as f32;
@@ -1217,7 +1217,7 @@ pub fn loupe(c: &Canvas, l: &drawdoo_core::editor::Loupe, cursor: V, screen: [f6
     c.draw_circle((cx, cy), r - 1.5 * s32, &ring2);
     // The colour, written.
     if let Some(px) = l.centre() {
-        let h = drawdoo_core::editor::rgb_to_hsv(px[0], px[1], px[2]);
+        let h = drawdoo_edit::editor::rgb_to_hsv(px[0], px[1], px[2]);
         let label = format!("#{:02x}{:02x}{:02x}  H {:.0} S {:.0} V {:.0}", px[0], px[1], px[2], h[0], h[1], h[2]);
         let size = 12.0 * s32;
         let w = text_w(&label, size, false) + 30.0 * s32;
@@ -1229,7 +1229,7 @@ pub fn loupe(c: &Canvas, l: &drawdoo_core::editor::Loupe, cursor: V, screen: [f6
 }
 
 /// One row of a menu: hover band, key box, label.
-fn menu_row(c: &Canvas, it: &drawdoo_core::editor::MenuItem, cursor: V, label_col: Option<Color4f>, s32: f32) {
+fn menu_row(c: &Canvas, it: &drawdoo_edit::editor::MenuItem, cursor: V, label_col: Option<Color4f>, s32: f32) {
     let row = r4(it.rect);
     if hovering(it.rect, cursor) && it.enabled {
         c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(HOVER));
@@ -1244,7 +1244,7 @@ fn menu_row(c: &Canvas, it: &drawdoo_core::editor::MenuItem, cursor: V, label_co
 }
 
 /// F4: the defaults of new objects.
-pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, cursor: V) {
+pub fn defaults_panel(c: &Canvas, p: &drawdoo_edit::editor::DefaultsPanel, cursor: V) {
     let s = p.scale as f32;
     let r = r4(p.rect);
     panel(c, r, s);
@@ -1275,7 +1275,7 @@ pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, curso
         c.save();
         c.clip_rrect(RRect::new_rect_xy(b, 4.0 * s, 4.0 * s), None, true);
         for k in 0..bands {
-            let cc = if k == 0 { *col } else { drawdoo_core::editor::vary_color(*col, p.vary, k as u64 * 7 + 3) };
+            let cc = if k == 0 { *col } else { drawdoo_edit::editor::vary_color(*col, p.vary, k as u64 * 7 + 3) };
             c.draw_rect(Rect::from_xywh(b.left + k as f32 * bw, b.top, bw + 0.5, b.height()), &paint(hsv(cc[0], cc[1], cc[2], cc[3])));
         }
         c.restore();
@@ -1308,7 +1308,7 @@ pub fn defaults_panel(c: &Canvas, p: &drawdoo_core::editor::DefaultsPanel, curso
 }
 
 /// Where the defaults panel's notes may reach (beyond its box).
-pub fn defaults_tip_rect(p: &drawdoo_core::editor::DefaultsPanel) -> [f64; 4] {
+pub fn defaults_tip_rect(p: &drawdoo_edit::editor::DefaultsPanel) -> [f64; 4] {
     let s = p.scale;
     [p.rect[0] - 16.0 * s, p.rect[1] - 16.0 * s, p.rect[0] + p.rect[2] + 700.0 * s, p.rect[1] + p.rect[3] + 60.0 * s]
 }
@@ -1348,7 +1348,7 @@ pub fn link_rect(a: V, b: V, s: f64) -> [f64; 4] {
 }
 
 /// F1: the recent files, newest first.
-pub fn recent_menu(c: &Canvas, m: &drawdoo_core::editor::RecentMenu, cursor: V) {
+pub fn recent_menu(c: &Canvas, m: &drawdoo_edit::editor::RecentMenu, cursor: V) {
     let s = m.scale as f32;
     let r = r4(m.rect);
     panel(c, r, s);

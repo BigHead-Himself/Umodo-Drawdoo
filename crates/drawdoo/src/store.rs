@@ -15,9 +15,14 @@
 //! open so it cannot be replaced, it is written in place, and failing that
 //! again the save is tried again later), and the log is opened, appended to and
 //! closed.
+//!
+//! The files themselves (snapshot, log, idex.json) are read and written with
+//! draw-core (`draw_core::file`), as any app does; numbering, the recent idexes,
+//! pictures and events.jsonl are Drawdoo's.
 
-use drawdoo_core::model::{Doc, Space};
-use drawdoo_core::ops::{History, Op};
+use draw_core::file as dfile;
+use drawdoo_edit::model::{Doc, Space};
+use drawdoo_edit::ops::{History, Op};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -48,11 +53,6 @@ pub struct Entry {
     pub path: PathBuf,
 }
 
-/// Whether a file name is a drawdoo's snapshot (not its log, not a manifest or state file).
-fn is_snapshot(fname: &str) -> bool {
-    fname.ends_with(".json") && !fname.ends_with(".ops.json") && fname != "state.json" && fname != "idex.json"
-}
-
 /// A name made safe for a Windows file or folder.
 pub fn clean_name(wanted: &str) -> String {
     let mut clean: String = wanted.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '-' } else { c }).collect();
@@ -78,7 +78,7 @@ impl Store {
     /// after it.
     fn migrate(&mut self) {
         let Ok(rd) = fs::read_dir(&self.dir) else { return };
-        let snaps: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(is_snapshot)).collect();
+        let snaps: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(dfile::is_snapshot)).collect();
         for p in snaps {
             let Ok(text) = fs::read_to_string(&p) else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
@@ -101,7 +101,8 @@ impl Store {
                 let _ = fs::rename(&ops, folder.join(format!("{name}.ops.jsonl")));
             }
             let created = v.get("created").and_then(|c| c.as_i64()).unwrap_or(0);
-            let _ = fs::write(folder.join("idex.json"), serde_json::to_string_pretty(&json!({"format": 1, "name": folder.file_name().and_then(|n| n.to_str()).unwrap_or(""), "created": created, "drawdoo": name})).unwrap_or_default());
+            let idex_name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let _ = dfile::write_idex(&folder, &dfile::Idex { format: dfile::IDEX_FORMAT, name: idex_name, created, drawdoo: name });
         }
     }
 
@@ -111,10 +112,10 @@ impl Store {
     }
 
     pub fn snapshot_path(&self, name: &str) -> PathBuf {
-        self.idex.join(format!("{name}.json"))
+        dfile::snapshot_path(&self.idex, name)
     }
     pub fn ops_path(&self, name: &str) -> PathBuf {
-        self.idex.join(format!("{name}.ops.jsonl"))
+        dfile::log_path(&self.idex, name)
     }
 
     /// The idexes in the drawdoos folder.
@@ -125,22 +126,7 @@ impl Store {
 
     /// The drawdoos in a folder, in the order they were made.
     fn list_in(folder: &Path) -> Vec<Entry> {
-        let mut out = Vec::new();
-        let Ok(rd) = fs::read_dir(folder) else { return out };
-        for e in rd.flatten() {
-            let p = e.path();
-            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else { continue };
-            if !is_snapshot(fname) {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&p) else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            if let (Some(number), Some(name)) = (v.get("number").and_then(|n| n.as_u64()), v.get("name").and_then(|n| n.as_str())) {
-                out.push(Entry { number, name: name.to_string(), path: p });
-            }
-        }
-        out.sort_by_key(|e| e.number);
-        out
+        dfile::drawdoos(folder).into_iter().map(|f| Entry { number: f.number, name: f.name, path: f.path }).collect()
     }
 
     /// The idexes changed last (by their newest file), newest first, at most `limit`.
@@ -165,11 +151,7 @@ impl Store {
 
     /// The drawdoo an idex has open: the one its manifest names, else its newest.
     fn current_in(folder: &Path) -> Option<PathBuf> {
-        let named = fs::read_to_string(folder.join("idex.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("drawdoo").and_then(|d| d.as_str()).map(|d| folder.join(format!("{d}.json"))));
-        if let Some(p) = named.filter(|p| p.exists()) {
-            return Some(p);
-        }
-        Store::list_in(folder).into_iter().max_by_key(|e| modified(&e.path)).map(|e| e.path)
+        dfile::current(folder)
     }
 
     /// Opens an idex: its drawdoo (None: it has none yet; start a new one).
@@ -209,29 +191,16 @@ impl Store {
 
     /// idex.json: the idex's name, when it was made, the drawdoo open in it.
     fn write_manifest(&self, doc: &Doc) {
-        let path = self.idex.join("idex.json");
-        let old: Value = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        if old.get("drawdoo").and_then(|d| d.as_str()) == Some(doc.name.as_str()) && old.get("name").and_then(|n| n.as_str()) == Some(self.idex_name().as_str()) {
+        let old = dfile::read_idex(&self.idex);
+        if old.as_ref().is_some_and(|m| m.drawdoo == doc.name && m.name == self.idex_name()) {
             return;
         }
-        let created = old.get("created").and_then(|c| c.as_i64()).unwrap_or(doc.created);
-        let m = json!({"format": 1, "name": self.idex_name(), "created": created, "drawdoo": doc.name});
-        let _ = fs::write(path, serde_json::to_string_pretty(&m).unwrap_or_default());
+        let created = old.map(|m| m.created).unwrap_or(doc.created);
+        let _ = dfile::write_idex(&self.idex, &dfile::Idex { format: dfile::IDEX_FORMAT, name: self.idex_name(), created, drawdoo: doc.name.clone() });
     }
 
     pub fn load(&self, path: &Path) -> Result<(Doc, Vec<Op>), String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let doc: Doc = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut ops = Vec::new();
-        let folder = path.parent().unwrap_or(&self.idex);
-        if let Ok(t) = fs::read_to_string(folder.join(format!("{}.ops.jsonl", doc.name))) {
-            for line in t.lines() {
-                if let Ok(op) = serde_json::from_str::<Op>(line) {
-                    ops.push(op);
-                }
-            }
-        }
-        Ok((doc, ops))
+        dfile::load(path)
     }
 
     /// One more than the highest drawdoo number ever given (kept in .last-drawdoo-number).
@@ -267,26 +236,13 @@ impl Store {
         self.ensure_idex(doc)?;
         let new = history.unflushed();
         if !new.is_empty() {
-            let mut f = fs::OpenOptions::new().create(true).append(true).open(self.ops_path(&doc.name)).map_err(|e| e.to_string())?;
-            let mut buf = String::new();
-            for op in new {
-                buf.push_str(&serde_json::to_string(op).map_err(|e| e.to_string())?);
-                buf.push('\n');
-            }
-            f.write_all(buf.as_bytes()).map_err(|e| e.to_string())?;
+            dfile::append_log(&self.ops_path(&doc.name), new)?;
             history.mark_flushed();
         }
-        let snap = drawdoo_core::describe::snapshot(doc, targets);
-        let text = serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?;
-        let path = self.snapshot_path(&doc.name);
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-        if let Err(e) = fs::rename(&tmp, &path) {
-            // Another program holds the snapshot open: write it in place (readers that share writing see it).
-            let _ = fs::remove_file(&tmp);
-            fs::write(&path, &text).map_err(|e2| format!("{e}; {e2}"))?;
-        }
-        Ok(())
+        // The snapshot with what each object looks like, for the AI reading it (draw-core writes it as any
+        // snapshot: a temporary file moved over the old one, or in place when another program holds it open).
+        let snap = drawdoo_edit::describe::snapshot(doc, targets);
+        dfile::write_json(&self.snapshot_path(&doc.name), &snap)
     }
 
     /// Insert / Space+N: the drawdoo's new name, made safe for Windows and not taken in its idex.

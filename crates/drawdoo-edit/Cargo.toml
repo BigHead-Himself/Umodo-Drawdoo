@@ -1,0 +1,11 @@
+[package]
+name = "drawdoo-edit"
+description = "Drawdoo's editing: geometry, hit testing, gestures, undo and redo, looks and descriptions, on the drawdoo data of draw-core (Umodo-Core). No operating-system code and no drawing library."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+draw-core.workspace = true
+serde.workspace = true
+serde_json = "1"

@@ -1,9 +1,9 @@
 //! Round 2 of the point-on-curve branch: curvature or roundness, handles and ticks, sticky bars, mirror,
 //! paste in place, comments (`crates/drawdoo/POINT_ON_CURVE.md`).
 
-use drawdoo_core::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
-use drawdoo_core::geom::v;
-use drawdoo_core::model::{Doc, Space};
+use drawdoo_edit::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
+use drawdoo_edit::geom::v;
+use drawdoo_edit::model::{Doc, ObjectExt, PointExt, Space};
 
 fn ed() -> Editor {
     let doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
@@ -108,7 +108,7 @@ fn rectangles_start_sharp_so_the_wheel_rounds_them_and_curvature_and_roundness_e
 
 #[test]
 fn the_curvature_stops_at_zero_on_its_way_across_and_tiny_values_are_zero() {
-    use drawdoo_core::model::{snap_curvature, step_curvature};
+    use drawdoo_edit::model::{snap_curvature, step_curvature};
     assert_eq!(step_curvature(0.05, -0.1), 0.0);
     assert_eq!(step_curvature(0.0, -0.1), -0.1);
     assert_eq!(step_curvature(-0.03, 0.1), 0.0);
@@ -431,7 +431,7 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
     // Tab held: its combinations only.
     key(&mut e, vk::TAB, true);
     let t = e.tips_now();
-    assert!(t.iter().all(|x| x.keys.contains(&drawdoo_core::tips::TipKey::Key("Tab"))), "{t:?}");
+    assert!(t.iter().all(|x| x.keys.contains(&drawdoo_edit::tips::TipKey::Key("Tab"))), "{t:?}");
     key(&mut e, vk::TAB, false);
     // Creating: an Lmouse click ends it.
     mv(&mut e, 900.0, 300.0);
@@ -459,7 +459,7 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
 /// handles. Its handles show; the next change to the object takes that roundness away.
 #[test]
 fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change() {
-    let o: drawdoo_core::model::Object = serde_json::from_str(include_str!("no_handle_square.json")).unwrap();
+    let o: drawdoo_edit::model::Object = serde_json::from_str(include_str!("no_handle_square.json")).unwrap();
     let mut doc = Doc::new(1, "No handle visible".into(), 0, Space::default());
     doc.ids.next_object = 10;
     doc.ids.next_point = 100;
@@ -490,7 +490,7 @@ fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change(
 /// polygon-6 of the user's "No handle visible" drawdoo, its handles automatic: a pinched closed shape
 /// (every point at curvature -1), point 50 smooth instead (curvature 0.8) when `smooth_50`.
 fn pinched_polygon(smooth_50: bool) -> Editor {
-    let mut o: drawdoo_core::model::Object = serde_json::from_str(include_str!("pinched_polygon.json")).unwrap();
+    let mut o: drawdoo_edit::model::Object = serde_json::from_str(include_str!("pinched_polygon.json")).unwrap();
     assert!(o.points.iter().all(|p| p.curvature == -1.0 && p.handles.is_none()));
     if smooth_50 {
         o.points.iter_mut().find(|p| p.id == 50).unwrap().curvature = 0.8;
@@ -507,14 +507,14 @@ fn pinched_polygon(smooth_50: bool) -> Editor {
 }
 
 /// Point `id`'s handle tips (incoming, outgoing) and its index.
-fn tips(e: &Editor, id: u64) -> (usize, (drawdoo_core::geom::V, drawdoo_core::geom::V)) {
+fn tips(e: &Editor, id: u64) -> (usize, (drawdoo_edit::geom::V, drawdoo_edit::geom::V)) {
     let o = &e.doc.objects[0];
     let i = o.points.iter().position(|p| p.id == id).unwrap();
-    (i, drawdoo_core::geom::handle_points(&o.gpts(), o.is_closed_shape())[i])
+    (i, drawdoo_edit::geom::handle_points(&o.gpts(), o.is_closed_shape())[i])
 }
 
 /// A handle's tip dragged by `by` with Lmouse (the handles shown with a LWin tap).
-fn drag_tip(e: &mut Editor, near: drawdoo_core::geom::V, tip: drawdoo_core::geom::V, by: drawdoo_core::geom::V) {
+fn drag_tip(e: &mut Editor, near: drawdoo_edit::geom::V, tip: drawdoo_edit::geom::V, by: drawdoo_edit::geom::V) {
     mv(e, near.x + 25.0, near.y + 25.0);
     if !e.show_handles {
         tap(e, vk::LWIN);
@@ -535,7 +535,7 @@ fn an_automatic_handle_dragged_at_a_pinched_corner_leaves_the_other_where_it_was
     // Point 52, the bottom spike.
     let (i, (hin, hout)) = tips(&e, 52);
     let p = e.doc.objects[0].points[i].p();
-    assert!(!drawdoo_core::geom::in_line(p, hin, hout), "a pinch: {hin:?} {hout:?} around {p:?}");
+    assert!(!drawdoo_edit::geom::in_line(p, hin, hout), "a pinch: {hin:?} {hout:?} around {p:?}");
     // The longer handle dragged, square to itself.
     let (side, tip) = if hout.dist(p) >= hin.dist(p) { (1, hout) } else { (0, hin) };
     let other = if side == 1 { hin } else { hout };
@@ -566,7 +566,7 @@ fn an_automatic_handle_dragged_at_a_smooth_point_turns_the_other_with_it() {
     let mut e = pinched_polygon(true);
     let (i, (hin, hout)) = tips(&e, 50);
     let p = e.doc.objects[0].points[i].p();
-    assert!(drawdoo_core::geom::in_line(p, hin, hout), "smooth: {hin:?} {hout:?} around {p:?}");
+    assert!(drawdoo_edit::geom::in_line(p, hin, hout), "smooth: {hin:?} {hout:?} around {p:?}");
     let by = (hout - p).norm().perp() * 25.0;
     drag_tip(&mut e, p, hout, by);
     let h = e.doc.objects[0].points[i].handles.expect("set by hand");
@@ -574,5 +574,5 @@ fn an_automatic_handle_dragged_at_a_smooth_point_turns_the_other_with_it() {
     let (_, (hin2, hout2)) = tips(&e, 50);
     assert!(hout2.dist(hout + by) < 1e-6, "{:?} -> {hout2:?}", hout + by);
     assert!((hin2.dist(p) - hin.dist(p)).abs() < 1e-6, "the other keeps its length");
-    assert!(drawdoo_core::geom::in_line(p, hin2, hout2) && hin2.dist(hin) > 1.0, "and turns with it: {hin:?} -> {hin2:?}");
+    assert!(drawdoo_edit::geom::in_line(p, hin2, hout2) && hin2.dist(hin) > 1.0, "and turns with it: {hin:?} -> {hin2:?}");
 }

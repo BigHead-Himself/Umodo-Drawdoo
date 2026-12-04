@@ -1,13 +1,17 @@
 # Drawdoo
 
 Draw points, lines, arrows, rectangles, ellipses and free-hand lines over the screen, with the keyboard and mouse,
-saved as files an AI can read. Mindoo's recodoos use it now (a drawing is pointing made lasting); Curator and Ideator
-will host `drawdoo-core` later. Built 2026-11-29 from the plan `C:\WORKSPACE\N-ALL\UMOD\Drawdoo.md` and the decisions
-in `Drawdoo - evaluation.md` beside it.
+saved as files an AI can read. Mindoo's recodoos use it now (a drawing is pointing made lasting); other apps read
+and write drawdoos through draw-core. Built 2026-11-29 from the plan `C:\WORKSPACE\N-ALL\UMOD\Drawdoo.md` and the
+decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own process), in its own repository
+(Umodo-Drawdoo) since 2026-12-03; before, `crates/drawdoo` and `crates/drawdoo-core` of the Umodo repository.
 
-- `crates/drawdoo-core`: the model, history, geometry, every gesture, the derived fields. No Windows code, no Skia.
+- draw-core (the Umodo-Core repository, `crates/draw-core`, pinned to a release in `Cargo.toml`): the drawdoo data,
+  its log and its files, the minimum any app needs to read and write drawdoos. A Umodo core service.
+- `crates/drawdoo-edit` (was `drawdoo-core`): how they are drawn and edited by hand: geometry, every gesture, undo and
+  redo, the looks, the derived fields. No Windows code, no Skia.
 - `crates/drawdoo`: the Windows program (hooks, see-through windows, Skia drawing, files, UI Automation lookups).
-- `tools/drawdoo-install.ps1`: builds it (release) and installs it as `%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe`,
+- `install.ps1`: builds it (release) and installs it as `%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe`,
   where AutoHotkey starts it. `tools/drawdoo-feasibility`: the tests that came before it.
 
 ## Turning it on and off (AutoHotkey, Master AHK V1.ahk)
@@ -332,8 +336,8 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test -p drawdoo-core                       # the model, geometry, glitch pixels, scribbles, every gesture (95 tests)
-pwsh -File tools\drawdoo-install.ps1             # release build, install, restart
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (131 tests)
+pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
 

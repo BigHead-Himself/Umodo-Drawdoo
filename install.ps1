@@ -1,10 +1,11 @@
 # Builds Drawdoo (release) and installs it where AutoHotkey starts it: %LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe.
 # A running Drawdoo is asked to quit first (command 9; it saves), and started again afterwards (through WMI, so it
 # outlives the shell that ran this).
-#   pwsh -File tools\drawdoo-install.ps1 [-NoBuild] [-NoStart]
+#   pwsh -File install.ps1 [-NoBuild] [-NoStart]   (in the Umodo-Drawdoo repository; until 2026-12-03 tools\drawdoo-install.ps1
+#   in the Umodo repository)
 param([switch]$NoBuild, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent
+$root = $PSScriptRoot
 $dest = Join-Path $env:LOCALAPPDATA 'Umodo\Drawdoo'
 if (-not $NoBuild) {
     Push-Location $root
@@ -21,6 +22,7 @@ if ($was) {
     for ($i = 0; $i -lt 50 -and [DD.U]::FindWindowW('Drawdoo', [IntPtr]::Zero) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
 }
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item (Join-Path $root 'target\release\drawdoo.exe') (Join-Path $dest 'drawdoo.exe') -Force
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+Copy-Item (Join-Path $target 'release\drawdoo.exe') (Join-Path $dest 'drawdoo.exe') -Force
 Write-Host "Installed $(Join-Path $dest 'drawdoo.exe')"
 if (-not $NoStart) { [void](Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"' + (Join-Path $dest 'drawdoo.exe') + '"' }) }

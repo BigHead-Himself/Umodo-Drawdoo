@@ -32,7 +32,7 @@
 //! again on each activation, when AutoHotkey says hello after a reload, and
 //! every few seconds while active.
 
-use drawdoo_core::editor::Btn;
+use drawdoo_edit::editor::Btn;
 use std::collections::HashSet;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;

@@ -5,7 +5,7 @@
 //! be used as any other window; its owner is a small window brought to the
 //! front first, so the dialog does not open behind the program in front.
 
-use drawdoo_core::editor::Dialog;
+use drawdoo_edit::editor::Dialog;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use windows::Win32::Foundation::HWND;

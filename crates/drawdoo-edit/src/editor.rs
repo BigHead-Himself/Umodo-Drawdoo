@@ -20,7 +20,7 @@
 //! its end while the values go on moving.
 
 use crate::geom::{self, GPt, Handles, Sample, V, v};
-use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, Point};
+use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt};
 use crate::ops::{self, History, Op};
 use crate::stored::{self, Make};
 use crate::tips;

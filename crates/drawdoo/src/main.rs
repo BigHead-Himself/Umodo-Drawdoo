@@ -33,8 +33,8 @@ mod store;
 mod sys;
 mod targets;
 
-use drawdoo_core::editor::{self as ed, Art, Effect, Editor, Input, Ui};
-use drawdoo_core::model::{Monitor, Space};
+use drawdoo_edit::editor::{self as ed, Art, Effect, Editor, Input, Ui};
+use drawdoo_edit::model::{Monitor, PointExt, Space};
 use layers::{Layer, Painter};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -725,7 +725,7 @@ impl App {
     }
 
     /// Shows a drawdoo of the open idex (after `leave_current` and the store's idex set).
-    fn show_doc(&mut self, doc: drawdoo_core::model::Doc, ops: Vec<drawdoo_core::ops::Op>) {
+    fn show_doc(&mut self, doc: drawdoo_edit::model::Doc, ops: Vec<drawdoo_edit::ops::Op>) {
         self.editor.replace_doc(doc, ops);
         self.editor.idex_name = self.store.idex_name();
         self.renderer.base = self.store.idex.clone();
@@ -918,7 +918,7 @@ impl App {
             match self.store.add_picture(f, &self.editor.doc) {
                 Ok(rel) => {
                     let c = self.editor.cursor;
-                    self.editor.cursor = drawdoo_core::geom::v(c.x + k, c.y + k);
+                    self.editor.cursor = drawdoo_edit::geom::v(c.x + k, c.y + k);
                     self.editor.add_picture(rel, w, h, Some(f.display().to_string()), false);
                     self.editor.cursor = c;
                     k += 24.0 * self.editor.scale;
@@ -961,7 +961,7 @@ impl App {
         if geo.samples.len() < 3 {
             return;
         }
-        let b = drawdoo_core::geom::bounds(&geo.samples);
+        let b = drawdoo_edit::geom::bounds(&geo.samples);
         let d = self.desktop;
         let (x0, y0) = ((b[0].floor() as i32).max(d[0]), (b[1].floor() as i32).max(d[1]));
         let (x1, y1) = ((b[2].ceil() as i32).min(d[2]), (b[3].ceil() as i32).min(d[3]));
@@ -974,7 +974,7 @@ impl App {
             self.editor.toast("Could not take the screenshot", 2000);
             return;
         };
-        let rect = matches!(o.kind, drawdoo_core::model::Kind::Rectangle | drawdoo_core::model::Kind::Square | drawdoo_core::model::Kind::Picture) && o.points.len() == 4;
+        let rect = matches!(o.kind, drawdoo_edit::model::Kind::Rectangle | drawdoo_edit::model::Kind::Square | drawdoo_edit::model::Kind::Picture) && o.points.len() == 4;
         if !rect {
             // Outside the shape: see-through (each row's spans inside the outline, even-odd).
             let poly: Vec<(f64, f64)> = geo.samples.iter().map(|s| (s.p.x - x0 as f64, s.p.y - y0 as f64)).collect();
@@ -1002,7 +1002,7 @@ impl App {
         self.editor.now = sys::now_ms();
         match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
             Ok(rel) => {
-                self.editor.grabbed(id, rel, w as u32, h as u32, drawdoo_core::geom::v(x0 as f64, y0 as f64));
+                self.editor.grabbed(id, rel, w as u32, h as u32, drawdoo_edit::geom::v(x0 as f64, y0 as f64));
                 self.effects();
                 self.force_render();
             }
@@ -1018,7 +1018,7 @@ impl App {
         if geo.samples.len() < 3 {
             return;
         }
-        let b = drawdoo_core::geom::bounds(&geo.samples);
+        let b = drawdoo_edit::geom::bounds(&geo.samples);
         let (x0, y0) = (b[0].floor(), b[1].floor());
         let (w, h) = (((b[2].ceil() - x0) as i32).max(1), ((b[3].ceil() - y0) as i32).max(1));
         let Some(mut surface) = skia_safe::surfaces::raster_n32_premul((w, h)) else { return };
@@ -1039,7 +1039,7 @@ impl App {
         self.editor.now = sys::now_ms();
         match self.store.add_picture_bytes(data.as_bytes(), &stem, &self.editor.doc) {
             Ok(rel) => {
-                self.editor.baked(id, rel, w as u32, h as u32, drawdoo_core::geom::v(x0, y0));
+                self.editor.baked(id, rel, w as u32, h as u32, drawdoo_edit::geom::v(x0, y0));
                 self.effects();
                 self.force_render();
             }
@@ -1464,7 +1464,7 @@ impl App {
         self.renderer.retain(&live);
 
         // Unselected points near the pointer (not over a menu or in batch mode), for both layers.
-        let near: Vec<(u64, drawdoo_core::geom::V, f64)> =
+        let near: Vec<(u64, drawdoo_edit::geom::V, f64)> =
             if self.active && e.batch.is_none() { e.near_points().into_iter().filter(|(id, _, _)| e.doc.locate(*id).is_some_and(|(oi, _)| !dynamic.contains(&e.doc.objects[oi].id))).collect() } else { Vec::new() };
 
         // The drawing layer: shown in recordings. A recodoo recording gets plain strokes.
@@ -1485,8 +1485,8 @@ impl App {
             let key = e.draw_version.wrapping_mul(16) + art_code * 4 + (strokes as u64) * 2 + self.active as u64;
             let mut dyn_rect: Option<[f64; 4]> = None;
             // The room round the points: the selected ones' in the base, the near ones' on top.
-            let mut base_room: Vec<(drawdoo_core::geom::V, f64)> = Vec::new();
-            let mut dyn_room: Vec<(drawdoo_core::geom::V, f64)> = Vec::new();
+            let mut base_room: Vec<(drawdoo_edit::geom::V, f64)> = Vec::new();
+            let mut dyn_room: Vec<(drawdoo_edit::geom::V, f64)> = Vec::new();
             if room {
                 for o in &e.doc.objects {
                     let is_dyn = dynamic.contains(&o.id);
@@ -1513,7 +1513,7 @@ impl App {
             if strokes {
                 let m = match art {
                     Art::Glitch => render::art_margin(s),
-                    Art::Scribbles => drawdoo_core::scribble::margin(s),
+                    Art::Scribbles => drawdoo_edit::scribble::margin(s),
                     Art::None => 3.0 * s,
                 };
                 for id in &dynamic {
@@ -1582,7 +1582,7 @@ impl App {
             // The base keeps its paths cached; the gesture's own objects change every frame anyway.
             let dyn_irect = dyn_rect.map(to_layer);
             {
-                let mut objs: Vec<&drawdoo_core::model::Object> = Vec::new();
+                let mut objs: Vec<&drawdoo_edit::model::Object> = Vec::new();
                 if strokes {
                     for id in &dynamic {
                         if let Some(o) = e.doc.get(*id) {
@@ -1719,7 +1719,7 @@ impl App {
         let draw_base = |c: &Canvas| {
             c.save();
             c.translate((-lx, -ly));
-            let still: Vec<(u64, drawdoo_core::geom::V, u64, drawdoo_core::geom::V, bool)> = links.iter().copied().filter(|l| !dynamic.contains(&l.0) && !dynamic.contains(&l.2)).collect();
+            let still: Vec<(u64, drawdoo_edit::geom::V, u64, drawdoo_edit::geom::V, bool)> = links.iter().copied().filter(|l| !dynamic.contains(&l.0) && !dynamic.contains(&l.2)).collect();
             render::parent_links(c, &still, None, s);
             for o in &e.doc.objects {
                 if !dynamic.contains(&o.id) && !over.contains(&o.id) {
@@ -1804,7 +1804,7 @@ impl App {
         }
         let s = self.editor.scale;
         let tips = self.editor.tips_now();
-        let layout = render::tips_layout(&tips, r, drawdoo_core::tips::LINES, s);
+        let layout = render::tips_layout(&tips, r, drawdoo_edit::tips::LINES, s);
         let more = layout.more();
         self.editor.tips_more = more;
         let c = self.editor.cursor;
@@ -1932,7 +1932,7 @@ fn key_code(name: &str) -> Option<u16> {
 /// how many show, whether "More on cheat sheet" comes; with how often the context is expected, the share of
 /// the time "More" shows for each line count.
 fn tips_report(s: f64) -> String {
-    use drawdoo_core::tips::{ctx::*, tips_for};
+    use drawdoo_edit::tips::{ctx::*, tips_for};
     // (name, context, held keys, how much of the time it is expected to be the context).
     let cases: &[(&str, u64, &[&str], f64)] = &[
         ("idle, nothing", IDLE, &[], 10.0),
@@ -2227,9 +2227,9 @@ fn describe(path: &Path, until: Option<i64>, out: &Path) -> Result<usize, String
     let store = store::Store { idex: dir.clone(), dir };
     let (mut doc, ops) = store.load(path)?;
     let until = until.unwrap_or(i64::MAX);
-    let n = drawdoo_core::ops::rewind(&mut doc, &ops, until);
-    let targets = drawdoo_core::ops::targets_until(&ops, until);
-    let mut snap = drawdoo_core::describe::snapshot(&doc, &targets);
+    let n = drawdoo_edit::ops::rewind(&mut doc, &ops, until);
+    let targets = drawdoo_edit::ops::targets_until(&ops, until);
+    let mut snap = drawdoo_edit::describe::snapshot(&doc, &targets);
     snap["as_of"] = json!(until);
     snap["operations_taken_back"] = json!(n);
     std::fs::write(out, serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

@@ -153,7 +153,7 @@ Status marks: [ ] to do, [~] partly, [x] done (with the commit).
 
 ## Round 2 (user, 2026-12-02, persist-m): 24 changes
 
-Install for live testing: `pwsh -File tools/drawdoo-install.ps1` (release build, copied to LOCALAPPDATA/Umodo/Drawdoo).
+Install for live testing: `pwsh -File install.ps1` (until 2026-12-03 `tools/drawdoo-install.ps1`) (release build, copied to LOCALAPPDATA/Umodo/Drawdoo).
 
 1. [x] Roundness changed -> curvature 0, curvature changed -> roundness 0 (`Point::set_round`, `set_curvature`,
        `step_curvature` in model.rs, used by every setter: wheel, bars, ticks, menus, vkC0 copies). D/S/G start at

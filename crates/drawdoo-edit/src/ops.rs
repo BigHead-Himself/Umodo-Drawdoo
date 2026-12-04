@@ -4,100 +4,13 @@
 //! layer order when it changed and, for drags and free-hand lines, the path of
 //! the pointer. Undo and redo are operations too ("undo" of op 41), so the log
 //! also tells what was taken back.
+//!
+//! The records and the log's file are draw-core's (`draw_core::ops`,
+//! re-exported here); the undo and redo stacks are Drawdoo's.
+
+pub use draw_core::ops::*;
 
 use crate::model::{Doc, Id, Object};
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Change {
-    pub id: Id,
-    pub before: Option<Object>,
-    pub after: Option<Object>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Op {
-    pub seq: u64,
-    pub t: i64,
-    /// drew, extended, inserted, moved, deleted-points, deleted-segments,
-    /// curvature, thickness, rotated, scaled, colour, layer, renamed, arrow,
-    /// closed, joined, pasted, aligned, copied-curvature, copied-thickness,
-    /// copied-colour; undo, redo; targets (what an object points at, found
-    /// after it was drawn); file (renamed, opened).
-    pub action: String,
-    /// In words, for a reader: "drew circle-4".
-    pub note: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changes: Vec<Change>,
-    /// The layer order (bottom first) before and after, when it changed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub order: Option<[Vec<Id>; 2]>,
-    /// The pointer during the gesture: x, y, ms since its start.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub path: Vec<[f64; 3]>,
-    /// For undo and redo: the operation taken back or done again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub of: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<serde_json::Value>,
-}
-
-impl Op {
-    pub fn is_edit(&self) -> bool {
-        !matches!(self.action.as_str(), "undo" | "redo" | "targets" | "file")
-    }
-}
-
-/// The diff between the objects before and after a gesture.
-pub fn diff(before: &[Object], after: &[Object]) -> (Vec<Change>, Option<[Vec<Id>; 2]>) {
-    let mut changes = Vec::new();
-    for b in before {
-        match after.iter().find(|a| a.id == b.id) {
-            Some(a) if a == b => {}
-            Some(a) => changes.push(Change { id: b.id, before: Some(b.clone()), after: Some(a.clone()) }),
-            None => changes.push(Change { id: b.id, before: Some(b.clone()), after: None }),
-        }
-    }
-    for a in after {
-        if !before.iter().any(|b| b.id == a.id) {
-            changes.push(Change { id: a.id, before: None, after: Some(a.clone()) });
-        }
-    }
-    let ob: Vec<Id> = before.iter().map(|o| o.id).collect();
-    let oa: Vec<Id> = after.iter().map(|o| o.id).collect();
-    let order = (ob != oa).then_some([ob, oa]);
-    (changes, order)
-}
-
-/// The file as it was at time `until` (Unix ms): the operations after it
-/// taken back, newest first. Returns how many were taken back.
-pub fn rewind(doc: &mut Doc, ops: &[Op], until: i64) -> usize {
-    let mut n = 0;
-    for op in ops.iter().rev() {
-        if op.t <= until {
-            break;
-        }
-        if !op.changes.is_empty() || op.order.is_some() {
-            let back: Vec<(Id, Option<Object>)> = op.changes.iter().map(|c| (c.id, c.before.clone())).collect();
-            doc.apply(&back, op.order.as_ref().map(|o| o[0].as_slice()));
-            n += 1;
-        }
-    }
-    n
-}
-
-/// What each object pointed at by time `until`: the latest "targets" operation for it.
-pub fn targets_until(ops: &[Op], until: i64) -> std::collections::HashMap<Id, serde_json::Value> {
-    let mut out = std::collections::HashMap::new();
-    for op in ops.iter().filter(|o| o.action == "targets" && o.t <= until) {
-        if let Some(d) = &op.data {
-            if let (Some(id), Some(t)) = (d.get("object").and_then(|x| x.as_u64()), d.get("targets")) {
-                out.insert(id, t.clone());
-            }
-        }
-    }
-    out
-}
 
 /// The log of the open file and its undo and redo stacks.
 #[derive(Clone, Debug, Default)]
