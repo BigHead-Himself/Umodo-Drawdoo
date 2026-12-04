@@ -475,6 +475,53 @@ LWin/LAlt (alone) and Ctrl (axis) as before. Unit-tested (round-2 tests: the pin
 Decision taken without asking: on a smooth point the other handle still turns with the dragged one (no jump there
 either, and the point stays smooth).
 
+## Twelfth round (2026-12-03/04, persist-m, branch fix-pictures-capslock-d-snip): recodoo 00007
+
+Issues #1-#5 of BigHead-Himself/Umodo-Drawdoo.
+- **Pictures no longer crash Drawdoo** (#2): skia-safe 0.157's `Vertices::new_copy` asserts that the colours are as
+  many as the positions, and `render.rs` passed none for the textured fan of every picture (CapsLock & p, Ctrl+V, F3
+  import: all of them panicked). The fan is built with `vertices::Builder` (texture coordinates, no colours). Test:
+  `render::tests::a_picture_is_drawn_with_skia_in_every_mode` (it panicked the same way with the old call). Live: a
+  screen picture (command 23), the PNG that crashed it imported (replay), Ctrl+V of a bitmap and of two picture files
+  copied as files (replays in a test data folder, the clipboard put back afterwards).
+- **The CapsLock keys** (#3): d = the screen as a picture under everything (command 23, was p), f = on / off (was d),
+  h = hide / show, peek while on (was f), p no longer Drawdoo's, g as before. Master AHK V1 and Functions AHK V1
+  (`DD_Peek` waits for h), Blender AHK - First's CapsLock & h commented ("Commented for implementing Drawdoo.") and
+  its CapsLock & p back; Blender AHK - Integration is not loaded anywhere, left alone. Backups in
+  `Other AHK\![Discard Line]` (2026-12-03 22-34-29-994, 2026-12-04 01-21-06-150). README, cheat sheet, tips bar,
+  comments.
+- **Every object's menu** (#4): "Aspect ratio: locked / free" (L) and "Parent new objects here" (P), as pictures have
+  (theirs stay in the picture's own settings and keep a / h). draw-core 0.2.0 (`Object.parent_here`,
+  `Object.lock_aspect`, `Picture.pinned`; Umodo-Core branch `draw-core-object-options`), pinned by rev in Cargo.toml.
+  A locked shape dragged by some of its points is scaled from the opposite side of its bounds (`fix_aspect`).
+  While a menu is open the hooks take every key (L and H are not keys Drawdoo otherwise uses).
+- **The snip** (#5): LWin & RButton (AutoHotkey `DD_Snip`: command 24 as the RButton goes down, 25 when it is let go),
+  see README "Snip and pins". Pins are pinned pictures of the open drawdoo; while Drawdoo is off they keep it on only
+  where they are (a third layer, "Drawdoo pins", with an alpha-1 veil over them; `hooks::set_constrained`).
+  Tested live with marked input: the snip (RButton held, and after a click an Lmouse drag), a pin dragged, a corner
+  dragged (scaled, ratio kept), a click beside a pin reaching the window under it, the menu's Delete it, Esc over a
+  pin and CapsLock & h's command, LWin+RButton on a pin. Found live and fixed: after a pin was dragged its points
+  stayed selected, so a corner then dragged the whole pin (now a pin's gesture lets its points go, and a pin's corner
+  is always dragged alone); AutoHotkey swallows the RButton, so Windows never says it is held (hence command 25); a
+  pin's target was Drawdoo's own pins window.
+
+Decisions taken without asking:
+- CapsLock & d while Drawdoo is on adds a new screen picture to the open drawdoo (as CapsLock & p did); with only
+  pins on it starts a new idex, as when off.
+- "Parent new objects here" on an object: new objects drawn inside a closed shape's outline, or within 16 px of an
+  open one's bounds, become its children (the topmost such object; else the topmost picture with it on). Shapes start
+  with the aspect ratio free; pictures keep their defaults.
+- Pins live in the open drawdoo (no separate store, no new idex); opening another drawdoo leaves them with theirs.
+  No "copy to clipboard" choice. A pin goes with its menu's "Delete it"; Esc over a pin hides the drawings and the
+  pins. Keys go to a pin only after a click on it (until a click elsewhere), so typing elsewhere is never taken.
+  The snip's corners are always sharp. While Drawdoo is fully on, LWin+RButton stays its own (selected points sharp).
+- The draw-core change is not merged into Umodo-Core's main nor tagged (that would be a release): merge
+  `draw-core-object-options`, tag `draw-core-v0.2.0`, then pin the tag instead of the rev.
+
+Not tested live: the real LWin+RButton and CapsLock keys pressed by hand (their AutoHotkey lines are in place and
+AutoHotkey was reloaded; the commands themselves were tested), a snip across two screens, a pin on a screen scaled
+other than 100 %.
+
 ## Next
 
 
