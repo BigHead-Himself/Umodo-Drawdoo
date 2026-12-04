@@ -11,6 +11,7 @@
 //! - `ops`: the history as operations with the objects before and after (draw-core's records), undo and redo.
 //! - `editor`: every key and gesture of the plan (`N-ALL\UMOD\Drawdoo.md`),
 //!   fed with input events, giving back what to show and what the host must do.
+//! - `capture`: what recordings, the magnifier and snips show of Drawdoo and Mindoo (F6).
 //! - `describe`: what an object looks like, in words, for the AI reading it.
 //! - `glitch`: the glitch look's pixels (F5: flat-colour boxes with glitches).
 //! - `scribble`: the scribbles look's pencil strokes (F6).
@@ -19,6 +20,7 @@
 //! Coordinates are physical screen pixels (or the pixels of an image, later);
 //! sizes from the plan are full-HD pixels, multiplied by the screen's scale.
 
+pub mod capture;
 pub mod describe;
 pub mod editor;
 pub mod geom;

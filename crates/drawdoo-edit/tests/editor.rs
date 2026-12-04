@@ -876,16 +876,78 @@ fn shift_x_keeps_a_free_line_smooth() {
 }
 
 #[test]
-fn f5_and_f6_switch_the_art_and_f4_the_colour_of_new_objects() {
+fn f5_is_a_menu_of_the_looks() {
     let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
     let v0 = e.draw_version;
     tap(&mut e, vk::F5);
+    assert!(e.menu_open());
+    tap(&mut e, vk::G);
     assert_eq!(e.art, Art::Glitch);
     assert!(e.draw_version > v0);
-    tap(&mut e, vk::F6);
+    assert!(!e.menu_open());
+    tap(&mut e, vk::F5);
+    tap(&mut e, vk::S);
     assert_eq!(e.art, Art::Scribbles);
-    tap(&mut e, vk::F6);
+    // F5 again closes it, nothing changed.
+    tap(&mut e, vk::F5);
+    tap(&mut e, vk::F5);
+    assert!(!e.menu_open());
+    assert_eq!(e.art, Art::Scribbles);
+    tap(&mut e, vk::F5);
+    tap(&mut e, vk::D);
     assert_eq!(e.art, Art::None);
+}
+
+fn capture_item(e: &Editor, key: char) -> (String, bool) {
+    match &e.ui {
+        Ui::Context(cm) => cm.menu.items.iter().find(|it| it.key == key && !it.header).map(|it| (it.label.clone(), it.enabled)).expect("the item"),
+        _ => panic!("F6's menu is not open"),
+    }
+}
+
+#[test]
+fn f6_switches_what_recordings_the_magnifier_and_snips_show() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    tap(&mut e, vk::F6);
+    assert!(e.menu_open());
+    assert!(e.effects.contains(&Effect::QueryMindoo));
+    // Sections nest: the items under Recorded are two levels deep, after a title one level deep.
+    if let Ui::Context(cm) = &e.ui {
+        let i = cm.menu.items.iter().position(|it| it.header && it.label == "Recorded").unwrap();
+        assert_eq!(cm.menu.items[i].level, 1);
+        assert_eq!((cm.menu.items[i + 1].key, cm.menu.items[i + 1].level), ('q', 2));
+    }
+    // Mindoo isn't running: its item is greyed.
+    assert!(!capture_item(&e, '1').1);
+    e.effects.clear();
+    // W: widgets recorded; the menu stays, the host is told.
+    tap(&mut e, vk::W);
+    assert!(e.capture.rec_widgets && e.menu_open());
+    assert!(e.effects.contains(&Effect::CaptureChanged));
+    assert_eq!(capture_item(&e, 'w').0, "Widgets: On");
+    // Objects are recorded, so the magnifier shows them whatever its own switch says.
+    assert_eq!(capture_item(&e, 'a'), ("Objects: On (recorded)".to_string(), false));
+    // Mindoo answers: running, not recorded; 1 records it.
+    e.set_mindoo(Some(false));
+    assert_eq!(capture_item(&e, '1'), ("Record Mindoo: Off".to_string(), true));
+    e.effects.clear();
+    tap(&mut e, vk::K1);
+    assert!(e.effects.contains(&Effect::MindooRecorded(true)));
+    assert_eq!(e.mindoo, Some(true));
+    // 2: Drawdoo out of everything; what is under it is greyed and can't be switched.
+    tap(&mut e, vk::K2);
+    assert!(!e.capture.record);
+    assert!(!capture_item(&e, 'q').1);
+    tap(&mut e, vk::Q);
+    assert!(e.capture.rec_objects);
+    tap(&mut e, vk::K2);
+    tap(&mut e, vk::Z);
+    assert!(e.capture.snip_objects);
+    // F6 again closes it.
+    tap(&mut e, vk::F6);
+    assert!(!e.menu_open());
 }
 
 #[test]

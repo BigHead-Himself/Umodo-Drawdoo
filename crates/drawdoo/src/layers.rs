@@ -177,6 +177,12 @@ impl Layer {
         self.shown
     }
 
+    /// Where the next `update` puts the window (its top left corner on the desktop).
+    pub fn move_to(&mut self, x: i32, y: i32) {
+        self.x = x;
+        self.y = y;
+    }
+
     pub fn set_click_through(&self, on: bool) {
         unsafe {
             let ex = W::GetWindowLongPtrW(self.hwnd, W::GWL_EXSTYLE) as u32;

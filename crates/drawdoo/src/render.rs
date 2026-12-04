@@ -979,6 +979,21 @@ pub fn menu(c: &Canvas, m: &Menu, cursor: V, screen: [f64; 4], s: f64) {
     }
     for it in &m.items {
         let row = r4(it.rect);
+        // Sections (F6's menu): each level indented; a section's title small and dim, with a rule after it.
+        let indent = (drawdoo_edit::editor::MENU_INDENT * it.level as f64) as f32 * s32;
+        if it.header {
+            let x = row.left + 8.0 * s32 + indent.max(0.0) - drawdoo_edit::editor::MENU_INDENT as f32 * s32 * 0.5;
+            let col = if it.enabled { ACCENT } else { DIM };
+            text(c, &it.label, x, row.bottom - 6.5 * s32, 12.0 * s32, col, true);
+            let tw = text_w(&it.label, 12.0 * s32, true);
+            let mut rule = paint(if it.enabled { rgba(0.55, 0.57, 0.62, 0.35) } else { rgba(0.55, 0.57, 0.62, 0.18) });
+            rule.set_style(PaintStyle::Stroke);
+            rule.set_stroke_width(1.0 * s32);
+            let y = row.bottom - 10.5 * s32;
+            c.draw_line((x + tw + 8.0 * s32, y), (row.right - 8.0 * s32, y), &rule);
+            continue;
+        }
+        let row = Rect::from_ltrb(row.left + indent, row.top, row.right, row.bottom);
         let hover = cursor.x >= it.rect[0] && cursor.x < it.rect[0] + it.rect[2] && cursor.y >= it.rect[1] && cursor.y < it.rect[1] + it.rect[3];
         if hover && it.enabled {
             c.draw_round_rect(row, 5.0 * s32, 5.0 * s32, &paint(HOVER));
@@ -1283,25 +1298,27 @@ pub fn menu_tip_rect(m: &Menu, s: f64) -> [f64; 4] {
 /// F1's magnifier: the copy of the screen under it (`px`, `n` x `n` RGBA centred on the pixel `at`) drawn
 /// `zoom` times larger round that pixel, in a circle `d` across; the pixel under the pointer framed. Its
 /// pixels stay square from 2 times on (precision), smooth below.
-pub fn magnifier(c: &Canvas, px: &[u8], n: i32, at: (i32, i32), zoom: f64, d: f64, s: f64) {
+pub fn magnifier(c: &Canvas, px: &[u8], n: i32, centre: (f64, f64), zoom: f64, d: f64, s: f64) {
     let s32 = s as f32;
     let info = ImageInfo::new((n, n), skia_safe::ColorType::RGBA8888, skia_safe::AlphaType::Opaque, None);
     let Some(img) = images::raster_from_data(&info, Data::new_copy(px), n as usize * 4) else { return };
     let (z, r) = (zoom as f32, (d / 2.0) as f32);
-    let (cx, cy) = (at.0 as f32 + 0.5, at.1 as f32 + 0.5);
+    let (cx, cy) = (centre.0 as f32, centre.1 as f32);
+    // The copy is drawn centred on `centre` (the pointer's pixel there): on the pointer, or beside it.
     let circle = Rect::from_ltrb(cx - r, cy - r, cx + r, cy + r);
     let mut shadow = paint(rgba(0.0, 0.0, 0.0, 0.45));
     shadow.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, 6.0 * s32, None));
     c.draw_circle((cx, cy + 2.0 * s32), r, &shadow);
     c.save();
     c.clip_rrect(RRect::new_oval(circle), None, true);
-    // Screen x maps to at + (x - at) * zoom: the copy's left edge (at - n/2) lands at at - (n/2) * zoom.
+    // Screen x maps to centre + (x - at) * zoom: the copy's left edge (at - n/2) lands at centre - (n/2) * zoom.
     let half = (n / 2) as f32;
-    let dst = Rect::from_xywh(at.0 as f32 - half * z, at.1 as f32 - half * z, n as f32 * z, n as f32 * z);
+    let (ox, oy) = (cx - 0.5, cy - 0.5);
+    let dst = Rect::from_xywh(ox - half * z, oy - half * z, n as f32 * z, n as f32 * z);
     let filter = if zoom >= 2.0 { skia_safe::FilterMode::Nearest } else { skia_safe::FilterMode::Linear };
     c.draw_image_rect_with_sampling_options(&img, None, dst, SamplingOptions::new(filter, skia_safe::MipmapMode::None), &Paint::default());
     // The pixel under the pointer, framed black and white (it shows on any colour).
-    let pix = Rect::from_xywh(at.0 as f32, at.1 as f32, z, z);
+    let pix = Rect::from_xywh(ox, oy, z, z);
     let mut outer = paint(rgba(0.0, 0.0, 0.0, 0.85));
     outer.set_style(PaintStyle::Stroke);
     outer.set_stroke_width(2.0 * s32);
@@ -1321,10 +1338,23 @@ pub fn magnifier(c: &Canvas, px: &[u8], n: i32, at: (i32, i32), zoom: f64, d: f6
     c.draw_circle((cx, cy), r - 1.5 * s32, &ring2);
 }
 
-/// Where the magnifier is drawn (its shadow included).
-pub fn magnifier_rect(at: (i32, i32), d: f64, s: f64) -> [f64; 4] {
+/// Where the magnifier is drawn (its shadow included), around its centre.
+pub fn magnifier_rect(centre: (f64, f64), d: f64, s: f64) -> [f64; 4] {
     let r = d / 2.0 + 10.0 * s;
-    [at.0 as f64 - r, at.1 as f64 - r, at.0 as f64 + r, at.1 as f64 + r + 4.0 * s]
+    [centre.0 - r, centre.1 - r, centre.0 + r, centre.1 + r + 4.0 * s]
+}
+
+/// The magnifier's centre beside the pointer (while it is recorded): diagonally off it, so its disc stays clear of
+/// the `n` x `n` square it copies; up and right first, else another corner that keeps it on the screen.
+pub fn magnifier_beside(at: (i32, i32), n: i32, d: f64, screen: [f64; 4], s: f64) -> (f64, f64) {
+    let r = d / 2.0;
+    // The disc misses the square when its centre is this far along both axes from the square's corner.
+    let k = n as f64 / 2.0 + r / std::f64::consts::SQRT_2 + 10.0 * s;
+    let (px, py) = (at.0 as f64 + 0.5, at.1 as f64 + 0.5);
+    let room = r + 12.0 * s;
+    let fits = |c: (f64, f64)| c.0 - room >= screen[0] && c.0 + room <= screen[2] && c.1 - room >= screen[1] && c.1 + room <= screen[3];
+    let ways = [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    ways.iter().map(|(dx, dy)| (px + dx * k, py + dy * k)).find(|c| fits(*c)).unwrap_or((px + k, py - k))
 }
 
 /// One row of a menu: hover band, key box, label.

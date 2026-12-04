@@ -158,6 +158,12 @@ pub enum Effect {
     RenameIdex(String),
     /// Insert: the file gets this name (the host renames it, then calls `file_renamed`).
     RenameFile(String),
+    /// F6's menu changed `capture`: the host puts its windows in or out of recordings and keeps the settings.
+    CaptureChanged,
+    /// F6's menu: Mindoo's widgets in screen recordings (true) or not; the host tells Mindoo.
+    MindooRecorded(bool),
+    /// F6's menu opened: the host asks Mindoo whether it runs and is recorded, and calls `set_mindoo`.
+    QueryMindoo,
 }
 
 /// What F3's menu asks the host to do through a Windows dialog.
@@ -465,8 +471,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Alt+T", "The objects with a selected point lose their parent and their children"),
     ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
     ("F4", "Settings of new objects: 1 the active object's as its kind's defaults, 2 as every kind's, 3 its kind copies the previous one of its kind (on/off), 4 every kind copies the previous object of any kind (on/off), the colour's variation, R reset"),
-    ("F5", "Glitch pixels instead of smooth strokes (again: smooth)"),
-    ("F6", "Scribbles: a pencil sketch instead of smooth strokes (again: smooth)"),
+    ("F5", "The looks: D default (smooth strokes), G glitch pixels, S scribbles (a pencil sketch)"),
+    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording"),
     ("#", "Selecting"),
     ("Ctrl+Lmouse", "On a point: add it to the selection, or take it out"),
     ("Shift+Lmouse", "On a point: add the points from the active one to it (the shorter way round); the others stay selected"),
@@ -546,7 +552,7 @@ pub struct PopupView {
     pub label: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuItem {
     pub key: char,
     /// Short: its name and its state ("Clip (on)", "Aspect ratio: locked"), a short key hint at most.
@@ -555,13 +561,41 @@ pub struct MenuItem {
     pub rect: [f64; 4],
     /// What it does, shown while the pointer is over it (empty: nothing to add).
     pub tip: String,
+    /// Its depth in the menu's sections (0: the top; F6's menu nests two deep), shown as an indent.
+    pub level: u8,
+    /// A section's title: no key, never chosen; the items under it are a level deeper.
+    pub header: bool,
 }
 
-/// A menu item before it is laid out: its key, label, whether it can be chosen, and its tooltip.
-type Item = (char, String, bool, String);
+/// A menu's indent per section level (px at 100 %), and its width in characters when sizing the menu.
+pub const MENU_INDENT: f64 = 14.0;
+const MENU_INDENT_CHARS: usize = 2;
+/// A section title's row height (px at 100 %); items are 28.
+pub const MENU_HEADER_H: f64 = 22.0;
+
+/// A menu item before it is laid out: its key, label, whether it can be chosen, its tooltip, its level, and
+/// whether it is a section's title.
+struct Item {
+    key: char,
+    label: String,
+    enabled: bool,
+    tip: String,
+    level: u8,
+    header: bool,
+}
 
 fn item(key: char, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
-    (key, label.into(), enabled, tip.into())
+    Item { key, label: label.into(), enabled, tip: tip.into(), level: 0, header: false }
+}
+
+/// An item in a section (`level` deep).
+fn sub_item(level: u8, key: char, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
+    Item { level, ..item(key, label, enabled, tip) }
+}
+
+/// A section's title: the items after it, a level deeper, belong to it.
+fn section(level: u8, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
+    Item { level, header: true, ..item('\0', label, enabled, tip) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -725,6 +759,10 @@ pub enum MenuKind {
     Tick,
     /// Space+M: mirror the selected points.
     Mirror,
+    /// F5: the artistic look (smooth strokes, glitch pixels, scribbles).
+    Art,
+    /// F6: what recordings, the magnifier and snips show (`capture`).
+    Capture,
 }
 
 /// RButton's menu (a quick click): what can be done with the object under the pointer, or, on the empty
@@ -1145,6 +1183,10 @@ pub struct Editor {
     pub loupe: Option<Loupe>,
     /// F1's magnifier.
     pub mag: Magnifier,
+    /// F6: what screen recordings, the magnifier and snips show of Drawdoo and of Mindoo.
+    pub capture: crate::capture::Capture,
+    /// Mindoo, as the host last heard: None not running, else whether its widgets are in recordings.
+    pub mindoo: Option<bool>,
     /// 4 switched the corners during the gesture (for its note).
     even_used: bool,
     /// The colour panel's padlock (S, V and A locked), kept between panels.
@@ -1283,6 +1325,8 @@ impl Editor {
             defaults,
             loupe: None,
             mag: Magnifier::default(),
+            capture: crate::capture::Capture::default(),
+            mindoo: None,
             even_used: false,
             color_locked: true,
             wheel_mode: None,
@@ -1480,9 +1524,9 @@ impl Editor {
             self.dirty = true;
             self.toast(
                 match art {
-                    Art::Glitch => "Glitch pixels (F5 again: smooth strokes)",
-                    Art::Scribbles => "Scribbles: a pencil sketch (F6 again: smooth strokes)",
-                    Art::None => "Smooth strokes (F5: glitch pixels, F6: scribbles)",
+                    Art::Glitch => "Glitch pixels (F5: the looks)",
+                    Art::Scribbles => "Scribbles: a pencil sketch (F5: the looks)",
+                    Art::None => "Smooth strokes (F5: the looks)",
                 },
                 1600,
             );
@@ -3694,13 +3738,11 @@ impl Editor {
             L::F2 => self.open_rename(false),
             L::F3 => self.open_menu(MenuKind::File, None, self.cursor),
             L::F4 => self.open_defaults_panel(None),
-            L::F5 => {
-                let a = if self.art == Art::Glitch { Art::None } else { Art::Glitch };
-                self.set_art(a);
-            }
+            // 2026-12-04: F5 a menu of the looks, F6 a menu of what recordings, the magnifier and snips show.
+            L::F5 => self.open_menu(MenuKind::Art, None, self.cursor),
             L::F6 => {
-                let a = if self.art == Art::Scribbles { Art::None } else { Art::Scribbles };
-                self.set_art(a);
+                self.effects.push(Effect::QueryMindoo);
+                self.open_menu(MenuKind::Capture, None, self.cursor);
             }
             _ => {}
         }
@@ -6462,6 +6504,18 @@ impl Editor {
         let mut labels: Vec<Item> = Vec::new();
         let title;
         let on_off = |b: bool| if b { "On" } else { "Off" };
+        if kind == MenuKind::Art {
+            title = "Look (F5)".into();
+            let now = |a: Art| if self.art == a { " (on)" } else { "" };
+            let rec = " While a recodoo records, recordings get smooth strokes; the look comes back when it ends.";
+            labels.push(item('d', format!("Default{}", now(Art::None)), true, format!("Smooth strokes, as drawn.{rec}")));
+            labels.push(item('g', format!("Glitch{}", now(Art::Glitch)), true, format!("The drawing as glitchy flat-colour pixels.{rec}")));
+            labels.push(item('s', format!("Scribbles{}", now(Art::Scribbles)), true, format!("The drawing as a pencil sketch.{rec}")));
+            return self.show_menu(kind, title, labels, target, p);
+        }
+        if kind == MenuKind::Capture {
+            return self.open_capture_menu(p);
+        }
         if kind == MenuKind::File {
             title = format!("Idex {}", self.idex_name);
             labels.push(item('o', "Open an idex...", true, "Another idex (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
@@ -6596,14 +6650,24 @@ impl Editor {
 
     fn show_menu(&mut self, kind: MenuKind, title: String, labels: Vec<Item>, target: Option<Id>, p: V) {
         let s = self.scale;
-        // As wide as its longest label (about 7.4 px a character at 13.5 px), the title's, or 220 px.
-        let chars = labels.iter().map(|l| l.1.chars().count()).max().unwrap_or(0).max(title.chars().count() * 8 / 7);
-        let w = ((chars as f64 * 7.4 + 64.0).clamp(220.0, 420.0)) * s;
-        let (ih, head) = (28.0 * s, 34.0 * s);
-        let h = head + ih * labels.len() as f64 + 8.0 * s;
+        // As wide as its longest label (about 7.4 px a character at 13.5 px, plus its indent), the title's, or
+        // 220 px.
+        let chars = labels.iter().map(|l| l.label.chars().count() + MENU_INDENT_CHARS * l.level as usize).max().unwrap_or(0).max(title.chars().count() * 8 / 7);
+        let w = ((chars as f64 * 7.4 + 64.0).clamp(220.0, 460.0)) * s;
+        let (ih, hh, head) = (28.0 * s, MENU_HEADER_H * s, 34.0 * s);
+        let h = head + labels.iter().map(|l| if l.header { hh } else { ih }).sum::<f64>() + 8.0 * s;
         let x = (p.x + 4.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (p.y + 4.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        let items = labels.into_iter().enumerate().map(|(i, (key, label, enabled, tip))| MenuItem { key, label, enabled, rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih], tip }).collect();
+        let mut top = y + head;
+        let items = labels
+            .into_iter()
+            .map(|l| {
+                let rh = if l.header { hh } else { ih };
+                let it = MenuItem { key: l.key, label: l.label, enabled: l.enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, rh], tip: l.tip, level: l.level, header: l.header };
+                top += rh;
+                it
+            })
+            .collect();
         self.ui = Ui::Context(ContextMenu { kind, menu: Menu { title, rect: [x, y, w, h], items }, target, pt: self.menu_pt.take(), at: p });
         self.hint = None;
         self.hover_pt = None;
@@ -6624,10 +6688,16 @@ impl Editor {
                 }
                 cm.menu.items.iter().position(|it| in_rect(it.rect, c))
             }
-            Main::Key(k) => cm.menu.items.iter().position(|it| it.key.to_ascii_uppercase() as u16 == k),
+            // F5 / F6 again: their menu closes.
+            Main::Key(k) if (k == vk::F5 && cm.kind == MenuKind::Art) || (k == vk::F6 && cm.kind == MenuKind::Capture) => {
+                self.ui = Ui::None;
+                self.dirty = true;
+                return;
+            }
+            Main::Key(k) => cm.menu.items.iter().position(|it| !it.header && it.key.to_ascii_uppercase() as u16 == k),
         };
         let Some(i) = choice else { return };
-        if !cm.menu.items[i].enabled {
+        if !cm.menu.items[i].enabled || cm.menu.items[i].header {
             return;
         }
         self.ui = Ui::None;
@@ -6683,7 +6753,112 @@ impl Editor {
                 }
             }
             MenuKind::Picture => self.picture_action(key, cm.target, cm.at),
+            MenuKind::Art => self.set_art(match key {
+                'g' => Art::Glitch,
+                's' => Art::Scribbles,
+                _ => Art::None,
+            }),
+            MenuKind::Capture => {
+                self.capture_action(key);
+                // The menu stays, its switch turned.
+                self.open_capture_menu(cm.at);
+            }
         }
+    }
+
+    /// F6's menu: what screen recordings (every recorder: Mindoo's, OBS...), F1's magnifier and the snips show,
+    /// in sections as the settings nest (2026-12-04, the user's list). Keys go by rows of the keyboard: 1 2 the
+    /// two programs, Q W E what is recorded, A S D what the magnifier shows, Z X C V what is snipped.
+    fn open_capture_menu(&mut self, p: V) {
+        let c = self.capture;
+        let mut labels: Vec<Item> = Vec::new();
+        let on_off = |b: bool| if b { "On" } else { "Off" };
+        let mindoo = self.mindoo;
+        let dd = c.record;
+        let now = " Switches take effect at once, even in the middle of a recording; what was recorded stays as it was.";
+        match mindoo {
+            Some(r) => labels.push(item('1', format!("Record Mindoo: {}", on_off(r)), true, format!("Mindoo's widgets (its menu, the recodoo widget, its tooltips) in screen recordings: Mindoo's own and every other program's.{now}"))),
+            None => labels.push(item('1', "Record Mindoo (not running)", false, "Mindoo's widgets in screen recordings: Mindoo isn't running.")),
+        }
+        labels.push(item('2', format!("Record Drawdoo: {}", on_off(dd)), true, format!("Drawdoo in screen recordings, the magnifier and snips. Off: in none of them (everything below greyed).{now}")));
+        labels.push(section(1, "Recorded", dd, "What screen recordings show of Drawdoo (every recorder: Mindoo's, OBS...)."));
+        labels.push(sub_item(2, 'q', format!("Objects: {}", on_off(c.rec_objects)), dd, format!("The drawing.{now}")));
+        labels.push(sub_item(2, 'w', format!("Widgets: {}", on_off(c.rec_widgets)), dd, format!("Points, handles, menus, toasts, names, comments, parenting lines, the tips bar and the cheat sheet, as they show on the screen (hidden ones stay hidden).{now}")));
+        labels.push(sub_item(2, 'e', format!("Magnifier: {}", on_off(c.rec_magnifier)), dd, format!("F1's magnifier. Recorded, it sits beside the pointer rather than on it (on it, it would magnify itself).{now}")));
+        labels.push(section(1, "Magnifier shows", dd, "What F1's magnifier shows over the screen it copies. It copies the screen as recordings see it, so what is recorded is always in it."));
+        let mag = |bit: usize, own: bool, what: &str| -> (String, bool) {
+            match c.mag_forced(bit, mindoo) {
+                Some(v) if bit == 6 && mindoo.is_none() => (format!("{what}: {} (not running)", on_off(v)), false),
+                Some(v) => (format!("{what}: {} ({})", on_off(v), if v { "recorded" } else { "not recorded" }), false),
+                None => (format!("{what}: {}", on_off(own)), true),
+            }
+        };
+        let (l, free) = mag(4, c.mag_objects, "Objects");
+        labels.push(sub_item(2, 'a', l, dd && free, "Drawdoo's drawing in the magnifier. While objects are recorded they are in the screen it copies, so they always show."));
+        let (l, free) = mag(5, c.mag_widgets, "Widgets");
+        labels.push(sub_item(2, 's', l, dd && free, "Drawdoo's widgets in the magnifier. While widgets are recorded they are in the screen it copies, so they always show."));
+        let (l, _) = mag(6, c.mag_mindoo, "Mindoo widgets");
+        labels.push(sub_item(2, 'd', l, false, "Mindoo's widgets in the magnifier: as Record Mindoo says. Windows can't take a recorded window out of the screen the magnifier copies, nor copy a window left out of recordings."));
+        labels.push(section(1, "Snipped", dd, "What a snip (LWin+Rmouse) takes besides the screen. For the moment of the snip Drawdoo's windows (and, if needed, Mindoo's) step out of or into the screen copy: a recording may miss or catch them for that instant."));
+        labels.push(sub_item(2, 'z', format!("Objects: {}", on_off(c.snip_objects)), dd, "Drawdoo's drawing under the snip (the snip's own frame never)."));
+        labels.push(sub_item(2, 'x', format!("Widgets: {}", on_off(c.snip_widgets)), dd, "Drawdoo's widgets under the snip, as they show."));
+        labels.push(sub_item(2, 'c', format!("Magnifier: {}", on_off(c.snip_magnifier)), dd, "F1's magnifier, if it is on and over the snip."));
+        match mindoo {
+            Some(_) => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {}", on_off(c.snip_mindoo)), dd, "Mindoo's widgets under the snip.")),
+            None => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {} (not running)", on_off(c.snip_mindoo)), false, "Mindoo's widgets under the snip: Mindoo isn't running.")),
+        }
+        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips (F6)".into(), labels, None, p);
+    }
+
+    /// One of F6's switches (by its key).
+    fn capture_action(&mut self, key: char) {
+        let bit = match key {
+            '1' => {
+                if let Some(r) = self.mindoo {
+                    self.mindoo = Some(!r);
+                    self.effects.push(Effect::MindooRecorded(!r));
+                }
+                return;
+            }
+            '2' => 0,
+            'q' => 1,
+            'w' => 2,
+            'e' => 3,
+            'a' => 4,
+            's' => 5,
+            'd' => 6,
+            'z' => 7,
+            'x' => 8,
+            'c' => 9,
+            'v' => 10,
+            _ => return,
+        };
+        self.capture.toggle(bit);
+        self.effects.push(Effect::CaptureChanged);
+        self.dirty = true;
+    }
+
+    /// The host's answer to `QueryMindoo` (or news from Mindoo): F6's menu shows it.
+    pub fn set_mindoo(&mut self, m: Option<bool>) {
+        if self.mindoo != m {
+            self.mindoo = m;
+            self.refresh_capture_menu();
+        }
+    }
+
+    /// F6's menu, if open, shows the settings as they are now (Mindoo changed them).
+    pub fn refresh_capture_menu(&mut self) {
+        if let Ui::Context(cm) = &self.ui {
+            if cm.kind == MenuKind::Capture {
+                let at = cm.at;
+                self.open_capture_menu(at);
+            }
+        }
+    }
+
+    /// The snip's rectangle while the host takes its picture (between the click and `grabbed`).
+    pub fn snip_taking(&self) -> Option<Id> {
+        self.snip_obj
     }
 
     /// Makes `t` the object things are done to: its point nearest `at` active (its points all selected
@@ -6892,6 +7067,7 @@ impl Editor {
                     _ => has_active && others,
                 },
                 rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih],
+                ..Default::default()
             })
             .collect();
         self.ui = Ui::Align(Menu { title: "Align".into(), rect: [x, y, w, h], items });
@@ -7301,7 +7477,7 @@ impl Editor {
         let armed = matches!(&self.ui, Ui::Defaults(p) if p.armed);
         let y0 = y + head;
         let onoff = |b: bool| if b { "On" } else { "Off" };
-        let item = |key: char, label: String, enabled: bool, top: f64| MenuItem { key, label, enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, ih], tip: String::new() };
+        let item = |key: char, label: String, enabled: bool, top: f64| MenuItem { key, label, enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, ih], tip: String::new(), ..Default::default() };
         let one = match kind {
             Some(Group::Point) => "Active object as the default for its kind (points keep no settings)".to_string(),
             Some(g) => format!("Active object as the default for {}", g.words()),

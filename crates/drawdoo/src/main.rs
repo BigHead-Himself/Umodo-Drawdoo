@@ -22,6 +22,9 @@
 //! emergency key (Ctrl+Shift+Alt+PrintScreen).
 //! State bits: 1 active, 2 visible, 4 peeking, 8 has objects, 16 glitch, 32 names,
 //! 64 scribbles, 128 plain strokes shown for a recording.
+//! 30 (2026-12-04) what recordings, the magnifier and snips show (drawdoo_edit::capture; F6's menu): lParam =
+//! mask << 16 | values over the 11 bits of `capture::BITS`; answered at once with all 11 as they are now, and bit 15
+//! (mask 0: only asks). Mindoo's recodoo menu uses it; any program may.
 //!
 //! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
 //! [--replay SCRIPT --shots DIR]`.
@@ -65,6 +68,33 @@ thread_local! {
     static BITS: Cell<u32> = const { Cell::new(0) };
     /// A recodoo records until this Unix ms (command 20 pushes it on, 21 ends it).
     static REC_UNTIL: Cell<i64> = const { Cell::new(0) };
+    /// What recordings, the magnifier and snips show (`capture::Capture::bits`), for command 30's answer.
+    static CAP_BITS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Mindoo's daemon window (its commands: message 0x8531), the test one for a test Drawdoo.
+fn mindoo_window() -> F::HWND {
+    let name = wide(if TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) { "S2T_Daemon_Test" } else { "S2T_Daemon" });
+    unsafe { W::FindWindowW(name.as_ptr(), null()) }
+}
+
+/// A command to Mindoo, waited for (200 ms at most): its answer, None when Mindoo isn't running or didn't answer.
+/// 30 its widgets in recordings (lParam 1) or not (0); 31 whether they are (answer: 1 running, 2 recorded);
+/// 33 for a snip: its widgets in the screen copy (1), out of it (2), as set (0).
+fn mindoo_cmd(cmd: usize, lparam: isize) -> Option<usize> {
+    let h = mindoo_window();
+    if h.is_null() {
+        return None;
+    }
+    let mut res: usize = 0;
+    let ok = unsafe { W::SendMessageTimeoutW(h, 0x8531, cmd, lparam, W::SMTO_ABORTIFHUNG, 200, &mut res) };
+    (ok != 0).then_some(res)
+}
+
+/// Mindoo: None not running (or an older Mindoo, which doesn't know command 31), else whether its widgets are
+/// in screen recordings.
+fn mindoo_recorded() -> Option<bool> {
+    mindoo_cmd(31, 0).filter(|r| r & 1 != 0).map(|r| r & 2 != 0)
 }
 
 /// The eyedropper's loupe: this many pixels across.
@@ -296,6 +326,20 @@ unsafe extern "system" fn msg_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, l
             if wparam == 10 {
                 return BITS.with(|b| b.get()) as F::LRESULT;
             }
+            if wparam == 30 {
+                // What recordings, the magnifier and snips show: set (the masked bits), applied next; the answer
+                // is all of them as they are now.
+                let (mask, values) = (((lparam as u64) >> 16) as u32 & 0x7FF, lparam as u32 & 0x7FF);
+                let now = CAP_BITS.with(|b| b.get());
+                let new = (now & !mask) | (values & mask);
+                if new != now {
+                    CAP_BITS.with(|b| b.set(new));
+                    CMDS.with(|c| c.borrow_mut().push_back((30, new as isize)));
+                    unsafe { W::PostMessageW(hwnd, W::WM_NULL, 0, 0) };
+                }
+                // (Bit 15: the answer of a Drawdoo that knows command 30; older ones answer 0.)
+                return (new | 0x8000) as F::LRESULT;
+            }
             if wparam == 20 || wparam == 21 {
                 // A recodoo's capture: plain strokes while it records (answered at once, drawn next).
                 let was = recording_now();
@@ -393,7 +437,7 @@ struct App {
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
     /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines, the tips
     /// bar): prefs.json.
-    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64)),
+    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64), drawdoo_edit::capture::Capture),
     /// The tips bar's own window (over the taskbar, along the bottom of the screen under the pointer), and
     /// what it shows (drawn again when that changes).
     tips_layer: Option<Layer>,
@@ -416,6 +460,14 @@ struct App {
     /// taken (taken again as the pointer moves, and every `MAG_REFRESH` for what changes under it).
     mag_shot: Option<(i32, (i32, i32), Vec<u8>)>,
     mag_at: Instant,
+    /// The magnifier's own window (in or out of recordings by itself: F6), its size, and where it is drawn
+    /// (its centre: on the pointer, or beside it while recorded).
+    mag_layer: Option<Layer>,
+    /// An object left out of both layers for a moment (the snip's own frame while its picture is taken).
+    hide_obj: Option<u64>,
+    /// While a snip that opened a new snip idex is drawn: the drawing window's pixels as they were before (the
+    /// drawing that was open stays on the screen, and in the snip if F6 says so).
+    snip_backdrop: Option<Vec<u8>>,
 }
 
 /// How often the magnifier's copy of the screen is taken again while the pointer stands still.
@@ -423,6 +475,21 @@ const MAG_REFRESH: Duration = Duration::from_millis(40);
 
 fn screen_space(screens: &[sys::Screen], desktop: [i32; 4]) -> Space {
     Space { kind: "screen".into(), desktop, monitors: screens.iter().map(|s| Monitor { rect: s.rect, work: s.work, scale: s.scale, primary: s.primary }).collect() }
+}
+
+/// The names (Tab+N) and comments (Tab+C) of these objects, on the editing window (widgets, 2026-12-04).
+fn render_labels(c: &Canvas, e: &Editor, objs: &[&drawdoo_edit::model::Object], s: f64) {
+    for o in objs {
+        if let Some(g) = e.geo(o.id) {
+            let b = e.screen_of(o);
+            if e.name_shown(o) {
+                render::name_label(c, o, g, s, b);
+            }
+            if e.comments_shown(o) {
+                render::comment_labels(c, o, g, s, b);
+            }
+        }
+    }
 }
 
 fn rect_union(a: Option<[f64; 4]>, b: [f64; 4]) -> Option<[f64; 4]> {
@@ -479,10 +546,15 @@ impl App {
         if let Ok(m) = serde_json::from_value::<ed::Magnifier>(prefs["magnifier"].clone()) {
             editor.mag = m.clamped();
         }
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom));
+        if let Ok(c) = serde_json::from_value::<drawdoo_edit::capture::Capture>(prefs["capture"].clone()) {
+            editor.capture = c;
+        }
+        CAP_BITS.with(|b| b.set(editor.capture.bits()));
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom), editor.capture);
         let store_idex = store.idex.clone();
-        let draw = Layer::new("Drawdoo", desktop, true, false)?;
-        let edit = Layer::new("Drawdoo editing", desktop, true, true)?;
+        let cap = editor.capture;
+        let draw = Layer::new("Drawdoo", desktop, true, !cap.objects_recorded())?;
+        let edit = Layer::new("Drawdoo editing", desktop, true, !cap.widgets_recorded())?;
         let pins = Layer::new("Drawdoo pins", desktop, false, true)?;
         let (w, h) = (draw.w, draw.h);
         let msg_hwnd = message_window();
@@ -529,6 +601,9 @@ impl App {
             snip_back: None,
             mag_shot: None,
             mag_at: Instant::now(),
+            mag_layer: None,
+            hide_obj: None,
+            snip_backdrop: None,
         })
     }
 
@@ -548,7 +623,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom));
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom), e.capture);
         if now == self.views {
             return;
         }
@@ -561,7 +636,10 @@ impl App {
         if now.3 != self.views.3 {
             self.event("defaults", json!({"defaults": now.3}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}});
+        if now.7 != self.views.7 {
+            self.event("capture", json!({"capture": now.7}));
+        }
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}, "capture": now.7});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -619,7 +697,7 @@ impl App {
             "path": path.map(|p| p.display().to_string()), "dir": self.store.dir.display().to_string(),
             "events": self.store.dir.join("events.jsonl").display().to_string(),
             "objects": d.objects.len(), "t": sys::now_ms(), "artistic": art != Art::None, "art": art.word(), "names": self.editor.names,
-            "recording": self.rec_shown, "vary": self.editor.defaults.vary,
+            "recording": self.rec_shown, "vary": self.editor.defaults.vary, "capture": self.editor.capture, "capture_bits": self.editor.capture.bits(),
             "idex": self.store.idex_name(), "idex_path": self.store.idex.display().to_string(),
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
@@ -643,7 +721,8 @@ impl App {
         self.screens = sys::screens();
         if desktop != self.desktop {
             self.desktop = desktop;
-            match (Layer::new("Drawdoo", desktop, !self.active || self.constrained || self.replay, false), Layer::new("Drawdoo editing", desktop, true, true)) {
+            let cap = self.editor.capture;
+            match (Layer::new("Drawdoo", desktop, !self.active || self.constrained || self.replay, !cap.objects_recorded()), Layer::new("Drawdoo editing", desktop, true, !cap.widgets_recorded())) {
                 (Ok(d), Ok(e)) => {
                     self.draw = d;
                     self.edit = e;
@@ -877,6 +956,11 @@ impl App {
             if self.snip_back.is_none() {
                 self.snip_back = Some(self.store.idex.clone());
             }
+            // The drawing on the screen stays there while the snip is drawn (the drawing window's picture as it was),
+            // so a snip can hold it (F6: Snipped, Objects).
+            if self.draw.shown() && !self.editor.doc.objects.is_empty() && self.snip_backdrop.is_none() {
+                self.snip_backdrop = Some(self.draw.pixels().to_vec());
+            }
             self.leave_current();
             self.store.new_snip_idex();
             let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
@@ -886,7 +970,8 @@ impl App {
         if !self.active {
             self.enter_constrained();
         }
-        let (x, y) = sys::cursor();
+        // (A replay's snip starts where its script's pointer is.)
+        let (x, y) = if self.replay { (self.editor.cursor.x as i32, self.editor.cursor.y as i32) } else { sys::cursor() };
         self.update_screen_at(x, y);
         self.editor.now = sys::now_ms();
         self.editor.input(Input::Move { x: x as f64, y: y as f64 });
@@ -1151,15 +1236,90 @@ impl App {
         }
     }
 
-    /// The screen under the editing layers in a rectangle of the desktop: RGBA, w x h.
+    /// Every window of Drawdoo's in or out of screen recordings as F6 says (`capture`).
+    fn apply_capture(&mut self) {
+        let c = self.editor.capture;
+        sys::exclude_from_capture(self.draw.hwnd, !c.objects_recorded());
+        sys::exclude_from_capture(self.edit.hwnd, !c.widgets_recorded());
+        if let Some(t) = &self.tips_layer {
+            sys::exclude_from_capture(t.hwnd, !c.widgets_recorded());
+        }
+        if let Some(m) = &self.mag_layer {
+            sys::exclude_from_capture(m.hwnd, !c.magnifier_recorded());
+        }
+        CAP_BITS.with(|b| b.set(c.bits()));
+    }
+
+    /// The screen without any of Drawdoo's windows in a rectangle of the desktop: RGBA, w x h. They step out of the
+    /// screen copy for that moment (a recording misses the recorded ones for it), then back as F6 says.
+    /// (Until 2026-12-04 the drawing and editing windows came back *into* every copy after it: the editing marks
+    /// were in recordings after the first G or snip.)
     fn capture_under(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
-        sys::exclude_from_capture(self.draw.hwnd, true);
-        sys::exclude_from_capture(self.edit.hwnd, true);
+        self.capture_with(x, y, w, h, None)
+    }
+
+    /// `capture_under`, with Mindoo's widgets in (`mindoo` Some(true)) or out of (Some(false)) the copy for that
+    /// moment when that isn't how they are already.
+    fn capture_with(&mut self, x: i32, y: i32, w: i32, h: i32, mindoo: Option<bool>) -> Option<Vec<u8>> {
+        for hw in [Some(self.draw.hwnd), Some(self.edit.hwnd), self.tips_layer.as_ref().map(|l| l.hwnd), self.mag_layer.as_ref().map(|l| l.hwnd)].into_iter().flatten() {
+            sys::exclude_from_capture(hw, true);
+        }
+        let asked = match (mindoo, mindoo_recorded()) {
+            (Some(want), Some(now)) if want != now => mindoo_cmd(33, if want { 1 } else { 2 }).is_some(),
+            _ => false,
+        };
         std::thread::sleep(Duration::from_millis(80));
         let shot = sys::capture_rgba(x, y, w, h);
-        sys::exclude_from_capture(self.draw.hwnd, false);
-        sys::exclude_from_capture(self.edit.hwnd, false);
+        if asked {
+            mindoo_cmd(33, 0);
+        }
+        self.apply_capture();
         shot
+    }
+
+    /// Drawdoo's own windows' pixels (premultiplied BGRA, as shown) over `rgba` (straight RGBA, opaque: a copy
+    /// of the screen at desktop `x`, `y`, `w` x `h`), the windows chosen: the drawing, the widgets (the editing
+    /// window and the tips bar), the magnifier, in their order on the screen.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_layers(&mut self, rgba: &mut [u8], x: i32, y: i32, w: i32, h: i32, objects: bool, widgets: bool, magnifier: bool) {
+        let mut layers: Vec<&mut Layer> = Vec::new();
+        if objects && self.draw.shown() {
+            layers.push(&mut self.draw);
+        }
+        if widgets && self.edit.shown() {
+            layers.push(&mut self.edit);
+        }
+        if widgets {
+            if let Some(t) = self.tips_layer.as_mut().filter(|t| t.shown()) {
+                layers.push(t);
+            }
+        }
+        if magnifier {
+            if let Some(m) = self.mag_layer.as_mut().filter(|m| m.shown()) {
+                layers.push(m);
+            }
+        }
+        for l in layers {
+            let (lx, ly, lw, lh) = (l.x, l.y, l.w, l.h);
+            let px = l.pixels();
+            let (x0, y0) = (x.max(lx), y.max(ly));
+            let (x1, y1) = ((x + w).min(lx + lw), (y + h).min(ly + lh));
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let s = (((yy - ly) * lw + (xx - lx)) * 4) as usize;
+                    let a = px[s + 3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let d = (((yy - y) * w + (xx - x)) * 4) as usize;
+                    let inv = 255 - a;
+                    // BGRA premultiplied over RGBA: out = src + dst * (1 - a).
+                    rgba[d] = (px[s + 2] as u32 + (rgba[d] as u32 * inv + 127) / 255).min(255) as u8;
+                    rgba[d + 1] = (px[s + 1] as u32 + (rgba[d + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                    rgba[d + 2] = (px[s] as u32 + (rgba[d + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                }
+            }
+        }
     }
 
     /// G, Space+G: the screen under an object (without the drawdoo) becomes its picture; outside a shape
@@ -1179,7 +1339,9 @@ impl App {
             self.editor.toast("Too small to make a picture of", 1200);
             return;
         }
-        let Some(mut rgba) = self.capture_under(x0, y0, w, h) else {
+        let snip = self.editor.snip_taking() == Some(id);
+        let shot = if snip { self.snip_capture(id, x0, y0, w, h) } else { self.capture_under(x0, y0, w, h) };
+        let Some(mut rgba) = shot else {
             self.editor.toast("Could not take the screenshot", 2000);
             return;
         };
@@ -1217,6 +1379,24 @@ impl App {
             }
             Err(e) => self.editor.toast(format!("Could not save the picture: {e}"), 2500),
         }
+    }
+
+    /// The snip's picture: the screen under it with what F6 says a snip holds (Drawdoo's objects, widgets,
+    /// magnifier, Mindoo's widgets), its own frame never.
+    fn snip_capture(&mut self, id: u64, x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+        let c = self.editor.capture;
+        // The frame and its marks out of both windows first (they would be in the picture).
+        self.hide_obj = Some(id);
+        self.editor.dirty = true;
+        self.render();
+        let mindoo = mindoo_recorded().map(|_| c.snip_mindoo());
+        let mut shot = self.capture_with(x, y, w, h, mindoo);
+        if let Some(px) = shot.as_mut() {
+            self.composite_layers(px, x, y, w, h, c.snip_objects(), c.snip_widgets(), c.snip_magnifier());
+        }
+        self.hide_obj = None;
+        self.editor.dirty = true;
+        shot
     }
 
     /// A picture switched to Clip: what shows of it (mirrored tiles or edge pixels too), drawn into a new
@@ -1281,11 +1461,8 @@ impl App {
             self.activate();
         }
         let d = self.desktop;
-        // The drawing window is left out of the shot (on the screen it stays as it is).
-        sys::exclude_from_capture(self.draw.hwnd, true);
-        std::thread::sleep(Duration::from_millis(80));
-        let shot = sys::capture_rgba(d[0], d[1], d[2] - d[0], d[3] - d[1]);
-        sys::exclude_from_capture(self.draw.hwnd, false);
+        // Drawdoo's windows are left out of the shot (on the screen they stay as they are).
+        let shot = self.capture_under(d[0], d[1], d[2] - d[0], d[3] - d[1]);
         let Some(rgba) = shot else {
             self.editor.toast("Could not take the screenshot", 2000);
             return;
@@ -1334,11 +1511,61 @@ impl App {
         if self.mag_at.elapsed() < MAG_REFRESH && self.mag_shot.as_ref().is_some_and(|m| m.0 == n && m.1 == at) {
             return;
         }
-        if let Some(px) = sys::capture_rgba(at.0 - n / 2, at.1 - n / 2, n, n) {
+        if let Some(mut px) = sys::capture_rgba(at.0 - n / 2, at.1 - n / 2, n, n) {
+            // The copy holds what recordings show; Drawdoo's objects and widgets they leave out are added when the
+            // magnifier is to show them (F6).
+            let c = self.editor.capture;
+            let objects = c.mag_shows_objects() && !c.objects_recorded();
+            let widgets = c.mag_shows_widgets() && !c.widgets_recorded();
+            if objects || widgets {
+                self.composite_layers(&mut px, at.0 - n / 2, at.1 - n / 2, n, n, objects, widgets, false);
+            }
             self.mag_shot = Some((n, at, px));
             self.mag_at = Instant::now();
             self.editor.dirty = true;
         }
+    }
+
+    /// F1's magnifier in its own window (in or out of recordings by itself, F6): centred on the pointer, or, while
+    /// it is recorded, beside it (on it, its window would be in the screen it copies: it would magnify itself).
+    fn render_magnifier(&mut self) {
+        let e = &self.editor;
+        let s = e.scale;
+        let want = self.mag_shot.as_ref().filter(|_| e.mag.on && self.active && !self.constrained && !self.peek);
+        let Some((n, at, px)) = want else {
+            if let Some(l) = &mut self.mag_layer {
+                l.hide();
+            }
+            return;
+        };
+        let (n, at) = (*n, *at);
+        let d = e.mag.size * s;
+        let beside = e.capture.magnifier_recorded();
+        let centre = if beside { render::magnifier_beside(at, n, d, e.screen, s) } else { (at.0 as f64 + 0.5, at.1 as f64 + 0.5) };
+        let r = render::magnifier_rect(centre, d, s);
+        let ri = [r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32];
+        let (w, h) = (ri[2] - ri[0], ri[3] - ri[1]);
+        if self.mag_layer.as_ref().is_none_or(|l| l.w != w || l.h != h) {
+            self.mag_layer = match Layer::new("Drawdoo magnifier", ri, true, !e.capture.magnifier_recorded()) {
+                Ok(l) => Some(l),
+                Err(err) => {
+                    log(&format!("magnifier window: {err}"));
+                    None
+                }
+            };
+        }
+        let (zoom, px) = (e.mag.zoom, px.clone());
+        let Some(layer) = &mut self.mag_layer else { return };
+        layer.move_to(ri[0], ri[1]);
+        let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+        if let Some(mut surf) = skia_safe::surfaces::wrap_pixels(&info, layer.pixels(), (w * 4) as usize, None) {
+            let c = surf.canvas();
+            c.clear(skia_safe::Color::TRANSPARENT);
+            c.translate((-ri[0] as f32, -ri[1] as f32));
+            render::magnifier(c, &px, n, centre, zoom, d, s);
+        }
+        layer.update(None);
+        layer.show();
     }
 
     fn rename_file(&mut self, wanted: &str) {
@@ -1474,6 +1701,11 @@ impl App {
                 self.force_render();
             }
             22 => self.recording_changed(),
+            // Another program (Mindoo's recodoo menu) set what recordings, the magnifier and snips show.
+            30 => {
+                self.editor.capture.set_bits(0x7FF, lparam as u32);
+                self.capture_changed("command 30");
+            }
             // CapsLock+D: the screen as a picture under everything.
             23 => self.screenshot_picture(),
             // LWin+RButton: the snip, the RButton down; 25: it went up (AutoHotkey's KeyWait: in case the hooks
@@ -1597,6 +1829,9 @@ impl App {
                 Effect::Copied => clipboard::clear(self.msg_hwnd),
                 Effect::Grab(id) => {
                     self.grab_picture(id);
+                    if self.snip_backdrop.take().is_some() {
+                        self.force_render();
+                    }
                     // The snip has its picture: its idex stays open.
                     self.snip_back = None;
                 }
@@ -1604,6 +1839,9 @@ impl App {
                 // started a new snip idex and ended with nothing puts the idex that was open back.
                 Effect::SnipEnded => {
                     hooks::release_stuck_soon();
+                    if self.snip_backdrop.take().is_some() {
+                        self.force_render();
+                    }
                     if let Some(back) = self.snip_back.take() {
                         if self.editor.doc.objects.is_empty() && back.is_dir() {
                             self.open_idex(&back);
@@ -1611,8 +1849,32 @@ impl App {
                     }
                 }
                 Effect::BakePicture(id) => self.bake_picture(id),
+                Effect::CaptureChanged => self.capture_changed("F6"),
+                Effect::MindooRecorded(on) => {
+                    if mindoo_cmd(30, on as isize).is_none() {
+                        self.editor.toast("Mindoo didn't answer", 1500);
+                    }
+                    log(&format!("Mindoo's widgets {} recordings (F6)", if on { "in" } else { "out of" }));
+                    self.editor.set_mindoo(mindoo_recorded());
+                }
+                Effect::QueryMindoo => self.editor.set_mindoo(mindoo_recorded()),
             }
         }
+    }
+
+    /// F6's menu or another program (command 30) changed what recordings, the magnifier and snips show: the
+    /// windows go in or out of recordings from the next frame on, the settings are kept.
+    fn capture_changed(&mut self, by: &str) {
+        self.apply_capture();
+        let c = self.editor.capture;
+        log(&format!("capture ({by}): {}", drawdoo_edit::capture::BITS.iter().enumerate().filter(|(i, _)| c.get(*i)).map(|(_, n)| *n).collect::<Vec<_>>().join(" ")));
+        self.mag_shot = None; // taken again with what it is to show now
+        self.update_magnifier();
+        self.editor.dirty = true;
+        self.draw_p.invalidate();
+        self.edit_p.invalidate();
+        self.views_changed();
+        self.editor.refresh_capture_menu();
     }
 
     fn look_up(&mut self, ids: Vec<u64>) {
@@ -1751,6 +2013,7 @@ impl App {
         self.last_render = Instant::now();
         self.editor.prepare();
         self.render_tips();
+        self.render_magnifier();
         let cheat = if self.editor.cheat && self.active {
             let sc = self.editor.screen;
             let key = ([sc[0] as i64, sc[1] as i64, sc[2] as i64, sc[3] as i64], self.editor.cheat_right, self.editor.scale.to_bits());
@@ -1784,24 +2047,30 @@ impl App {
 
         // The drawing layer: shown in recordings. A recodoo recording gets plain strokes.
         let strokes = self.visible && !self.peek;
-        let art = if self.rec_shown { Art::None } else { e.art };
+        // (Only when the drawing is in recordings: left out of them, it keeps its look.)
+        let art = if self.rec_shown && e.capture.objects_recorded() { Art::None } else { e.art };
+        let hide = self.hide_obj;
         // Over glitch pixels the points get room round them (the user's view; never while recording).
         let room = self.active && art == Art::Glitch && strokes;
         let veil = self.active && !self.constrained && !self.replay;
         // CapsLock+D's screen pictures only while Drawdoo is fully on: off (or pins only), a stale screen would cover
         // the real one (2026-12-04, the lockout).
         let backdrop = (self.active && !self.constrained) || self.replay;
-        let shown = |o: &drawdoo_edit::model::Object| backdrop || !Editor::is_screen_background(o);
+        let shown = |o: &drawdoo_edit::model::Object| (backdrop || !Editor::is_screen_background(o)) && Some(o.id) != hide;
         if !strokes && !self.active {
             self.draw.hide();
         } else {
-            let show_draw = self.active || self.replay || e.doc.objects.iter().any(shown);
+            let backdrop_img = self.snip_backdrop.as_ref().and_then(|px| {
+                let info = skia_safe::ImageInfo::new_n32_premul((self.draw.w, self.draw.h), None);
+                skia_safe::images::raster_from_data(&info, skia_safe::Data::new_copy(px), (self.draw.w * 4) as usize)
+            });
+            let show_draw = self.active || self.replay || e.doc.objects.iter().any(shown) || backdrop_img.is_some();
             let art_code = match art {
                 Art::None => 0u64,
                 Art::Glitch => 1,
                 Art::Scribbles => 2,
             };
-            let key = e.draw_version.wrapping_mul(32) + (backdrop as u64) * 16 + art_code * 4 + (strokes as u64) * 2 + self.active as u64;
+            let key = (e.draw_version.wrapping_mul(32) + (backdrop as u64) * 16 + art_code * 4 + (strokes as u64) * 2 + self.active as u64) ^ hide.map_or(0, |h| h.wrapping_mul(0x9E37_79B9).rotate_left(29) | 1);
             let mut dyn_rect: Option<[f64; 4]> = None;
             // The room round the points: the selected ones' in the base, the near ones' on top.
             let mut base_room: Vec<(drawdoo_edit::geom::V, f64)> = Vec::new();
@@ -1838,14 +2107,6 @@ impl App {
                 for id in &dynamic {
                     if let Some(g) = e.geo(*id) {
                         dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
-                        if let Some(o) = e.doc.get(*id) {
-                            let b = e.screen_of(o);
-                            let name = if e.name_shown(o) { render::name_rect(o, g, s, b) } else { None };
-                            let notes = if e.comments_shown(o) { render::comments_rect(o, g, s, b) } else { None };
-                            for r in [name, notes].into_iter().flatten() {
-                                dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
-                            }
-                        }
                     }
                 }
                 if let Some((raw, w)) = e.preview() {
@@ -1857,9 +2118,13 @@ impl App {
             }
             let base_dir = self.renderer.base.clone();
             let renderer = &mut self.renderer;
+            let key = key ^ (backdrop_img.is_some() as u64).rotate_left(53);
             let draw_base = |c: &Canvas| {
                 if veil {
                     c.clear(skia_safe::Color::from_argb(1, 0, 0, 0));
+                }
+                if let Some(img) = &backdrop_img {
+                    c.draw_image(img, (0, 0), None);
                 }
                 if strokes {
                     c.save();
@@ -1879,22 +2144,7 @@ impl App {
                     if room {
                         render::holes(c, &base_room, s, veil);
                     }
-                    // Names shown (Tab+N) and comments (Tab+C) sit over every stroke.
-                    for o in &e.doc.objects {
-                        if dynamic.contains(&o.id) || !shown(o) {
-                            continue;
-                        }
-                        let (name, notes) = (e.name_shown(o), e.comments_shown(o));
-                        if let (Some(g), true) = (e.geo(o.id), name || notes) {
-                            let b = e.screen_of(o);
-                            if name {
-                                render::name_label(c, o, g, s, b);
-                            }
-                            if notes {
-                                render::comment_labels(c, o, g, s, b);
-                            }
-                        }
-                    }
+                    // (Names and comments: on the editing window since 2026-12-04, they are widgets.)
                     c.restore();
                 }
             };
@@ -1923,17 +2173,6 @@ impl App {
                             }
                         }
                     }
-                    for o in &objs {
-                        if let Some(g) = e.geo(o.id) {
-                            let b = e.screen_of(o);
-                            if e.name_shown(o) {
-                                render::name_label(c, o, g, s, b);
-                            }
-                            if e.comments_shown(o) {
-                                render::comment_labels(c, o, g, s, b);
-                            }
-                        }
-                    }
                     if let Some((raw, w)) = preview {
                         match art {
                             Art::Glitch => render::Renderer::default().preview_art(c, raw, w, e.preview_color(), s),
@@ -1951,16 +2190,38 @@ impl App {
             if show_draw { self.draw.show() } else { self.draw.hide() }
         }
 
-        // The editing layer: points, dots, popups, menus; not in recordings.
-        if !self.active || self.peek {
+        // The editing layer: points, dots, popups, menus, names, comments, parenting lines (the widgets: in
+        // recordings as F6 says).
+        if self.peek || (!self.active && !strokes) {
             self.edit.hide();
+            return;
+        }
+        if !self.active {
+            // Off: only the names and comments switched on (Tab+N, Tab+C) stay, over the drawing.
+            let labelled: Vec<&drawdoo_edit::model::Object> = e.doc.objects.iter().filter(|o| shown(o) && (e.name_shown(o) || e.comments_shown(o))).collect();
+            if labelled.is_empty() {
+                self.edit.hide();
+                return;
+            }
+            let key = e.draw_version.wrapping_mul(0x9E37_79B9) ^ 0x4C41_4245_4C53;
+            let draw_base = |c: &Canvas| {
+                c.save();
+                c.translate((-lx, -ly));
+                render_labels(c, e, &labelled, s);
+                c.restore();
+            };
+            self.edit_p.paint(&mut self.edit, key, draw_base, None, |_| {});
+            self.edit.show();
             return;
         }
         // Handles and ticks lie under the point marks: the marks of the objects that show some are drawn
         // over them, on top (the base, which has them under, is drawn again when that set changes).
         let grips = e.grips();
         let over: Vec<u64> = grips.objs.iter().copied().filter(|id| !dynamic.contains(id)).collect();
-        let key = over.iter().fold(e.base_version, |k, id| k.wrapping_mul(0x100000001b3).wrapping_add(*id).rotate_left(7));
+        let key = over.iter().fold(e.base_version ^ e.draw_version.rotate_left(17) ^ hide.map_or(0, |h| h.rotate_left(41) | 1), |k, id| k.wrapping_mul(0x100000001b3).wrapping_add(*id).rotate_left(7));
+        // Names and comments: those of the objects the gesture moves on top, the others in the base.
+        let labelled: Vec<&drawdoo_edit::model::Object> = e.doc.objects.iter().filter(|o| shown(o) && (e.name_shown(o) || e.comments_shown(o))).collect();
+        let (moving_labels, still_labels): (Vec<&drawdoo_edit::model::Object>, Vec<&drawdoo_edit::model::Object>) = labelled.into_iter().partition(|o| dynamic.contains(&o.id));
         let mut dyn_rect: Option<[f64; 4]> = None;
         for id in &over {
             if let Some(o) = e.doc.get(*id) {
@@ -1977,6 +2238,16 @@ impl App {
             if let Some(o) = e.doc.get(*id) {
                 let b = o.point_bounds();
                 dyn_rect = rect_union(dyn_rect, [b[0] - 12.0 * s, b[1] - 12.0 * s, b[2] + 12.0 * s, b[3] + 12.0 * s]);
+            }
+        }
+        for o in &moving_labels {
+            if let Some(g) = e.geo(o.id) {
+                let b = e.screen_of(o);
+                let name = if e.name_shown(o) { render::name_rect(o, g, s, b) } else { None };
+                let notes = if e.comments_shown(o) { render::comments_rect(o, g, s, b) } else { None };
+                for r in [name, notes].into_iter().flatten() {
+                    dyn_rect = rect_union(dyn_rect, [r[0] - 2.0 * s, r[1] - 2.0 * s, r[2] + 2.0 * s, r[3] + 2.0 * s]);
+                }
             }
         }
         {
@@ -2038,10 +2309,6 @@ impl App {
         if let Some(t) = &toast {
             dyn_rect = rect_union(dyn_rect, render::toast_rect(t, e.screen, s));
         }
-        let mag = self.mag_shot.as_ref().filter(|_| e.mag.on && self.active && !self.constrained).map(|(n, at, px)| (*n, *at, px.as_slice(), e.mag.zoom, e.mag.size * s));
-        if let Some((_, at, _, _, d)) = &mag {
-            dyn_rect = rect_union(dyn_rect, render::magnifier_rect(*at, *d, s));
-        }
         let cheat = if cheat { self.cheat_cache.as_ref().map(|(_, l)| l) } else { None };
         let cheat_scroll = e.cheat_scroll;
         let draw_base = |c: &Canvas| {
@@ -2049,8 +2316,9 @@ impl App {
             c.translate((-lx, -ly));
             let still: Vec<(u64, drawdoo_edit::geom::V, u64, drawdoo_edit::geom::V, bool)> = links.iter().copied().filter(|l| !dynamic.contains(&l.0) && !dynamic.contains(&l.2)).collect();
             render::parent_links(c, &still, None, s);
+            render_labels(c, e, &still_labels, s);
             for o in &e.doc.objects {
-                if !dynamic.contains(&o.id) && !over.contains(&o.id) {
+                if !dynamic.contains(&o.id) && !over.contains(&o.id) && Some(o.id) != hide {
                     render::marks(c, o, e, false, s);
                 }
             }
@@ -2064,19 +2332,23 @@ impl App {
             c.save();
             c.translate((-lx, -ly));
             render::parent_links(c, &links, Some(&dynamic), s);
-            render::grips(c, &grips, s);
-            render::near_marks(c, &near, e, s);
+            render_labels(c, e, &moving_labels, s);
+            // While the snip's picture is taken: none of the pointer's marks (they would be in it).
+            if hide.is_none() {
+                render::grips(c, &grips, s);
+                render::near_marks(c, &near, e, s);
+            }
             for id in &over {
                 if let Some(o) = e.doc.get(*id) {
                     render::marks(c, o, e, false, s);
                 }
             }
             for id in &dynamic {
-                if let Some(o) = e.doc.get(*id) {
+                if let Some(o) = e.doc.get(*id).filter(|o| Some(o.id) != hide) {
                     render::marks(c, o, e, true, s);
                 }
             }
-            if let Some(h) = e.hint {
+            if let (Some(h), None) = (e.hint, hide) {
                 render::hint(c, h, s);
             }
             if let Some((ctr, r, under)) = &batch {
@@ -2098,9 +2370,6 @@ impl App {
                 Ui::Defaults(p) => render::defaults_panel(c, p, cursor),
                 Ui::Recent(m) => render::recent_menu(c, m, cursor),
                 Ui::None => {}
-            }
-            if let Some((n, at, px, zoom, d)) = mag {
-                render::magnifier(c, px, n, at, zoom, d, s);
             }
             if let Some(t) = &toast {
                 render::toast(c, t, e.screen, s);
@@ -2124,7 +2393,7 @@ impl App {
         };
         let ri = [r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32];
         if self.tips_layer.as_ref().is_none_or(|l| [l.x, l.y, l.x + l.w, l.y + l.h] != ri) {
-            self.tips_layer = match Layer::new("Drawdoo tips", ri, true, true) {
+            self.tips_layer = match Layer::new("Drawdoo tips", ri, true, !self.editor.capture.widgets_recorded()) {
                 Ok(l) => Some(l),
                 Err(e) => {
                     log(&format!("tips bar: {e}"));
@@ -2362,6 +2631,14 @@ fn shot(app: &mut App, path: &Path) {
             c.draw_image(&img, ((tx - dx) as f32, (ty - dy) as f32), None);
         }
     }
+    if let Some(m) = app.mag_layer.as_mut().filter(|m| m.shown()) {
+        let (mw, mh, mx, my) = (m.w, m.h, m.x, m.y);
+        let minfo = skia_safe::ImageInfo::new_n32_premul((mw, mh), None);
+        let px = m.pixels().to_vec();
+        if let Some(img) = skia_safe::images::raster_from_data(&minfo, skia_safe::Data::new_copy(&px), (mw * 4) as usize) {
+            c.draw_image(&img, ((mx - dx) as f32, (my - dy) as f32), None);
+        }
+    }
     if let Some(data) = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None) {
         let _ = std::fs::write(path, data.as_bytes());
     }
@@ -2451,6 +2728,19 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             "delta" => feed(app, Input::Delta { dx: num(1), dy: num(2) }),
             // CapsLock alone (AutoHotkey's command 11): the cheat sheet.
             "cheat" => app.command(11, 0),
+            // cmd N [lparam]: a command as AutoHotkey or Mindoo would send it (30: lparam = mask << 16 | values).
+            "cmd" => {
+                let l = w.get(2).and_then(|x| if let Some(h) = x.strip_prefix("0x") { isize::from_str_radix(h, 16).ok() } else { x.parse().ok() }).unwrap_or(0);
+                let c = num(1) as usize;
+                if c == 30 {
+                    // As the window procedure does: the masked bits set, the rest kept.
+                    let (mask, values) = (((l as u64) >> 16) as u32 & 0x7FF, l as u32 & 0x7FF);
+                    let now = app.editor.capture.bits();
+                    app.command(30, ((now & !mask) | (values & mask)) as isize);
+                } else {
+                    app.command(c, l);
+                }
+            }
             "artistic" => app.command(14, 0),
             "scribbles" => app.command(16, 0),
             // picture <file>: a picture file added at the pointer (as P with a file copied); screenshot: CapsLock+D.
