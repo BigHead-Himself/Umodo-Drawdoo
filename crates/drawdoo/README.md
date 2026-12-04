@@ -18,7 +18,7 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 
 | Key | Does |
 | --- | --- |
-| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on; on: added to the open drawdoo). Was CapsLock & p until 2026-12-03 |
+| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on; on: added to the open drawdoo). Shown only while Drawdoo is on (since 2026-12-04): off, or with only its pins on, the drawings stay over the real screen. Was CapsLock & p until 2026-12-03 |
 | CapsLock & f | On / off, with the latest file open (was CapsLock & d) |
 | CapsLock & g | On, with a new idex holding a new drawdoo |
 | CapsLock & h | Off: hide / show the drawings. On: the drawings are hidden while h is held (peek) (was CapsLock & f) |
@@ -385,7 +385,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (138 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (139 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```

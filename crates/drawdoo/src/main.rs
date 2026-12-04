@@ -1270,7 +1270,7 @@ impl App {
         self.editor.now = sys::now_ms();
         match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
             Ok(rel) => {
-                self.editor.add_picture(rel, w, h, Some("a screenshot of the whole screen".into()), true);
+                self.editor.add_picture(rel, w, h, Some(ed::SCREEN_SOURCE.into()), true);
                 self.effects();
                 self.force_render();
             }
@@ -1715,16 +1715,20 @@ impl App {
         // Over glitch pixels the points get room round them (the user's view; never while recording).
         let room = self.active && art == Art::Glitch && strokes;
         let veil = self.active && !self.constrained && !self.replay;
+        // CapsLock+D's screen pictures only while Drawdoo is fully on: off (or pins only), a stale screen would cover
+        // the real one (2026-12-04, the lockout).
+        let backdrop = (self.active && !self.constrained) || self.replay;
+        let shown = |o: &drawdoo_edit::model::Object| backdrop || !Editor::is_screen_background(o);
         if !strokes && !self.active {
             self.draw.hide();
         } else {
-            let show_draw = !(e.doc.objects.is_empty() && !self.active && !self.replay);
+            let show_draw = self.active || self.replay || e.doc.objects.iter().any(shown);
             let art_code = match art {
                 Art::None => 0u64,
                 Art::Glitch => 1,
                 Art::Scribbles => 2,
             };
-            let key = e.draw_version.wrapping_mul(16) + art_code * 4 + (strokes as u64) * 2 + self.active as u64;
+            let key = e.draw_version.wrapping_mul(32) + (backdrop as u64) * 16 + art_code * 4 + (strokes as u64) * 2 + self.active as u64;
             let mut dyn_rect: Option<[f64; 4]> = None;
             // The room round the points: the selected ones' in the base, the near ones' on top.
             let mut base_room: Vec<(drawdoo_edit::geom::V, f64)> = Vec::new();
@@ -1788,7 +1792,7 @@ impl App {
                     c.save();
                     c.translate((-lx, -ly));
                     for o in &e.doc.objects {
-                        if dynamic.contains(&o.id) {
+                        if dynamic.contains(&o.id) || !shown(o) {
                             continue;
                         }
                         if let Some(g) = e.geo(o.id) {
@@ -1804,7 +1808,7 @@ impl App {
                     }
                     // Names shown (Tab+N) and comments (Tab+C) sit over every stroke.
                     for o in &e.doc.objects {
-                        if dynamic.contains(&o.id) {
+                        if dynamic.contains(&o.id) || !shown(o) {
                             continue;
                         }
                         let (name, notes) = (e.name_shown(o), e.comments_shown(o));

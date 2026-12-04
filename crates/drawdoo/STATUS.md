@@ -566,6 +566,13 @@ the emergency key ending the real AutoHotkey; pressed by hand.
 Found while testing: keys sent in one burst through AutoHotkey's remaps (RCtrl::RCtrl...) can leave Ctrl, Shift and
 Alt down for Windows; send them with pauses, check `GetAsyncKeyState` afterwards.
 
+Then (the user's yes): **CapsLock & d's screen pictures show only while Drawdoo is fully on** (`Editor::
+is_screen_background`: a picture whose source is `SCREEN_SOURCE`, not pinned). Off, or with only the pins on, the
+drawings stay over the real screen, and with nothing else to show the drawing window hides (before, Drawdoo off still
+showed the whole stale screen, and at start it opened the last idex, idex-00019, with one). Live: on, off (every layer
+hidden), on again. Test `only_capslock_d_screen_pictures_count_as_screen_backgrounds`. The Drawdoo lines in Master
+AHK V1 commented out after the lockout are back (backup in `Other AHK\![Discard Line]`).
+
 ## Next
 
 

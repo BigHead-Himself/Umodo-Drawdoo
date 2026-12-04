@@ -1831,6 +1831,19 @@ fn a_pasted_picture_is_a_locked_rectangle_at_its_pixel_size() {
 }
 
 #[test]
+fn only_capslock_d_screen_pictures_count_as_screen_backgrounds() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    let screen = e.add_picture("pictures/screen.png".into(), 1920, 1080, Some(drawdoo_edit::editor::SCREEN_SOURCE.into()), true).unwrap();
+    let pasted = e.add_picture("pictures/a.png".into(), 200, 100, Some(r"C:\x\a.png".into()), false).unwrap();
+    let unsourced = e.add_picture("pictures/b.png".into(), 1920, 1080, None, true).unwrap();
+    let bg = |id| Editor::is_screen_background(e.doc.get(id).unwrap());
+    assert!(bg(screen));
+    assert!(!bg(pasted) && !bg(unsourced));
+}
+
+#[test]
 fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_children() {
     let mut e = ed();
     e.screen = [0.0, 0.0, 1920.0, 1080.0];

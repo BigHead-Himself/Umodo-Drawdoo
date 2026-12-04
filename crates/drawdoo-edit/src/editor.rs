@@ -355,6 +355,9 @@ pub enum CursorShape {
 
 /// The cheat sheet (CapsLock while Drawdoo is on): sections ("#" first) and
 /// keys with what they do, in the plan's way of writing keys.
+/// The source of a CapsLock+D picture (the screen under everything): `Editor::is_screen_background`.
+pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
+
 pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Basics"),
     ("", "Press within 18 px of a point (16 px at a line's end) to select it; drag to move the selected points."),
@@ -391,7 +394,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on)"),
+    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
     ("#", "Changing the selected points"),
     ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
@@ -5654,6 +5657,12 @@ impl Editor {
     /// their zone, where RButton brings its menu back).
     pub fn muted(&self, o: &Object) -> bool {
         o.picture.as_ref().is_some_and(|p| !p.selectable)
+    }
+
+    /// A CapsLock+D screen picture (its source says so): shown only while Drawdoo is on, so a stale screen never
+    /// covers the real one once Drawdoo is off (2026-12-04).
+    pub fn is_screen_background(o: &Object) -> bool {
+        o.picture.as_ref().is_some_and(|p| !p.pinned && p.source.as_deref() == Some(SCREEN_SOURCE))
     }
 
     /// "Parent new objects here" (RButton menu): a picture's own setting, else the object's.
