@@ -512,9 +512,19 @@ pub struct PopupView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
     pub key: char,
+    /// Short: its name and its state ("Clip (on)", "Aspect ratio: locked"), a short key hint at most.
     pub label: String,
     pub enabled: bool,
     pub rect: [f64; 4],
+    /// What it does, shown while the pointer is over it (empty: nothing to add).
+    pub tip: String,
+}
+
+/// A menu item before it is laid out: its key, label, whether it can be chosen, and its tooltip.
+type Item = (char, String, bool, String);
+
+fn item(key: char, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
+    (key, label.into(), enabled, tip.into())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -6296,36 +6306,38 @@ impl Editor {
     }
 
     /// One of the small menus, near `p`: RButton's (about `target`, or the empty screen), F3's, Space+N's,
-    /// a picture's.
+    /// a picture's. Each item has a short label (its name and its state) and says what it does in a tooltip
+    /// while the pointer is over it (2026-12-04: the explanations made the menus wide and slow to read).
     fn open_menu(&mut self, kind: MenuKind, target: Option<Id>, p: V) {
-        let mut labels: Vec<(char, String, bool)> = Vec::new();
+        let mut labels: Vec<Item> = Vec::new();
         let title;
+        let on_off = |b: bool| if b { "On" } else { "Off" };
         if kind == MenuKind::File {
             title = format!("Idex {}", self.idex_name);
-            labels.push(('o', "Open an idex...".into(), true));
-            labels.push(('s', "Save this idex as...".into(), true));
-            labels.push(('i', "Import an idex (its drawdoos and pictures)...".into(), true));
-            labels.push(('d', "Import drawdoos...".into(), true));
-            labels.push(('p', "Import pictures...".into(), true));
-            labels.push(('t', format!("Tips bar: {} (the keys that matter now, at the bottom)", if self.tips { "On" } else { "Off" }), true));
+            labels.push(item('o', "Open an idex...", true, "Another idex (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
+            labels.push(item('s', "Save as...", true, "This idex saved as a new one: a new folder of the name given, which is then the one open."));
+            labels.push(item('i', "Import an idex...", true, "Another idex's drawdoos and pictures added to this one."));
+            labels.push(item('d', "Import drawdoos...", true, "The objects of drawdoo files added to this drawdoo."));
+            labels.push(item('p', "Import pictures...", true, "Picture files added to this drawdoo."));
+            labels.push(item('t', format!("Tips bar: {}", on_off(self.tips)), true, "The keys that matter now, in a bar along the bottom of the screen."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Rename {
             title = "Rename".into();
-            labels.push(('d', format!("The drawdoo ({})", self.doc.name), true));
-            labels.push(('i', format!("The idex ({})", self.idex_name), true));
+            labels.push(item('d', format!("Drawdoo: {}", self.doc.name), true, "This drawing's file gets a new name."));
+            labels.push(item('i', format!("Idex: {}", self.idex_name), true, "The idex's folder gets a new name."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Mirror {
             title = "Mirror the selected points".into();
             let some = !self.sel.is_empty();
-            labels.push(('d', format!("Duplicate: {} (On: a copy is mirrored, they stay)", if self.mirror_dup { "On" } else { "Off" }), true));
-            labels.push(('1', "Mirror X (left-right) on their centre".into(), some));
-            labels.push(('2', "Mirror Y (upside down) on their centre".into(), some));
-            labels.push(('3', "Mirror X on the active point".into(), some && self.active.is_some()));
-            labels.push(('4', "Mirror Y on the active point".into(), some && self.active.is_some()));
-            labels.push(('5', "Mirror X on the pointer (press 5 with it there)".into(), some));
-            labels.push(('6', "Mirror Y on the pointer (press 6 with it there)".into(), some));
+            labels.push(item('d', format!("Duplicate: {}", on_off(self.mirror_dup)), true, "On: a mirrored copy is added and the selected points stay. Off: they are mirrored themselves."));
+            labels.push(item('1', "X on their centre", some, "Left to right, round the centre of the selected points."));
+            labels.push(item('2', "Y on their centre", some, "Upside down, round the centre of the selected points."));
+            labels.push(item('3', "X on the active point", some && self.active.is_some(), "Left to right, round the active point."));
+            labels.push(item('4', "Y on the active point", some && self.active.is_some(), "Upside down, round the active point."));
+            labels.push(item('5', "X on the pointer", some, "Left to right, round the pointer: press 5 with the pointer there."));
+            labels.push(item('6', "Y on the pointer", some, "Upside down, round the pointer: press 6 with the pointer there."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Handle || kind == MenuKind::Tick {
@@ -6335,18 +6347,18 @@ impl Editor {
             if kind == MenuKind::Handle {
                 title = format!("A handle of {}", o.name);
                 let custom = q.handles.is_some();
-                labels.push(('a', "Align the two handles (LWin+Lmouse: the selected points')".into(), q.handles.is_some_and(|h| !h.aligned())));
-                labels.push(('u', "Automatic handles".into(), custom));
-                labels.push(('z', "This handle's length 0".into(), true));
-                labels.push(('k', "Sharp: curvature 0, automatic (LWin+Rmouse)".into(), custom || q.curvature != 0.0));
-                labels.push(('m', "Smooth: curvature 1, automatic".into(), custom || q.curvature != 1.0));
+                labels.push(item('a', "Align the handles (LWin+Lmouse)", q.handles.is_some_and(|h| !h.aligned()), "This point's two handles on one line, so the curve goes smoothly through it (LWin+Lmouse: the selected points')."));
+                labels.push(item('u', "Automatic handles", custom, "The handles set by hand go: Drawdoo sets them from the curvature again."));
+                labels.push(item('z', "Length 0", true, "This handle's length 0: the curve leaves the point straight on this side."));
+                labels.push(item('k', "Sharp (LWin+Rmouse)", custom || q.curvature != 0.0, "Curvature 0, handles automatic: a corner."));
+                labels.push(item('m', "Smooth", custom || q.curvature != 1.0, "Curvature 1, handles automatic: the curve rounds through the point."));
             } else {
                 title = format!("A rounded corner of {}", o.name);
-                labels.push(('e', "Even: the other side as this one (Ctrl+drag)".into(), true));
-                labels.push(('f', "Free: each side by itself (Shift+drag)".into(), q.even));
-                labels.push(('x', "This side's roundness off (X)".into(), true));
-                labels.push(('o', "Roundness off".into(), true));
-                labels.push(('b', "The corner as two points (LWin+click)".into(), true));
+                labels.push(item('e', "Even (Ctrl+drag)", true, "The other side rounded as much as this one."));
+                labels.push(item('f', "Free (Shift+drag)", q.even, "Each side rounded by itself."));
+                labels.push(item('x', "This side off (X)", true, "This side's roundness 0."));
+                labels.push(item('o', "Roundness off", true, "The corner sharp again, both sides."));
+                labels.push(item('b', "As two points (LWin+click)", true, "The rounded corner becomes two points, where its curve begins and ends."));
             }
             return self.show_menu(kind, title, labels, target, p);
         }
@@ -6355,85 +6367,90 @@ impl Editor {
             let Some(pic) = o.picture.clone() else { return };
             title = o.name.clone();
             let lock = |b: bool| if b { "locked" } else { "free" };
-            labels.push(('a', format!("Aspect ratio: {}", lock(pic.lock_aspect)), true));
-            labels.push(('s', format!("Scale: {}", lock(pic.lock_scale)), true));
-            labels.push(('p', format!("Position: {}", lock(pic.lock_position)), true));
-            labels.push(('r', format!("Rotation: {}", lock(pic.lock_rotation)), true));
-            labels.push(('h', format!("Parent new objects here: {}", if pic.parent_here { "On" } else { "Off" }), true));
-            labels.push(('f', "Fit to screen".into(), true));
+            labels.push(item('a', format!("Aspect ratio: {}", lock(pic.lock_aspect)), true, "Locked: a dragged corner resizes it whole, its proportions kept. Free: a dragged corner stretches it (distorts it, in Clip)."));
+            labels.push(item('s', format!("Scale: {}", lock(pic.lock_scale)), true, "Locked: it keeps its size; drags move it, never resize it."));
+            labels.push(item('p', format!("Position: {}", lock(pic.lock_position)), true, "Locked: it stays where it is; a dragged corner resizes it round its centre."));
+            labels.push(item('r', format!("Rotation: {}", lock(pic.lock_rotation)), true, "Locked: it is never turned."));
+            labels.push(item('h', format!("Parent new objects here: {}", on_off(pic.parent_here)), true, "On: objects drawn on it become its children, and move, turn and scale with it."));
+            labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centred, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
             let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
-            labels.push(('l', format!("Clip: the image on its points, distorted with them{}", on(model::PicMode::Clip)), true));
-            labels.push(('m', format!("Mirror: the image in place, mirrored round it{}", on(model::PicMode::Mirror)), true));
-            labels.push(('d', format!("Edge: the image in place, its edge pixels round it{}", on(model::PicMode::Edge)), true));
-            labels.push(('e', format!("Selectable: {}", if pic.selectable { "On" } else { "Off" }), true));
-            labels.push(('n', "Rename it (N)".into(), true));
-            labels.push(('c', "Its colours (4)".into(), pic.selectable));
-            labels.push(('1', "One layer up (Tab+1)".into(), pic.selectable));
-            labels.push(('2', "One layer down (Tab+2)".into(), pic.selectable));
-            labels.push(('x', "Delete it".into(), pic.selectable));
+            labels.push(item('l', format!("Clip{}", on(model::PicMode::Clip)), true, "The image on its points, distorted with them."));
+            labels.push(item('m', format!("Mirror{}", on(model::PicMode::Mirror)), true, "The image in place, mirrored round it: moving the points shows more or less of the mirrored copies."));
+            labels.push(item('d', format!("Edge{}", on(model::PicMode::Edge)), true, "The image in place, its edge pixels repeated round it."));
+            labels.push(item('e', format!("Selectable: {}", on_off(pic.selectable)), true, "Off: Drawdoo acts as if it were not there (clicks pass it, Ctrl+A skips it); turned on again, all its padlocks lock."));
+            labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
+            labels.push(item('c', "Colours (4)", pic.selectable, "Hue, saturation, value and opacity, as Blender's Hue/Saturation/Value node."));
+            labels.push(item('1', "Layer up (Tab+1)", pic.selectable, "One layer up: over the object above it."));
+            labels.push(item('2', "Layer down (Tab+2)", pic.selectable, "One layer down: under the object below it."));
+            labels.push(item('x', "Delete", pic.selectable, "It goes (Ctrl+Z brings it back)."));
             return self.show_menu(kind, title, labels, target, p);
         }
         match target.and_then(|id| self.doc.get(id)) {
             Some(o) => {
                 title = o.name.clone();
                 let open = !o.is_closed_shape();
-                labels.push(('n', "Rename it (N)".into(), true));
-                labels.push(('c', "Its colour (4)".into(), true));
-                labels.push(('a', "Select all of it (Tab+A)".into(), true));
-                labels.push(('l', format!("Aspect ratio: {} (locked: a dragged point scales it whole)", if o.lock_aspect { "locked" } else { "free" }), true));
-                labels.push(('p', format!("Parent new objects here: {}", if o.parent_here { "On" } else { "Off" }), true));
+                labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
+                labels.push(item('c', "Colour (4)", true, "Its line's colour, and the inside's for a closed shape."));
+                labels.push(item('a', "Select all (Tab+A)", true, "All its points selected."));
+                labels.push(item('l', format!("Aspect ratio: {}", if o.lock_aspect { "locked" } else { "free" }), true, "Locked: dragging some of its points scales it whole, its proportions kept."));
+                labels.push(item('p', format!("Parent new objects here: {}", on_off(o.parent_here)), true, "On: new objects drawn inside it (a closed shape) or near it (an open line) become its children."));
                 if open && o.points.len() >= 3 {
-                    labels.push(('f', "Close it (F)".into(), true));
+                    labels.push(item('f', "Close (F)", true, "Its ends joined: the open line becomes a closed shape."));
                 }
                 if open && o.points.len() >= 2 {
-                    labels.push(('z', if o.arrow { "Make it a line (Space+Z)".into() } else { "Make it an arrow (Space+Z)".into() }, true));
+                    labels.push(if o.arrow { item('z', "Line (Space+Z)", true, "A plain line again: no arrow head.") } else { item('z', "Arrow (Space+Z)", true, "An arrow: its last point becomes the head.") });
                 }
-                labels.push(('1', "One layer up (Tab+1)".into(), true));
-                labels.push(('2', "One layer down (Tab+2)".into(), true));
-                labels.push(('x', "Delete it".into(), true));
+                labels.push(item('1', "Layer up (Tab+1)", true, "One layer up: over the object above it."));
+                labels.push(item('2', "Layer down (Tab+2)", true, "One layer down: under the object below it."));
+                labels.push(item('x', "Delete", true, "It goes (Ctrl+Z brings it back)."));
                 if !o.comments.is_empty() {
-                    labels.push(('y', format!("Delete its comment{} (Space+C adds one)", if o.comments.len() == 1 { "" } else { "s" }), true));
+                    let n = o.comments.len();
+                    labels.push(item('y', format!("Delete comment{}", if n == 1 { "" } else { "s" }), true, format!("Its {n} comment{} go{} (Space+C adds one).", if n == 1 { "" } else { "s" }, if n == 1 { "es" } else { "" })));
                 }
                 // On a point: its handles and roundness (the selected points' when it is one of them).
                 if let Some(q) = self.menu_pt.and_then(|(pt, _)| self.point(pt)) {
                     let many = self.sel_set.contains(&q.id) && self.sel.len() > 1;
                     let pts = if many { self.sel.clone() } else { vec![q.id] };
-                    let whose = if many { format!(" ({} selected points)", pts.len()) } else { String::new() };
+                    let whose = if many { format!(" ({} points)", pts.len()) } else { String::new() };
+                    let to = if many { format!("The {} selected points'", pts.len()) } else { "This point's".to_string() };
                     let any = |f: &dyn Fn(&Point) -> bool| pts.iter().filter_map(|id| self.point(*id)).any(f);
-                    labels.push(('h', format!("Align the handles{whose} (LWin+Lmouse)"), any(&|p| p.handles.is_some_and(|h| !h.aligned()))));
-                    labels.push(('u', format!("Automatic handles{whose}"), any(&|p| p.handles.is_some())));
-                    labels.push(('k', format!("Sharp: curvature 0{whose} (LWin+Rmouse)"), true));
-                    labels.push(('m', format!("Smooth: curvature 1{whose}"), true));
-                    labels.push(('o', format!("Roundness off{whose}"), any(&|p| p.round != [0.0; 2])));
-                    labels.push(('e', format!("Even roundness{whose}"), any(&|p| !p.even)));
-                    labels.push(('r', format!("Free roundness{whose}"), any(&|p| p.even)));
+                    labels.push(item('h', format!("Align handles{whose} (LWin+Lmouse)"), any(&|p| p.handles.is_some_and(|h| !h.aligned())), format!("{to} two handles on one line, so the curve goes smoothly through.")));
+                    labels.push(item('u', format!("Automatic handles{whose}"), any(&|p| p.handles.is_some()), format!("{to} handles set by hand go: Drawdoo sets them from the curvature again.")));
+                    labels.push(item('k', format!("Sharp{whose} (LWin+Rmouse)"), true, format!("{to} curvature 0, handles automatic: corners.")));
+                    labels.push(item('m', format!("Smooth{whose}"), true, format!("{to} curvature 1, handles automatic: the curve rounds through.")));
+                    labels.push(item('o', format!("Roundness off{whose}"), any(&|p| p.round != [0.0; 2]), format!("{to} rounded corners sharp again.")));
+                    labels.push(item('e', format!("Even roundness{whose}"), any(&|p| !p.even), format!("{to} two sides rounded as much as each other.")));
+                    labels.push(item('r', format!("Free roundness{whose}"), any(&|p| p.even), format!("{to} two sides rounded each by itself.")));
                     if q.round != [0.0; 2] {
-                        labels.push(('b', "This rounded corner as two points (Alt+X)".into(), true));
+                        labels.push(item('b', "As two points (Alt+X)", true, "This rounded corner becomes two points, where its curve begins and ends."));
                     }
                 }
             }
             None => {
                 title = "Drawdoo".into();
-                labels.push(('v', "Paste the copied points (Ctrl+V)".into(), !self.clipboard.is_empty()));
-                labels.push(('p', "Paste a picture from the clipboard (Ctrl+V)".into(), true));
-                labels.push(('a', "Select everything (Ctrl+A)".into(), !self.doc.objects.is_empty()));
-                labels.push(('e', "Select nothing (Alt+A)".into(), !self.sel.is_empty()));
-                labels.push(('d', "Defaults of new objects (F4)".into(), true));
-                labels.push(('r', "Recent idexes (F1)".into(), true));
-                labels.push(('o', "Open, save as, import (F3)".into(), true));
-                labels.push(('k', "Keys (CapsLock)".into(), true));
+                labels.push(item('v', "Paste points (Ctrl+V)", !self.clipboard.is_empty(), "The points copied with Ctrl+C, pasted centred on the pointer."));
+                labels.push(item('p', "Paste a picture (Ctrl+V)", true, "The picture (or picture files) on the clipboard, pasted centred on the pointer."));
+                labels.push(item('a', "Select all (Ctrl+A)", !self.doc.objects.is_empty(), "Every point of every object selected."));
+                labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
+                labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
+                labels.push(item('r', "Recent idexes (F1)", true, "The idexes changed last, newest first: a click, or Up / Down and Enter, opens one."));
+                labels.push(item('o', "Idex (F3)", true, "F3's menu: open an idex, save it as a new one, import, the tips bar."));
+                labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
             }
         }
         self.show_menu(kind, title, labels, target, p);
     }
 
-    fn show_menu(&mut self, kind: MenuKind, title: String, labels: Vec<(char, String, bool)>, target: Option<Id>, p: V) {
+    fn show_menu(&mut self, kind: MenuKind, title: String, labels: Vec<Item>, target: Option<Id>, p: V) {
         let s = self.scale;
-        let (w, ih, head) = (360.0 * s, 28.0 * s, 34.0 * s);
+        // As wide as its longest label (about 7.4 px a character at 13.5 px), the title's, or 220 px.
+        let chars = labels.iter().map(|l| l.1.chars().count()).max().unwrap_or(0).max(title.chars().count() * 8 / 7);
+        let w = ((chars as f64 * 7.4 + 64.0).clamp(220.0, 420.0)) * s;
+        let (ih, head) = (28.0 * s, 34.0 * s);
         let h = head + ih * labels.len() as f64 + 8.0 * s;
         let x = (p.x + 4.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (p.y + 4.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        let items = labels.into_iter().enumerate().map(|(i, (key, label, enabled))| MenuItem { key, label, enabled, rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih] }).collect();
+        let items = labels.into_iter().enumerate().map(|(i, (key, label, enabled, tip))| MenuItem { key, label, enabled, rect: [x + 4.0 * s, y + head + ih * i as f64, w - 8.0 * s, ih], tip }).collect();
         self.ui = Ui::Context(ContextMenu { kind, menu: Menu { title, rect: [x, y, w, h], items }, target, pt: self.menu_pt.take(), at: p });
         self.hint = None;
         self.hover_pt = None;
@@ -6681,18 +6698,18 @@ impl Editor {
     fn open_align_menu(&mut self) {
         let s = self.scale;
         let labels = [
-            ('q', "Align selected points with active on X axis"),
-            ('w', "Align selected points with active on Y axis"),
-            ('e', "Average selected points on X axis"),
-            ('r', "Average selected points on Y axis"),
-            ('a', "Align selected objects with left of active"),
-            ('s', "Align selected objects with right of active"),
-            ('d', "Align selected objects with top of active"),
-            ('f', "Align selected objects with bottom of active"),
-            ('z', "Align centre of selected objects with active point"),
-            ('x', "Align centre of selected objects with centre of active object"),
+            ('q', "Points: X of the active", "The selected points get the active point's X (one above the other)."),
+            ('w', "Points: Y of the active", "The selected points get the active point's Y (side by side)."),
+            ('e', "Points: average X", "The selected points get their average X."),
+            ('r', "Points: average Y", "The selected points get their average Y."),
+            ('a', "Objects: left", "The selected objects' left sides on the active object's."),
+            ('s', "Objects: right", "The selected objects' right sides on the active object's."),
+            ('d', "Objects: top", "The selected objects' tops on the active object's."),
+            ('f', "Objects: bottom", "The selected objects' bottoms on the active object's."),
+            ('z', "Objects: centre on the active point", "The selected objects' centres on the active point."),
+            ('x', "Objects: centre on the active's", "The selected objects' centres on the active object's centre."),
         ];
-        let (w, ih, head) = (400.0 * s, 28.0 * s, 34.0 * s);
+        let (w, ih, head) = (300.0 * s, 28.0 * s, 34.0 * s);
         let h = head + ih * labels.len() as f64 + 8.0 * s;
         let x = (self.cursor.x + 4.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (self.cursor.y + 4.0 * s).min(self.screen[3] - h).max(self.screen[1]);
@@ -6702,9 +6719,10 @@ impl Editor {
         let items = labels
             .iter()
             .enumerate()
-            .map(|(i, (k, l))| MenuItem {
+            .map(|(i, (k, l, tip))| MenuItem {
                 key: *k,
                 label: l.to_string(),
+                tip: tip.to_string(),
                 enabled: match i {
                     0 | 1 => has_active && n_sel > 1,
                     2 | 3 => n_sel > 1,
@@ -7120,7 +7138,7 @@ impl Editor {
         let armed = matches!(&self.ui, Ui::Defaults(p) if p.armed);
         let y0 = y + head;
         let onoff = |b: bool| if b { "On" } else { "Off" };
-        let item = |key: char, label: String, enabled: bool, top: f64| MenuItem { key, label, enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, ih] };
+        let item = |key: char, label: String, enabled: bool, top: f64| MenuItem { key, label, enabled, rect: [x + 4.0 * s, top, w - 8.0 * s, ih], tip: String::new() };
         let one = match kind {
             Some(Group::Point) => "Active object as the default for its kind (points keep no settings)".to_string(),
             Some(g) => format!("Active object as the default for {}", g.words()),

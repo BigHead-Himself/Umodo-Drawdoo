@@ -242,7 +242,9 @@ the wheel scrolls; a click, or Up / Down and Enter, opens one), F3 a menu: open 
 an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open, its pins
 too; since 2026-12-04 each dialog opens in front of Drawdoo's windows with the focus, and they stay below it).
 RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen. While a menu is
-open every key is Drawdoo's, so each item's letter chooses it (L and H too).
+open every key is Drawdoo's, so each item's letter chooses it (L and H too). Every menu's items have short labels, their
+name and their state ("Clip (on)", "Aspect ratio: locked", "Tips bar: On", short key hints such as "(Tab+1)" kept);
+what an item does shows in a tooltip beside the menu while the pointer is over it (since 2026-12-04).
 
 **Every object's menu** (2026-12-03, as pictures had): *Aspect ratio: locked / free* (L; free at first): locked, a
 dragged point (a corner) scales the whole object from the opposite side of its bounds, the dragged point leading (the

@@ -969,11 +969,14 @@ pub fn popup_rect(p: &PopupView, s: f64) -> [f64; 4] {
     [p.x - half, p.top - 52.0 * s, p.x + half, p.top + p.h + 12.0 * s]
 }
 
-pub fn menu(c: &Canvas, m: &Menu, cursor: V, s: f64) {
+pub fn menu(c: &Canvas, m: &Menu, cursor: V, screen: [f64; 4], s: f64) {
     let s32 = s as f32;
     let r = r4(m.rect);
     panel(c, r, s32);
     text(c, &m.title, r.left + 14.0 * s32, r.top + 23.0 * s32, 14.0 * s32, TEXT, true);
+    if let Some(it) = m.items.iter().find(|it| !it.tip.is_empty() && hovering(it.rect, cursor)) {
+        menu_tip(c, m, it, screen, s);
+    }
     for it in &m.items {
         let row = r4(it.rect);
         let hover = cursor.x >= it.rect[0] && cursor.x < it.rect[0] + it.rect[2] && cursor.y >= it.rect[1] && cursor.y < it.rect[1] + it.rect[3];
@@ -1237,6 +1240,44 @@ pub fn loupe(c: &Canvas, l: &drawdoo_edit::editor::Loupe, cursor: V, screen: [f6
         c.draw_round_rect(Rect::from_xywh(bx.left + 6.0 * s32, bx.top + 6.0 * s32, 12.0 * s32, 12.0 * s32), 2.0 * s32, 2.0 * s32, &paint(Color4f::new(px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, 1.0)));
         text(c, &label, bx.left + 24.0 * s32, bx.bottom - 7.5 * s32, size, TEXT, false);
     }
+}
+
+/// The widest a menu item's tooltip gets, and its text size, in full-HD pixels.
+const TIP_W: f64 = 340.0;
+const TIP_SIZE: f32 = 12.5;
+
+/// The tooltip of the menu item under the pointer: beside the menu at the item's height, on the side with room
+/// (right first), its text wrapped; kept on the screen.
+fn menu_tip(c: &Canvas, m: &Menu, it: &drawdoo_edit::editor::MenuItem, screen: [f64; 4], s: f64) {
+    let s32 = s as f32;
+    let size = TIP_SIZE * s32;
+    let lines = wrap(&it.tip, size, (TIP_W * s) as f32 - 20.0 * s32);
+    let w = lines.iter().map(|l| text_w(l, size, false)).fold(0.0f32, f32::max) + 20.0 * s32;
+    let line_h = 17.0 * s32;
+    let h = line_h * lines.len() as f32 + 12.0 * s32;
+    let (ml, mr) = (m.rect[0] as f32, (m.rect[0] + m.rect[2]) as f32);
+    let gap = 6.0 * s32;
+    let x = if mr + gap + w <= screen[2] as f32 || ml - gap - w < screen[0] as f32 { mr + gap } else { ml - gap - w };
+    let x = x.min(screen[2] as f32 - w).max(screen[0] as f32);
+    let y = (it.rect[1] as f32).min(screen[3] as f32 - h).max(screen[1] as f32);
+    let bx = Rect::from_xywh(x, y, w, h);
+    let mut shadow = paint(rgba(0.0, 0.0, 0.0, 0.35));
+    shadow.set_mask_filter(skia_safe::MaskFilter::blur(skia_safe::BlurStyle::Normal, 4.0 * s32, None));
+    c.draw_round_rect(bx.with_offset((0.0, 2.0 * s32)), 6.0 * s32, 6.0 * s32, &shadow);
+    c.draw_round_rect(bx, 6.0 * s32, 6.0 * s32, &paint(rgba(0.20, 0.17, 0.08, 0.97)));
+    let mut b = paint(ACCENT);
+    b.set_style(PaintStyle::Stroke);
+    b.set_stroke_width(s32);
+    c.draw_round_rect(bx, 6.0 * s32, 6.0 * s32, &b);
+    for (i, l) in lines.iter().enumerate() {
+        text(c, l, x + 10.0 * s32, y + 6.0 * s32 + line_h * (i as f32 + 1.0) - 4.5 * s32, size, TEXT, false);
+    }
+}
+
+/// Where a menu's tooltips may reach (beside it, on either side), to be drawn again as the pointer moves.
+pub fn menu_tip_rect(m: &Menu, s: f64) -> [f64; 4] {
+    let w = (TIP_W + 16.0) * s;
+    [m.rect[0] - w, m.rect[1] - 16.0 * s, m.rect[0] + m.rect[2] + w, m.rect[1] + m.rect[3] + 140.0 * s]
 }
 
 /// One row of a menu: hover band, key box, label.

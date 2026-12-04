@@ -1959,6 +1959,11 @@ impl App {
         if let Ui::Defaults(p) = &e.ui {
             dyn_rect = rect_union(dyn_rect, render::defaults_tip_rect(p));
         }
+        match &e.ui {
+            Ui::Align(m) => dyn_rect = rect_union(dyn_rect, render::menu_tip_rect(m, s)),
+            Ui::Context(cm) => dyn_rect = rect_union(dyn_rect, render::menu_tip_rect(&cm.menu, s)),
+            _ => {}
+        }
         // Parent links: those of the objects the gesture moves are drawn on top, the others in the base.
         let links = e.parent_links();
         for &(kid, a, parent, b, _) in &links {
@@ -2018,8 +2023,8 @@ impl App {
                 render::popup(c, p, s);
             }
             match &e.ui {
-                Ui::Align(m) => render::menu(c, m, cursor, s),
-                Ui::Context(cm) => render::menu(c, &cm.menu, cursor, s),
+                Ui::Align(m) => render::menu(c, m, cursor, e.screen, s),
+                Ui::Context(cm) => render::menu(c, &cm.menu, cursor, e.screen, s),
                 Ui::Color(p) if p.sampling.is_some() => {
                     if let Some(l) = &loupe {
                         render::loupe(c, l, cursor, e.screen, s);
