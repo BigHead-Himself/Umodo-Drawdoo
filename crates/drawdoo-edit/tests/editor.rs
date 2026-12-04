@@ -2399,6 +2399,38 @@ fn any_object_may_take_new_objects_drawn_on_it_as_children() {
 }
 
 #[test]
+fn the_snip_drawn_with_the_rbutton_held_ends_when_autohotkey_says_it_went_up() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    // LWin+RButton (command 24): the RButton is down; dragged, the rectangle grows from where it went down.
+    mv(&mut e, 100.0, 100.0);
+    e.begin_snip(Some(Btn::R));
+    for k in 1..=10 {
+        mv(&mut e, 100.0 + 20.0 * k as f64, 100.0 + 10.0 * k as f64);
+    }
+    assert!(e.snipping() && e.creating());
+    // Its going up never reached the hooks; AutoHotkey says so (command 25): the snip ends as if they had.
+    e.snip_released(Btn::R);
+    assert!(!e.snipping());
+    let id = e.doc.objects.last().unwrap().id;
+    assert_eq!(xy(&e, e.doc.objects.len() - 1), vec![(100.0, 100.0), (300.0, 100.0), (300.0, 200.0), (100.0, 200.0)]);
+    assert!(e.effects.contains(&Effect::Grab(id)));
+    // Said again (the hooks saw it too): nothing more.
+    let n = e.doc.objects.len();
+    e.snip_released(Btn::R);
+    assert_eq!(e.doc.objects.len(), n);
+    // A click (no drag), then its going up: the snip waits for an Lmouse drag.
+    e.effects.clear();
+    mv(&mut e, 500.0, 500.0);
+    e.begin_snip(Some(Btn::R));
+    e.snip_released(Btn::R);
+    assert!(e.snipping() && !e.creating() && e.doc.objects.len() == n);
+    drag_btn(&mut e, Btn::L, (500.0, 500.0), (560.0, 530.0));
+    assert!(!e.snipping() && e.doc.objects.len() == n + 1);
+}
+
+#[test]
 fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_picture() {
     let mut e = ed();
     e.screen = [0.0, 0.0, 1920.0, 1080.0];
@@ -2427,13 +2459,17 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     assert!(pic.pinned && pic.lock_aspect && pic.selectable);
     assert_ne!(e.doc.objects[0].id, id);
     assert_eq!(e.doc.objects[0].id, bg);
-    // Pressed anywhere on it: dragged whole.
+    // Pressed anywhere on it: dragged whole; let go, its points are too (a pin shows no handles).
     drag_btn(&mut e, Btn::L, (150.0, 150.0), (170.0, 160.0));
     assert_eq!(xy(&e, e.doc.objects.len() - 1), vec![(120.0, 110.0), (320.0, 110.0), (320.0, 210.0), (120.0, 210.0)]);
-    key(&mut e, vk::ALT, true);
-    tap(&mut e, vk::A);
-    key(&mut e, vk::ALT, false);
-    // Dragged by a corner: scaled, never distorted.
+    assert!(e.selected().is_empty(), "{:?}", e.selected());
+    // A click on it: nothing changes, nothing stays selected.
+    mv(&mut e, 200.0, 160.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    assert!(e.selected().is_empty());
+    assert_eq!(xy(&e, e.doc.objects.len() - 1)[0], (120.0, 110.0));
+    // Dragged by a corner: scaled from the opposite one, never distorted.
     mv(&mut e, 320.0, 210.0);
     btn(&mut e, Btn::L, true);
     for _ in 0..4 {
@@ -2443,6 +2479,8 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     let q: Vec<(f64, f64)> = xy(&e, e.doc.objects.len() - 1);
     let (w, h) = (q[1].0 - q[0].0, q[3].1 - q[0].1);
     assert!((w / h - 2.0).abs() < 0.02 && w > 250.0, "{q:?}");
+    assert_eq!(q[0], (120.0, 110.0), "the opposite corner stays: {q:?}");
+    assert!(e.selected().is_empty());
     // Esc while snipping: nothing made.
     let n = e.doc.objects.len();
     e.begin_snip(None);

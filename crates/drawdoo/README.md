@@ -22,7 +22,7 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 | CapsLock & f | On / off, with the latest file open (was CapsLock & d) |
 | CapsLock & g | On, with a new idex holding a new drawdoo |
 | CapsLock & h | Off: hide / show the drawings. On: the drawings are hidden while h is held (peek) (was CapsLock & f) |
-| LWin & RButton | The snip (Drawdoo off; it was Snipaste's): see "Snip and pins" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
+| LWin & RButton | The snip (Drawdoo off, or only its pins on; it was Snipaste's): see "Snip and pins" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 
@@ -37,19 +37,22 @@ implementing Drawdoo."); Blender's CapsLock & p is back since Drawdoo no longer 
 
 ### Snip and pins (LWin & RButton, 2026-12-03)
 
-As Snipaste did on the same keys. LWin+RButton turns Drawdoo on only for the snip: its cross pointer, and an Lmouse
-drag (or the RButton still held) draws a rectangle from the corner where it starts, always sharp (the wheel does
-nothing to it; Space moves it while drawn). Let go: the screen under it (without the drawdoo) becomes a picture
-(`pictures\grabbed <ms>.png` in the open idex), pinned on top of the open drawdoo's objects: `picture.pinned`, its
-aspect ratio locked, nobody's child. A click without a drag waits for a drag; Esc or an RButton click ends the snip
-with nothing.
+As Snipaste did on the same keys. LWin+RButton turns Drawdoo on only for the snip: its cross pointer, and a drag with
+the RButton still held (or, after an RButton click, an Lmouse drag) draws a rectangle from the corner where it starts,
+always sharp (the wheel does nothing to it; Space moves it while drawn). Let go: the screen under it (without the
+drawdoo) becomes a picture (`pictures\grabbed <ms>.png` in the open idex), pinned on top of the open drawdoo's objects:
+`picture.pinned`, its aspect ratio locked, nobody's child. A click without a drag waits for a drag; Esc or an RButton
+click ends the snip with nothing. AutoHotkey (`DD_Snip`) sends command 24 as the RButton goes down (it swallows it, so
+Windows cannot tell Drawdoo it is held), then 25 once it is let go, in case Drawdoo's hooks were not set yet to see it.
+On a pin, where Drawdoo has the keys and AutoHotkey never sees LWin+RButton, Drawdoo starts the snip itself.
 
 Pins: while Drawdoo is off and the open drawdoo has pinned pictures showing, Drawdoo is on only where they are (and
 16 px round them, for their points): there the mouse is Drawdoo's, with its pointer (a window as large as the desktop,
 see-through except for an alpha-1 veil over each pin), and the keys are too once a click went to a pin (until a click
 goes elsewhere). Everywhere else the programs get the mouse and the keys as if Drawdoo were off, and AutoHotkey sees it
 off (CapsLock alone stays the Keyboard Override). On a pin: pressed anywhere, it is dragged whole; its corners scale it
-(never distorted); RButton: its menu (Delete it, padlocks, modes...); Esc hides the drawings and the pins (CapsLock & h
+from the opposite one (never distorted); let go, no point of it stays selected (a pin shows no handles, only the
+points near the pointer); RButton: its menu (Delete it, padlocks, modes...); Esc hides the drawings and the pins (CapsLock & h
 shows them again); while a snip is drawn, a pin dragged or a menu is open, Drawdoo takes the whole screen for that
 moment. CapsLock & f turns Drawdoo fully on (the pins are ordinary pictures then, LWin+RButton its own gesture); off
 again, the pins are back. The pins belong to the drawdoo they were snipped in: opening another one (F1, CapsLock & d
@@ -359,8 +362,9 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   file, 5 on, 6 off, 7 hide, 8 show, 9 quit, 10 the state as the reply, 11 the cheat sheet, 12 glitch on, 13 the
   looks off, 14 glitch switched, 15 scribbles on, 16 scribbles switched, 20 a recodoo records (the state as the
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
-  under everything (CapsLock & d), 24 the snip (LWin & RButton)); the state goes to AutoHotkey as 0x8542 (bits: 1 on, 2
-  shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128 plain strokes shown for a recording).
+  under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
+  goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
+  plain strokes shown for a recording).
   `drawdoo.exe --cmd N` hands N to the running one.
 
 ## Building and testing

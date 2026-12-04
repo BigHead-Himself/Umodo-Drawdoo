@@ -461,7 +461,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
     ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
-    ("LWin+Rmouse (Drawdoo off)", "The snip: drag a rectangle (Lmouse, or Rmouse still held; Space moves it); let go: the screen under it becomes a picture pinned on top. Pressed: dragged; its corners scale it (aspect ratio locked); Rmouse: its menu (Delete it). Outside the pins Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
+    ("LWin+Rmouse (Drawdoo off, or on a pin)", "The snip: drag a rectangle with Rmouse still held (or click, then drag with Lmouse; Space moves it); let go: the screen under it becomes a picture pinned on top. A pin pressed: dragged; its corners scale it (aspect ratio locked); Rmouse: its menu (Delete it). Outside the pins Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
@@ -1071,6 +1071,8 @@ pub struct Editor {
     /// the screen under it; `snip_obj`, that rectangle until the host's capture comes back (`grabbed`).
     snip: bool,
     snip_obj: Option<Id>,
+    /// The gesture began on a pinned picture: its points are let go when it ends (a pin shows no handles).
+    pin_grip: bool,
     /// On the right of the screen (the side with less drawing).
     pub cheat_right: bool,
     /// Space+N: the names of the objects with a selected point are shown above them (in the drawing).
@@ -1211,6 +1213,7 @@ impl Editor {
             cheat_rect: None,
             snip: false,
             snip_obj: None,
+            pin_grip: false,
             cheat_right: true,
             names: false,
             art: Art::None,
@@ -2158,6 +2161,9 @@ impl Editor {
         self.ctrl_at = None;
         self.move_range = None;
         self.set_dynamic(Vec::new());
+        if std::mem::take(&mut self.pin_grip) {
+            self.select_only(&[], None);
+        }
         self.base_changed();
         // What the pointer is over now (a handle dragged ends under it; a tick may be gone).
         if matches!(self.ui, Ui::None) && self.batch.is_none() {
@@ -3673,8 +3679,13 @@ impl Editor {
             return;
         }
         let hit = self.hit(p, false);
-        if let Hit::Point { pt, .. } = hit {
-            let was = self.sel_set.contains(&pt);
+        if let Hit::Point { pt, obj } = hit {
+            let mut was = self.sel_set.contains(&pt);
+            if self.doc.get(obj).and_then(|o| o.picture.as_ref()).is_some_and(|x| x.pinned) {
+                // A pin's corner: dragged alone, it scales the pin (its aspect ratio locked).
+                self.pin_grip = true;
+                was = false;
+            }
             if !was {
                 self.select_only(&[pt], Some(pt));
             }
@@ -3689,6 +3700,7 @@ impl Editor {
             // A pinned picture (a snip): pressed anywhere on it, it is dragged whole.
             let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|q| q.id).collect()).unwrap_or_default();
             self.select_only(&pts, pts.last().copied());
+            self.pin_grip = true;
             self.begin_move(m, p, None);
             return;
         }
@@ -8373,6 +8385,10 @@ impl Editor {
     /// drag waits for one; Esc or an RButton click ends the snip with nothing.
     pub fn begin_snip(&mut self, held: Option<Btn>) {
         self.cancel_all();
+        if let Some((_, used)) = self.lwin.as_mut() {
+            // LWin+RButton on a pin: LWin let go is no tap.
+            *used = true;
+        }
         self.snip = true;
         self.snip_obj = None;
         if let Some(b) = held {
@@ -8385,6 +8401,14 @@ impl Editor {
     /// The snip is under way (waiting for its drag, or drawing it).
     pub fn snipping(&self) -> bool {
         self.snip
+    }
+
+    /// The button the snip's rectangle is drawn with went up where the hooks could not see it (AutoHotkey's
+    /// LWin+RButton, command 25): as if they had. Else nothing (they saw it already).
+    pub fn snip_released(&mut self, b: Btn) {
+        if self.snip && matches!(self.gesture, Gesture::Rect { main: Main::Btn(m), .. } if m == b) {
+            self.input(Input::Button { b, down: false });
+        }
     }
 
     fn begin_snip_rect(&mut self, b: Btn) {

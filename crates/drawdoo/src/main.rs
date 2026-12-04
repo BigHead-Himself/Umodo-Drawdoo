@@ -835,8 +835,9 @@ impl App {
 
     /// LWin+RButton (command 24): the snip. A rectangle dragged (Lmouse, or the RButton still held) becomes
     /// a picture of the screen under it, pinned on top of everything in the open drawdoo; Drawdoo stays
-    /// off everywhere else.
-    fn snip(&mut self) {
+    /// off everywhere else. `held`: the RButton is down (AutoHotkey's hotkey fires as it goes down, and
+    /// it swallows it, so Windows cannot tell; command 25 says when it went up).
+    fn snip(&mut self, held: bool) {
         if !self.visible {
             self.set_visible(true);
         }
@@ -847,7 +848,7 @@ impl App {
         self.update_screen_at(x, y);
         self.editor.now = sys::now_ms();
         self.editor.input(Input::Move { x: x as f64, y: y as f64 });
-        let held = sys::button_down(0x02).then_some(ed::Btn::R);
+        let held = (held || sys::button_down(0x02)).then_some(ed::Btn::R);
         self.editor.begin_snip(held);
         self.effects();
         self.sync_pins();
@@ -1366,8 +1367,17 @@ impl App {
             22 => self.recording_changed(),
             // CapsLock+D: the screen as a picture under everything.
             23 => self.screenshot_picture(),
-            // LWin+RButton: the snip.
-            24 => self.snip(),
+            // LWin+RButton: the snip, the RButton down; 25: it went up (AutoHotkey's KeyWait: in case the hooks
+            // were not set yet when it did).
+            24 => self.snip(true),
+            25 => {
+                if self.editor.snipping() {
+                    self.editor.snip_released(ed::Btn::R);
+                    self.effects();
+                    self.sync_pins();
+                    self.force_render();
+                }
+            }
             100 => self.refresh_screens(),
             _ => {}
         }
@@ -1375,6 +1385,9 @@ impl App {
 
     fn input(&mut self, raw: hooks::Raw) {
         use hooks::Raw;
+        if !matches!(raw, Raw::Move { .. } | Raw::Delta { .. }) {
+            debug!("input {raw:?}");
+        }
         self.editor.now = sys::now_ms();
         match raw {
             Raw::FailSafe => {
@@ -1402,6 +1415,10 @@ impl App {
                         }
                     }
                 }
+            }
+            Raw::Button { b: ed::Btn::R, down: true, .. } if self.constrained && !self.editor.snipping() && self.keys.contains(&0x5B) => {
+                // LWin+RButton on a pin (Drawdoo's there, so AutoHotkey never sees it): a new snip all the same.
+                self.snip(true);
             }
             Raw::Button { b, down, x, y } => {
                 if !self.relative {
@@ -1491,8 +1508,10 @@ impl App {
         if jobs.is_empty() {
             return;
         }
-        // The veil lets the lookup see what is under it, for a moment.
+        // The veil lets the lookup see what is under it, for a moment (the pins' too: else a pin's target is
+        // Drawdoo itself).
         self.draw.set_click_through(true);
+        self.pins.set_click_through(true);
         self.veil_back_at = Some(Instant::now() + Duration::from_millis(1500));
         for j in jobs {
             self.pending_lookups += 1;
@@ -1518,6 +1537,7 @@ impl App {
         if self.active && !self.constrained && !self.replay {
             self.draw.set_click_through(false);
         }
+        self.pins.set_click_through(false);
     }
 
     /// Timers: saving, the toast's end, setting the hooks again, a recording's end.
