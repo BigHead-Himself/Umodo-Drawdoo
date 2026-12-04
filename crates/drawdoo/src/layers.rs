@@ -73,6 +73,15 @@ pub struct Layer {
     shown: bool,
 }
 
+/// Where a layer goes when shown or raised: on top of the topmost windows, or just below Drawdoo's open dialog
+/// (`SetWindowPos` puts a window after the one given; that one is topmost, so the layer stays topmost too).
+fn top() -> F::HWND {
+    match crate::dialogs::front() {
+        Some(d) => d as F::HWND,
+        None => W::HWND_TOPMOST,
+    }
+}
+
 impl Layer {
     /// `rect`: left, top, right, bottom of the desktop.
     pub fn new(title: &str, rect: [i32; 4], click_through: bool, hidden_from_capture: bool) -> Result<Layer, String> {
@@ -145,15 +154,15 @@ impl Layer {
 
     pub fn show(&mut self) {
         if !self.shown {
-            unsafe { W::SetWindowPos(self.hwnd, W::HWND_TOPMOST, 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE | W::SWP_SHOWWINDOW) };
+            unsafe { W::SetWindowPos(self.hwnd, top(), 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE | W::SWP_SHOWWINDOW) };
             self.shown = true;
         }
     }
 
-    /// Back on top of other topmost windows (they may have come up since).
+    /// Back on top of other topmost windows (they may have come up since); while a dialog is open, just below it.
     pub fn raise(&self) {
         if self.shown {
-            unsafe { W::SetWindowPos(self.hwnd, W::HWND_TOPMOST, 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE) };
+            unsafe { W::SetWindowPos(self.hwnd, top(), 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE) };
         }
     }
 

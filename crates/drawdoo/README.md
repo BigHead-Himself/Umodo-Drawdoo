@@ -239,7 +239,8 @@ Ctrl+Z and Ctrl+Shift+Z work besides.
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
 them become new objects, pasted centred on the pointer), F1 the recent idexes (the 100 changed last, newest first;
 the wheel scrolls; a click, or Up / Down and Enter, opens one), F3 a menu: open an idex, save it as a new one, import
-an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open).
+an idex, drawdoos or pictures (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open, its pins
+too; since 2026-12-04 each dialog opens in front of Drawdoo's windows with the focus, and they stay below it).
 RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen. While a menu is
 open every key is Drawdoo's, so each item's letter chooses it (L and H too).
 

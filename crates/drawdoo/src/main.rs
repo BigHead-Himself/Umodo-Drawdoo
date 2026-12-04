@@ -768,7 +768,7 @@ impl App {
         }
         let rects = self.pin_rects();
         if !(self.active && !self.constrained) {
-            let want = self.editor.snipping() || !rects.is_empty();
+            let want = (self.editor.snipping() || !rects.is_empty()) && !dialogs::open();
             if want && !self.constrained {
                 self.enter_constrained();
             } else if !want && self.constrained {
@@ -996,7 +996,9 @@ impl App {
     /// F3's menu: a Windows dialog (Drawdoo lets the keyboard and mouse go meanwhile).
     fn start_dialog(&mut self, what: ed::Dialog) {
         self.flush();
-        self.dialog_resume = self.active;
+        // Off while it is open, the pins too (a click on the dialog over a pin would be theirs).
+        dialogs::begin();
+        self.dialog_resume = self.active && !self.constrained;
         if self.active {
             self.deactivate(false);
         }

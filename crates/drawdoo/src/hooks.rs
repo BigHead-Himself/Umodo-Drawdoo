@@ -87,8 +87,8 @@ pub const WM_INPUT_READY: u32 = W::WM_APP + 40;
 const CMD_HOOK: u32 = W::WM_APP + 41;
 const CMD_UNHOOK: u32 = W::WM_APP + 42;
 const CMD_QUIT: u32 = W::WM_APP + 43;
-const CMD_RELEASE: u32 = W::WM_APP + 44;
-const CMD_LOSE: u32 = W::WM_APP + 45;
+const CMD_RELEASE: u32 = W::WM_APP + 46;
+const CMD_LOSE: u32 = W::WM_APP + 47;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static RELATIVE: AtomicBool = AtomicBool::new(false);
