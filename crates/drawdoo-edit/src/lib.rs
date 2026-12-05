@@ -20,6 +20,7 @@
 //! Coordinates are physical screen pixels (or the pixels of an image, later);
 //! sizes from the plan are full-HD pixels, multiplied by the screen's scale.
 
+pub mod canon;
 pub mod capture;
 pub mod describe;
 pub mod editor;

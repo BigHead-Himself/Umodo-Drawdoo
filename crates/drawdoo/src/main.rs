@@ -2865,7 +2865,38 @@ fn describe(path: &Path, until: Option<i64>, out: &Path) -> Result<usize, String
     Ok(n)
 }
 
+/// Research (2026-12-04, branch research-core-drawing-service): `--render-doc <drawdoo.json> <out.png> <x> <y> <w> <h>`
+/// draws the drawdoo's objects as Drawdoo draws them (plain look, no editing marks), the rectangle x, y, w, h of
+/// its space, over mid grey, without any window: to compare with draw-core drawing the same shapes.
+fn render_doc(v: &[String]) -> Result<(), String> {
+    let path = std::path::PathBuf::from(v.first().ok_or("file")?);
+    let out = std::path::PathBuf::from(v.get(1).ok_or("out")?);
+    let num = |i: usize| v.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    let (x, y, w, h) = (num(2), num(3), num(4).max(1.0), num(5).max(1.0));
+    let doc = draw_core::file::read(&path)?;
+    let mut surf = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).ok_or("surface")?;
+    let c = surf.canvas();
+    c.clear(skia_safe::Color::from_rgb(0x80, 0x80, 0x80));
+    c.translate((-x as f32, -y as f32));
+    let base = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let mut r = render::Renderer::with_base(base);
+    for o in &doc.objects {
+        let g = drawdoo_edit::editor::make_geo(o, 1.0);
+        r.object(c, o, &g, 1, 1.0);
+    }
+    let data = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None).ok_or("encode")?;
+    std::fs::write(&out, data.as_bytes()).map_err(|e| e.to_string())
+}
+
 fn main() {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(|s| s.as_str()) == Some("--render-doc") {
+        if let Err(e) = render_doc(&raw[1..]) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let a = args();
     if let (Some(path), Some(out)) = (&a.describe, &a.out) {
         if let Err(e) = describe(path, a.until, out) {
