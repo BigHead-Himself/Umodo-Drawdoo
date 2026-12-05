@@ -2888,8 +2888,146 @@ fn render_doc(v: &[String]) -> Result<(), String> {
     std::fs::write(&out, data.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Research: Skia vertices for a draw-core mesh (colours only; vertex colours are not premultiplied in Skia).
+fn sk_vertices(m: &draw_core::mesh::Mesh) -> Option<skia_safe::Vertices> {
+    if m.vertices.len() > u16::MAX as usize || m.tex != draw_core::mesh::Tex::None {
+        return None;
+    }
+    let mut b = skia_safe::vertices::Builder::new(skia_safe::vertices::VertexMode::Triangles, m.vertices.len(), m.indices.len(), skia_safe::vertices::BuilderFlags::HAS_COLORS);
+    for (d, v) in b.positions().iter_mut().zip(&m.vertices) {
+        *d = skia_safe::Point::new(v.pos[0], v.pos[1]);
+    }
+    if let Some(cs) = b.colors() {
+        for (d, v) in cs.iter_mut().zip(&m.vertices) {
+            let [r, g, bl, a] = v.color;
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
+            *d = skia_safe::Color::from_argb(a, un(r), un(g), un(bl));
+        }
+    }
+    if let Some(ix) = b.indices() {
+        for (d, i) in ix.iter_mut().zip(&m.indices) {
+            *d = *i as u16;
+        }
+    }
+    Some(b.detach())
+}
+
+/// Research (2026-12-04): `--bench-paint <drawdoo.json> <canonical.json> <out.png>`: a full frame of a drawdoo drawn
+/// on the processor as Drawdoo draws it (Skia paths, cached per object) against Skia drawing draw-core's meshes
+/// of the same shapes (as a core's overlay would), and the cost when one object changes each frame.
+fn bench_paint(v: &[String]) -> Result<(), String> {
+    use draw_core::tess::{self, Options};
+    let path = std::path::PathBuf::from(v.first().ok_or("file")?);
+    let cpath = std::path::PathBuf::from(v.get(1).ok_or("canonical")?);
+    let out_png = v.get(2).map(std::path::PathBuf::from);
+    let doc = draw_core::file::read(&path)?;
+    let canon: draw_core::shape::Drawing = serde_json::from_slice(&std::fs::read(&cpath).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let outs: Vec<draw_core::tess::Out> = canon.shapes.iter().map(|s| tess::tessellate(s, &Options::default())).collect();
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for o in outs.iter().filter(|o| !o.meshes.is_empty()) {
+        b = [b[0].min(o.bounds[0]), b[1].min(o.bounds[1]), b[2].max(o.bounds[2]), b[3].max(o.bounds[3])];
+    }
+    let (x, y) = ((b[0] - 8.0).floor(), (b[1] - 8.0).floor());
+    let (w, h) = (((b[2] - b[0]) + 16.0).ceil() as i32, ((b[3] - b[1]) + 16.0).ceil() as i32);
+    let mut surf = skia_safe::surfaces::raster_n32_premul((w, h)).ok_or("surface")?;
+    let base = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let mut r = render::Renderer::with_base(base);
+    let geos: Vec<drawdoo_edit::editor::Geo> = doc.objects.iter().map(|o| drawdoo_edit::editor::make_geo(o, 1.0)).collect();
+    let grey = skia_safe::Color::from_rgb(0x80, 0x80, 0x80);
+    let time = |f: &mut dyn FnMut(usize)| -> (f64, f64) {
+        for i in 0..5 {
+            f(i);
+        }
+        let mut v: Vec<f64> = (0..60)
+            .map(|i| {
+                let t = std::time::Instant::now();
+                f(1000 + i);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (v[30], v[57])
+    };
+    let n_obj = doc.objects.len().max(1);
+    // A. Drawdoo: paths cached per object (rev 1), every object drawn.
+    let a = time(&mut |_| {
+        let c = surf.canvas();
+        c.clear(grey);
+        c.save();
+        c.translate((-x, -y));
+        for (o, g) in doc.objects.iter().zip(&geos) {
+            r.object(c, o, g, 1, 1.0);
+        }
+        c.restore();
+    });
+    // A2. One object changed each frame (its geometry and paths made again).
+    let a2 = time(&mut |i| {
+        let k = i % n_obj;
+        let c = surf.canvas();
+        c.clear(grey);
+        c.save();
+        c.translate((-x, -y));
+        for (j, (o, g)) in doc.objects.iter().zip(&geos).enumerate() {
+            if j == k {
+                let g2 = drawdoo_edit::editor::make_geo(o, 1.0);
+                r.object(c, o, &g2, 2 + i as u64, 1.0);
+            } else {
+                r.object(c, o, g, 1, 1.0);
+            }
+        }
+        c.restore();
+    });
+    // B. draw-core's meshes (made once), drawn with Skia.
+    let mut verts: Vec<Vec<skia_safe::Vertices>> = outs.iter().map(|o| o.meshes.iter().filter_map(sk_vertices).collect()).collect();
+    let mut paint = skia_safe::Paint::default();
+    paint.set_color(skia_safe::Color::WHITE);
+    let bm = time(&mut |_| {
+        let c = surf.canvas();
+        c.clear(grey);
+        c.save();
+        c.translate((-x, -y));
+        for vs in &verts {
+            for v in vs {
+                c.draw_vertices(v, skia_safe::BlendMode::Modulate, &paint);
+            }
+        }
+        c.restore();
+    });
+    // B2. One shape tessellated again each frame.
+    let n_sh = canon.shapes.len().max(1);
+    let b2 = time(&mut |i| {
+        let k = i % n_sh;
+        let o2 = tess::tessellate(&canon.shapes[k], &Options::default());
+        verts[k] = o2.meshes.iter().filter_map(sk_vertices).collect();
+        let c = surf.canvas();
+        c.clear(grey);
+        c.save();
+        c.translate((-x, -y));
+        for vs in &verts {
+            for v in vs {
+                c.draw_vertices(v, skia_safe::BlendMode::Modulate, &paint);
+            }
+        }
+        c.restore();
+    });
+    if let Some(p) = out_png
+        && let Some(data) = surf.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None)
+    {
+        let _ = std::fs::write(p, data.as_bytes());
+    }
+    println!("{} objects / {} shapes, {}x{} px: Drawdoo's Skia paths {:.2} ms (p95 {:.2}), one object changed {:.2} ms (p95 {:.2}); draw-core meshes drawn by Skia {:.2} ms (p95 {:.2}), one shape tessellated again {:.2} ms (p95 {:.2})", doc.objects.len(), canon.shapes.len(), w, h, a.0, a.1, a2.0, a2.1, bm.0, bm.1, b2.0, b2.1);
+    Ok(())
+}
+
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(|s| s.as_str()) == Some("--bench-paint") {
+        if let Err(e) = bench_paint(&raw[1..]) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if raw.first().map(|s| s.as_str()) == Some("--render-doc") {
         if let Err(e) = render_doc(&raw[1..]) {
             eprintln!("{e}");
