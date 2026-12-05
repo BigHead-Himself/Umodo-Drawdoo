@@ -12,9 +12,9 @@
 
 use draw_core::mesh::{Mesh, Tex, rgba8};
 use draw_core::model::{Doc, Id, Space};
-use draw_core::service::{FromApp, InputEv, PROTOCOL, ToApp, wire};
+use draw_core::service::{FromApp, InputEv, MenuItem, PROTOCOL, ToApp, wire};
 use drawdoo_edit::canon;
-use drawdoo_edit::editor::{Btn, Config, Editor, Effect, Input, PointState};
+use drawdoo_edit::editor::{Art, Btn, Config, Editor, Effect, Input, PointState};
 use drawdoo_edit::model::Object;
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Write};
@@ -220,6 +220,30 @@ fn main() {
             ToApp::Snapshot { doc, drawing, .. } => {
                 app.snapshot(doc.clone(), drawing);
                 let _ = wire::write(&mut wr, &FromApp::Open { doc });
+                // What the core's Hotkeys and Menus apps do for Drawdoo: the keys it takes while it owns the
+                // input (here one test key), and its looks menu (F5 today, drawn by Drawdoo itself).
+                let _ = wire::write(&mut wr, &FromApp::Keys { vks: vec![0x97], text: false });
+                let items = vec![
+                    MenuItem { label: "Plain".into(), command: "look.none".into(), key: Some('d') },
+                    MenuItem { label: "Glitch".into(), command: "look.glitch".into(), key: Some('g') },
+                    MenuItem { label: "Scribbles".into(), command: "look.scribbles".into(), key: Some('s') },
+                ];
+                let _ = wire::write(&mut wr, &FromApp::Menu { id: "drawdoo.looks".into(), items });
+            }
+            ToApp::Command { seq, name } => {
+                let t = Instant::now();
+                if let Some(e) = app.editor.as_mut() {
+                    match name.as_str() {
+                        "look.none" => e.set_art(Art::None),
+                        "look.glitch" => e.set_art(Art::Glitch),
+                        "look.scribbles" => e.set_art(Art::Scribbles),
+                        _ => {}
+                    }
+                }
+                let us = t.elapsed().as_secs_f64() * 1e6;
+                if wire::write(&mut wr, &FromApp::Done { seq, us }).is_err() {
+                    return;
+                }
             }
             ToApp::Input { seq, ev } => {
                 let t = Instant::now();
