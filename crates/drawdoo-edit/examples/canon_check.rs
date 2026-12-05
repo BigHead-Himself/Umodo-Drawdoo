@@ -128,6 +128,7 @@ fn main() {
         bytes_canon_ext += je.len();
         let name = f.file_stem().unwrap().to_string_lossy().to_string();
         std::fs::write(dst.join(format!("{name}.canon.json")), &j).ok();
+        std::fs::write(dst.join(format!("{name}.canon-ext.json")), &je).ok();
         writeln!(per_file, "- {}: {} objects, {} shapes", name, doc.objects.len(), drawing.shapes.len()).ok();
     }
     all_d.sort_by(|a, b| a.partial_cmp(b).unwrap());

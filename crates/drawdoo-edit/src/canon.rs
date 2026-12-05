@@ -198,7 +198,7 @@ pub fn shapes(o: &Object, scale: f64, ext: bool, tex: Option<u32>) -> Vec<Shape>
             let mut hl = look.clone();
             hl.fill = look.stroke;
             hl.stroke = Rgbai::NONE;
-            let mut hs = Shape::new(o.id * 10 + 1, true, anchors, hl);
+            let mut hs = Shape::new(head_id(o.id), true, anchors, hl);
             hs.name = format!("{} (head)", o.name);
             out.push(hs);
         }
@@ -215,6 +215,11 @@ pub fn restore(s: &Shape) -> Option<Object> {
         return None;
     }
     serde_json::from_value(d.get("object")?.clone()).ok()
+}
+
+/// The id of an object's arrow-head shape (the object's id with bit 40 set: never another object's).
+pub fn head_id(object: u64) -> u64 {
+    object | (1 << 40)
 }
 
 /// Helper for tests: a point.

@@ -1,0 +1,11 @@
+[package]
+name = "drawdoo-thin"
+description = "Research (2026-12-04): Drawdoo as a thin app of the core. It gets its input from the core, runs Drawdoo's editor on its own copy of the drawdoo, and sends the core canonical shapes (draw-core) and its point marks as meshes; the core keeps, writes and draws the drawdoo."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+drawdoo-edit = { path = "../drawdoo-edit" }
+draw-core.workspace = true
+serde_json = "1"
