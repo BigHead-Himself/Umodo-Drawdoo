@@ -717,3 +717,10 @@ Decisions (mine):
 
 Fixed on the way: the eyedropper read colours through Drawdoo's own veil (white came out as 254, 254, 254), and did not see
 the drawing while F6 leaves it out of recordings. Both now read what shows (`as_shown`).
+
+Tests: both crates' (45 + 87 + 21 + 8), replay screenshots of the bar and F6's menu, and live `tools/readout_test.py`
+(a second Drawdoo over patches of known colours): the bar shows them exactly, vkC0+C copies HSV, RGB, HEX and HSL, a line
+is seen recorded or not; no measurable processor time with the pointer still, 5 % of one core with it moving 200 times a
+second. Its checks passed; it then ended while putting the clipboard back, since pywin32 takes a copied text of digits only
+for a handle. Mended there and in `tools/clipboard_test.py` (`put`), and checked on a clipboard of its own, not by another
+live run.

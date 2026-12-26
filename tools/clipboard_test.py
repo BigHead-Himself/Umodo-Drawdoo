@@ -46,12 +46,20 @@ def save():
     return out
 
 
+def put(f, d):
+    """pywin32's SetClipboardData takes a text of digits only for a handle: Python ends there, the rest is lost."""
+    if f == wc.CF_UNICODETEXT:
+        wc.SetClipboardText(d, f)
+    else:
+        wc.SetClipboardData(f, d)
+
+
 def put(items):
     opened()
     wc.EmptyClipboard()
     for f, d in items:
         try:
-            wc.SetClipboardData(f, d)
+            put(f, d)
         except Exception:
             pass
     wc.CloseClipboard()

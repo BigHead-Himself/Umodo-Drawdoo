@@ -111,6 +111,14 @@ def idle():
     return ((k.GetTickCount() - li[1]) & 0xFFFFFFFF) / 1000
 
 
+def put(f, d):
+    """pywin32's SetClipboardData takes a text of digits only for a handle: Python ends there, the rest is lost."""
+    if f == wc.CF_UNICODETEXT:
+        wc.SetClipboardText(d, f)
+    else:
+        wc.SetClipboardData(f, d)
+
+
 def clip(text=None):
     for _ in range(40):
         try:
@@ -121,7 +129,7 @@ def clip(text=None):
     try:
         if text is not None:
             wc.EmptyClipboard()
-            wc.SetClipboardData(wc.CF_UNICODETEXT, text)
+            put(wc.CF_UNICODETEXT, text)
         return wc.GetClipboardData(wc.CF_UNICODETEXT) if wc.IsClipboardFormatAvailable(wc.CF_UNICODETEXT) else None
     finally:
         wc.CloseClipboard()
@@ -275,7 +283,7 @@ finally:
     wc.EmptyClipboard()
     for f, d in clipboard:
         try:
-            wc.SetClipboardData(f, d)
+            put(f, d)
         except Exception:
             pass
     wc.CloseClipboard()
