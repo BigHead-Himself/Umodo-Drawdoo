@@ -679,3 +679,22 @@ Decisions (mine):
 Tested: 152 tests; replay shots of both menus, names while off, the magnifier beside the pointer; WDA of each window
 after command 30; a ddagrab recording switched mid-way; snips with and without objects (the previous drawing in, the
 frame never). Not tested by hand: the live snip with Mindoo's widgets stepping in/out (command 33 unit path only).
+
+## Sixteenth round (2026-12-25, branch snip-clipboard): snips on the clipboard, "Copy image", what pictures cover
+
+The user's request: snips copy as an image to the clipboard (not CapsLock & d's); pasted while Drawdoo is on, that makes
+another object with the picture, while it is off the image is pasted as usual; "Copy image" in the RButton menu of closed
+objects with an image; and what is behind a snip or CapsLock & d's picture stays visible to Mindoo's recodoo.
+
+Done (README "Snips and the clipboard"; `clipboard.rs` `set_image`, `Clip::Object`; `copy_picture`, `picture_as_shown`,
+`paste_object`, `sync_covers` in main.rs; `paste_objects`, `picture_covers`, `shows_whole_image` in the editor).
+
+Decisions (mine):
+- Ctrl+V with the pointer on a sticky object while Drawdoo is otherwise off goes to the program (the pointer is on the
+  snip right after taking it). So Ctrl and Shift reach Windows there too; the other keys there are Drawdoo's as before.
+- A snip pasted in Drawdoo is a snip again (sticky, its aspect ratio locked).
+- "Copy image" copies what shows, not what was cropped away.
+- Ctrl+C with nothing selected no longer empties the clipboard.
+
+Fixed on the way: Mirror / Edge to Clip read the image from the drawdoos folder instead of the open idex (a missing
+image was baked in).

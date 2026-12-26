@@ -425,7 +425,7 @@ struct App {
     replay: bool,
     /// A replay whose snips and "Copy image" go to the real clipboard (`clipboard on`).
     replay_clipboard: bool,
-    /// The pictures shown over the programs (`sync_covers`), and when they last changed.
+    /// The pictures shown over the programs (`sync_covers`), and when it last looked.
     covers: Vec<Value>,
     covers_at: Instant,
     last_render: Instant,
@@ -850,11 +850,12 @@ impl App {
     }
 
     /// The pictures shown over the programs, for Mindoo's recodoo (state.json `covers`, bit 256 while there are any):
-    /// it looks at what is behind them. Told when they change, at most four times a second (one being dragged).
+    /// it looks at what is behind them. Looked at four times a second at most, told when they changed.
     fn sync_covers(&mut self) {
         if self.covers_at.elapsed() < Duration::from_millis(250) {
             return;
         }
+        self.covers_at = Instant::now();
         let now: Vec<Value> = if !self.visible || self.peek || (guard::away() != guard::Away::No && !self.replay) || !self.editor.doc.objects.iter().any(|o| o.picture.is_some()) {
             Vec::new()
         } else {
@@ -872,7 +873,6 @@ impl App {
         };
         if now != self.covers {
             self.covers = now;
-            self.covers_at = Instant::now();
             self.publish();
         }
     }
