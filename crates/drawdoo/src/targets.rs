@@ -35,8 +35,8 @@ fn element_at(uia: &IUIAutomation, x: i32, y: i32, to: &mut PointsAt) {
         to.element = some(el.CurrentName().ok());
         to.r#type = some(el.CurrentLocalizedControlType().ok());
         to.area = el.CurrentBoundingRectangle().ok().map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from));
-        if to.program.is_none() {
-            to.program = Some(crate::sys::process_exe(el.CurrentProcessId().unwrap_or(0) as u32)).filter(|p| !p.is_empty());
+        if to.app.is_none() {
+            to.app = Some(crate::sys::process_exe(el.CurrentProcessId().unwrap_or(0) as u32)).filter(|p| !p.is_empty());
         }
         // An element without a name: its parent's, which usually says what it belongs to.
         if to.element.is_none() {
@@ -51,7 +51,7 @@ fn window_at(x: i32, y: i32, to: &mut PointsAt) {
     if !h.is_null() {
         let i = crate::sys::window_info(unsafe { W::GetAncestor(h, W::GA_ROOT) } as isize);
         to.window = Some(i.title.chars().take(300).collect::<String>()).filter(|t| !t.is_empty());
-        to.program = Some(i.exe).filter(|e| !e.is_empty());
+        to.app = Some(i.exe).filter(|e| !e.is_empty());
     }
 }
 
