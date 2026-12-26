@@ -42,7 +42,8 @@
 //!
 //! Pins (the snip mode, `set_constrained`): Drawdoo is on only where its
 //! pinned pictures are. There the hooks take the buttons and the wheel, and the
-//! keys once a click went to a pin (until a click goes elsewhere); everywhere
+//! keys once a click went to a pin (until a click goes elsewhere; Ctrl+V is
+//! never theirs, so an image just snipped is pasted in the program); everywhere
 //! else everything passes, as if Drawdoo were off, and moves are handed over
 //! only inside (and the first one out). While Drawdoo grabs everything for a
 //! moment (a snip being drawn, a pin dragged, a menu open) it is fully on, and
@@ -125,6 +126,8 @@ struct State {
     lwin: bool,
     lwin_sent: bool,
     swallowed: HashSet<u16>,
+    /// Pins only: a Ctrl or Shift that went to Windows too (Drawdoo is told of its going up).
+    shared: HashSet<u16>,
     buttons: HashSet<u8>,
     want_unhook: bool,
     /// Each key as these hooks last saw it physically (the tests' marked keys too): true down. Forgotten when the
@@ -136,7 +139,7 @@ struct State {
 }
 
 thread_local! {
-    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false });
+    static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), shared: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false });
 }
 
 /// The Windows keys.
@@ -301,6 +304,11 @@ fn in_region(x: i32, y: i32) -> bool {
 /// Drawdoo takes a click or the wheel at (x, y).
 fn takes_at(x: i32, y: i32) -> bool {
     !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y)
+}
+
+/// Drawdoo is off but for its sticky objects (no snip being drawn, no menu open, nothing dragged).
+fn pins_only() -> bool {
+    CONSTRAINED.load(SeqCst) && !GRAB.load(SeqCst)
 }
 
 /// Drawdoo takes the keys now.
@@ -487,8 +495,18 @@ fn key(vk: u16, down: bool) -> bool {
                 ACTIVE.store(false, SeqCst);
                 push(Raw::FailSafe);
                 false
+            } else if pins_only() && (CTRL.contains(&vk) || SHIFT.contains(&vk)) {
+                // Windows gets them too, or a Ctrl+V that passes (below) would type a "v".
+                s.shared.insert(vk);
+                push(Raw::Key { vk, down: true });
+                false
+            } else if pins_only() && vk == 0x56 && held(&s, &CTRL) {
+                // Ctrl+V while Drawdoo is off but for its sticky objects: the program's, as with Drawdoo off (a snip
+                // just taken has the pointer on it and the click that ended it).
+                false
             } else {
                 s.swallowed.insert(vk);
+                s.shared.remove(&vk);
                 note_taken(&mut s);
                 push(Raw::Key { vk, down: true });
                 true
@@ -496,6 +514,9 @@ fn key(vk: u16, down: bool) -> bool {
         } else if s.swallowed.remove(&vk) {
             push(Raw::Key { vk, down: false });
             true
+        } else if s.shared.remove(&vk) {
+            push(Raw::Key { vk, down: false });
+            false
         } else {
             false
         };
@@ -740,7 +761,7 @@ mod tests {
     #[test]
     fn only_keys_seen_going_up_count_as_stuck() {
         // A key never seen (it went down before the hooks were set) is the user's: never let go of.
-        let s = State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false };
+        let s = State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), shared: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false };
         assert!(stuck_keys(&s).iter().all(|vk| s.phys.get(vk) == Some(&false)));
     }
 }

@@ -124,7 +124,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Caps", '-', "All the keys (the cheat sheet)", 58),
     (IDLE, "Ctrl+A", '-', "Select every point", 55),
     (IDLE, "Mmouse", 'D', "Delete every point the drag crosses", 50),
-    (IDLE, "Ctrl+V", '-', "Paste: copied points, pictures, an idex", 48),
+    (IDLE, "Ctrl+V", '-', "Paste: copied points, a snip, pictures, an idex", 48),
     (IDLE, "Space+S/D", 'Q', "A square / rectangle from a corner", 45),
     (IDLE, "G", 'Q', "A rectangle that becomes a picture of the screen", 40),
     (IDLE, "C", '-', "Batch mode: a circle that selects or deletes", 38),

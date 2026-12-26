@@ -2747,3 +2747,46 @@ fn f1_toggles_the_magnifier_and_f2_f3_with_the_wheel_set_its_size_and_zoom() {
     tap(&mut e, vk::F3);
     assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Idex")));
 }
+
+#[test]
+fn copy_image_is_on_every_pictures_menu_and_pasting_it_makes_another_one_like_it() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    // A snip.
+    mv(&mut e, 100.0, 100.0);
+    e.begin_snip();
+    mv(&mut e, 300.0, 200.0);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    let id = e.doc.objects[0].id;
+    e.grabbed(id, "pictures/snip.png".into(), 200, 100, drawdoo_edit::geom::v(100.0, 100.0));
+    let snip = e.doc.get(id).unwrap().clone();
+    assert!(drawdoo_edit::editor::shows_whole_image(&snip));
+    // RButton on it, I: the host copies it.
+    e.effects.clear();
+    mv(&mut e, 200.0, 150.0);
+    btn(&mut e, Btn::R, true);
+    btn(&mut e, Btn::R, false);
+    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.items.iter().any(|i| i.key == 'i' && i.label == "Copy image" && i.enabled)));
+    tap(&mut e, 0x49);
+    assert!(e.effects.contains(&Effect::CopyPicture(id)), "{:?}", e.effects);
+    // Pasted (the host hands the object back): another snip, sticky too, centred on the pointer.
+    mv(&mut e, 1000.0, 500.0);
+    e.paste_objects(&[snip.clone()], false);
+    let o = e.doc.objects.last().unwrap();
+    assert!(e.doc.objects.len() == 2 && o.id != id && o.is_sticky() && Editor::is_snip(o));
+    assert_eq!(xy(&e, 1), vec![(900.0, 450.0), (1100.0, 450.0), (1100.0, 550.0), (900.0, 550.0)]);
+    // In place (Mirror): the image goes with its points.
+    let f = o.picture.as_ref().unwrap().frame.unwrap();
+    assert_eq!(f[0], [900.0, 450.0]);
+    // Both hide what is behind them; a screen picture only while Drawdoo is fully on.
+    e.add_picture("pictures/screen.png".into(), 1920, 1080, Some("a screenshot of the whole screen".into()), true).unwrap();
+    let what = |e: &mut Editor, on| e.picture_covers(on).into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>();
+    assert_eq!(what(&mut e, true), vec![("screen", [0.0, 0.0, 1920.0, 1080.0]), ("snip", [100.0, 100.0, 300.0, 200.0]), ("snip", [900.0, 450.0, 1100.0, 550.0])]);
+    assert_eq!(what(&mut e, false).len(), 2);
+    // A corner dragged free of the ratio: no longer the whole image as it is.
+    let mut o = snip.clone();
+    o.points[2].x += 40.0;
+    assert!(!drawdoo_edit::editor::shows_whole_image(&o));
+}

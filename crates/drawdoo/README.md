@@ -62,7 +62,8 @@ As Snipaste did on the same keys. LWin+RButton turns Drawdoo on only for the sni
 is (since 2026-12-04: click, move, click; there is no drag any more): its first corner where the pointer is when
 LWin+RButton is pressed, then the rectangle follows the pointer with no button held (always sharp; the wheel does
 nothing to it; Space moves it), and a Lmouse click sets the opposite corner: the screen under it (without the drawdoo)
-becomes a picture (`pictures\grabbed <ms>.png`). A click on the first corner itself waits for a move; Esc or an RButton
+becomes a picture (`pictures\grabbed <ms>.png`), and its image is on the clipboard (see "Snips and the clipboard").
+A click on the first corner itself waits for a move; Esc or an RButton
 click ends the snip with nothing. AutoHotkey (`DD_Snip`, unchanged) sends command 24 as the RButton goes down (it
 swallows it), then 25 once it is let go, which now changes nothing (the rectangle goes on following the pointer). On a
 sticky object, where Drawdoo has the mouse and AutoHotkey never sees LWin+RButton, Drawdoo starts the snip itself.
@@ -93,6 +94,24 @@ screen for that moment. CapsLock & f turns Drawdoo fully on (LWin+RButton is the
 objects are usable again. They belong to their drawdoo: opening another one (F1, F3, CapsLock & d or g, a snip that
 starts a new snip idex) leaves them there, and they come back with it (Drawdoo starts with them on if it is the one
 opened). Sticky objects keep their layer (One layer up / down); a snip is put on top when it is made.
+
+### Snips and the clipboard (2026-12-25)
+
+A snip is put on the clipboard as it is taken, and so is any closed object with a picture in it by its RButton menu's
+*Copy image* (I). It is there three times: as a PNG, as a bitmap (24 bits; see-through parts white) and in Drawdoo's own
+format ("Drawdoo Object": the object as JSON and its image file).
+
+- Ctrl+V in another program, or anywhere while Drawdoo is off: the image. Off includes the time when only sticky objects
+  are there, also with the pointer on the snip just taken (Ctrl+V is never a sticky object's; Ctrl and Shift go to
+  Windows there too).
+- Ctrl+V (or P) while Drawdoo is on: another object like it (a snip gives a sticky snip), centred on the pointer, on top.
+  Into another idex its image is copied too. If its image file is gone, the image comes as an ordinary picture.
+- What is copied is what shows: the image file's own pixels while the whole image shows in its own colours; cropped or
+  tiled (Mirror, Edge), distorted, or recoloured, the picture as drawn (without its line and opacity), at the image's own
+  resolution. So what was cropped away isn't in the copied image.
+
+CapsLock & d's picture of the screen and the pictures taken with G are not copied by themselves. Ctrl+C is still for
+points; with nothing selected it leaves the clipboard alone.
 
 ## Keys while it is on
 
@@ -351,7 +370,9 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
   history.
 
 `%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, factory defaults; read at start),
-`state.json` (on, shown, the file, the folder, art, names, recording, vary), `prefs.json` (names, the artistic look,
+`state.json` (on, shown, the file, the folder, art, names, recording, vary, `covers`: the pictures that show now, each
+with its object, what it is ("screen": CapsLock & d's, only while Drawdoo is on, "snip", "picture"), its place on the
+screen and its image file; Mindoo's recodoo looks at the programs behind them), `prefs.json` (names, the artistic look,
 the padlock, and F4's `defaults`: per kind colour, fill, thickness, curvature, even, plus `vary`), `drawdoo.log`.
 `events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
 change.
@@ -441,7 +462,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
   under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
   goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
-  plain strokes shown for a recording). 30 what recordings, the magnifier and snips show (lParam mask << 16 | values;
+  plain strokes shown for a recording, 256 pictures cover something: `covers` in state.json). 30 what recordings, the magnifier and snips show (lParam mask << 16 | values;
   answered at once: see "Recordings, the magnifier and snips"). 90 (`--test` only): the main thread stops for lparam ms (the guard's test);
   91 / 92 (`--test` only): the hooks go as if Windows had removed them (92: and can't be set again).
   `drawdoo.exe --cmd N [--ahk L]` hands N (and lparam L) to the running one.
@@ -461,7 +482,7 @@ target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-
 `--replay` feeds a script to the editor without the hooks (`drag L 200 200 500 200`, `down d` / `up d`, `wheel 3`,
 `circle q 600 750 120`, `key 3`, `key f5`, `press L`, `type text`, `delta 0 -40`, `cheat`, `artistic` (glitch switched),
 `scribbles` (switched), `recording on` / `recording off`, `shot name`, `cursorshot name 1.5`,
-`lookups`, `wait 300`) and saves both layers over
+`lookups`, `wait 300`, `clipboard on`: snips and *Copy image* reach the real clipboard, off otherwise) and saves both layers over
 four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (the user's own keys and clicks pass).
 `DRAWDOO_DEBUG=1` logs the pointer's relative moves and warps, and the keys and buttons handed over, to drawdoo.log.
 Testing the installed one live with marked input (`SendInput` with `dwExtraInfo` 0x0D0DD00D): `SetCursorPos` moves
@@ -471,6 +492,7 @@ never show in a screenshot: check the log, state.json and the drawdoo file inste
 `key v`, `up ctrl` pastes what is on the clipboard (put it back afterwards). The eyedropper copies the screen with
 BitBlt without CAPTUREBLT (layered windows come along on a composed desktop; CAPTUREBLT can make the pointer
 flicker); `DRAWDOO_CAPTUREBLT=1` adds it. Replay keys also take `up`, `down`, `left`, `right` and `4`.
+`tools\clipboard_test.py` checks snips, *Copy image* and pasting against the real clipboard (saved and put back).
 The emergency key in a test: `--test` with `DRAWDOO_EMERGENCY_SCOPE=<folder>` ends only programs in that folder (a
 copy of ping.exe named AutoHotkeyDummy.exe stands in for AutoHotkey). Keys sent in one burst through AutoHotkey's
 remaps can leave Ctrl / Shift / Alt down for Windows: pause between them and check `GetAsyncKeyState` afterwards.

@@ -4,6 +4,10 @@
 //! the file it was copied from ("FileNameW"), or the image's address in a web
 //! page ("HTML Format": the <img src>, else the page's SourceURL; or
 //! "UniformResourceLocatorW").
+//!
+//! And to the clipboard (`set_image`, 2026-12-25): a snip as it is taken, a picture's "Copy image": as PNG and as a
+//! bitmap for other programs, and as the Drawdoo object it is (its own format), so Ctrl+V in Drawdoo makes another one
+//! like it. Whatever is copied anywhere next replaces all three.
 
 use skia_safe::{AlphaType, ColorType, Data, EncodedImageFormat, ImageInfo, images};
 use std::path::PathBuf;
@@ -18,6 +22,86 @@ pub enum Clip {
     Image { png: Vec<u8>, w: u32, h: u32, source: Option<String> },
     /// An idex folder copied (it has an idex.json).
     Idex(PathBuf),
+    /// A picture Drawdoo put there: its object (JSON) and its image file.
+    Object { object: serde_json::Value, file: PathBuf },
+}
+
+/// Drawdoo's own format: {"object": the picture object, "file": its image file}.
+const OBJECT_FORMAT: &str = "Drawdoo Object";
+
+/// Opens the clipboard (another program may hold it for a moment: up to 0.2 s of tries).
+fn open(owner: F::HWND) -> bool {
+    for _ in 0..10 {
+        if unsafe { D::OpenClipboard(owner) } != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+/// Bytes into a clipboard format (the clipboard open and emptied by us).
+unsafe fn put(fmt: u32, data: &[u8]) -> bool {
+    unsafe {
+        let h = M::GlobalAlloc(M::GMEM_MOVEABLE, data.len());
+        if h.is_null() {
+            return false;
+        }
+        let p = M::GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            F::GlobalFree(h);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        M::GlobalUnlock(h);
+        if D::SetClipboardData(fmt, h).is_null() {
+            F::GlobalFree(h);
+            return false;
+        }
+        true
+    }
+}
+
+/// An image on the clipboard: PNG (it keeps transparency), a bitmap (24 bits, over white where it is see-through:
+/// what every program can paste), and the Drawdoo object it is, for Drawdoo itself.
+pub fn set_image(owner: F::HWND, w: u32, h: u32, rgba: &[u8], png: &[u8], object: &serde_json::Value, file: &std::path::Path) -> bool {
+    let dib = rgba_to_dib(w, h, rgba);
+    let own = serde_json::json!({"object": object, "file": file.display().to_string()}).to_string();
+    if !open(owner) {
+        return false;
+    }
+    unsafe {
+        D::EmptyClipboard();
+        let ok = put(CF_DIB, &dib) & put(format("PNG"), png);
+        put(format(OBJECT_FORMAT), own.as_bytes());
+        D::CloseClipboard();
+        ok
+    }
+}
+
+/// RGBA rows (top first) as a CF_DIB: 24 bits a pixel, bottom first, see-through pixels over white.
+fn rgba_to_dib(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let (wu, hu) = (w as usize, h as usize);
+    let stride = (wu * 3).div_ceil(4) * 4;
+    let mut out = Vec::with_capacity(40 + stride * hu);
+    out.extend(40u32.to_le_bytes());
+    out.extend((w as i32).to_le_bytes());
+    out.extend((h as i32).to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(24u16.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // BI_RGB
+    out.extend(((stride * hu) as u32).to_le_bytes());
+    out.extend([0u8; 16]);
+    for y in (0..hu).rev() {
+        let row = &rgba[y * wu * 4..(y + 1) * wu * 4];
+        for px in row.chunks_exact(4) {
+            let a = px[3] as u32;
+            let over = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+            out.extend([over(px[2]), over(px[1]), over(px[0])]);
+        }
+        out.resize(out.len() + stride - wu * 3, 0);
+    }
+    out
 }
 
 /// Empties the clipboard (objects copied in Drawdoo: Ctrl+V then pastes them, not an older image).
@@ -73,15 +157,7 @@ fn utf16(b: &[u8]) -> String {
 /// What the clipboard holds that can be a picture (None: nothing).
 pub fn read(owner: F::HWND) -> Option<Clip> {
     unsafe {
-        let mut opened = false;
-        for _ in 0..10 {
-            if D::OpenClipboard(owner) != 0 {
-                opened = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        if !opened {
+        if !open(owner) {
             return None;
         }
         let out = read_open();
@@ -92,6 +168,16 @@ pub fn read(owner: F::HWND) -> Option<Clip> {
 
 unsafe fn read_open() -> Option<Clip> {
     unsafe {
+        // A picture Drawdoo put there (as long as its image file is still there; else its image, below).
+        if let Some(v) = bytes(format(OBJECT_FORMAT)).and_then(|b| {
+            let end = b.iter().rposition(|&c| c == b'}')?; // the memory block can be longer than what was put in it
+            serde_json::from_slice::<serde_json::Value>(&b[..=end]).ok()
+        }) {
+            let file = PathBuf::from(v["file"].as_str().unwrap_or(""));
+            if v["object"].is_object() && file.is_file() {
+                return Some(Clip::Object { object: v["object"].clone(), file });
+            }
+        }
         // Files copied (Explorer): the picture files among them.
         if D::IsClipboardFormatAvailable(CF_HDROP) != 0 {
             let h = D::GetClipboardData(CF_HDROP);
@@ -204,6 +290,15 @@ fn dib_to_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, hh as u32, out))
 }
 
+/// An image file's bytes as RGBA rows (top first, not premultiplied).
+pub fn decode(file: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let img = images::deferred_from_encoded_data(Data::new_copy(file), None)?;
+    let (w, h) = (img.width(), img.height());
+    let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Unpremul, None);
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    img.read_pixels(&info, &mut out, (w * 4) as usize, (0, 0), skia_safe::image::CachingHint::Disallow).then_some((w as u32, h as u32, out))
+}
+
 /// RGBA rows as PNG bytes.
 pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let info = ImageInfo::new((w as i32, h as i32), ColorType::RGBA8888, AlphaType::Unpremul, None);
@@ -216,4 +311,21 @@ pub fn picture_size(p: &std::path::Path) -> Option<(u32, u32)> {
     let bytes = std::fs::read(p).ok()?;
     let img = images::deferred_from_encoded_data(Data::new_copy(&bytes), None)?;
     Some((img.width() as u32, img.height() as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bitmap_reads_back_as_it_was_and_see_through_becomes_white() {
+        // 3 x 2: rows padded to 4 bytes, bottom first.
+        let rgba: Vec<u8> = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 10, 20, 30, 255, 200, 100, 50, 255, 9, 9, 9, 0];
+        let dib = rgba_to_dib(3, 2, &rgba);
+        assert_eq!(dib.len(), 40 + 12 * 2);
+        let (w, h, back) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(&back[..20], &rgba[..20]);
+        assert_eq!(&back[20..], &[255, 255, 255, 255]);
+    }
 }

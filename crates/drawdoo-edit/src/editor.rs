@@ -146,6 +146,9 @@ pub enum Effect {
     Paste,
     /// Ctrl+C copied objects: the host empties the clipboard, so Ctrl+V pastes them, not an older image.
     Copied,
+    /// A picture's menu, "Copy image": the host puts it on the clipboard, for other programs the image as it shows,
+    /// for Drawdoo the object itself (`paste_objects`).
+    CopyPicture(Id),
     /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
     /// and calls `grabbed`.
     Grab(Id),
@@ -3578,8 +3581,9 @@ impl Editor {
                     }
                 },
                 (L::C, false) => {
-                    self.copy();
-                    self.effects.push(Effect::Copied);
+                    if self.copy() {
+                        self.effects.push(Effect::Copied);
+                    }
                 }
                 // Ctrl+Shift+V: the copied objects where they were, on top.
                 (L::V, false) if c.shift => self.paste_at(true),
@@ -5647,11 +5651,18 @@ impl Editor {
     // ------------------------------------------------------------------ copy and paste
 
     /// Ctrl+C: the selected points only; runs of them become objects of their own on paste.
-    fn copy(&mut self) {
+    /// The selected points copied; false with nothing selected (what was copied before, here or on the clipboard,
+    /// stays: a snip's image).
+    fn copy(&mut self) -> bool {
         let out = self.selected_parts();
+        if out.is_empty() {
+            self.toast("Nothing selected to copy", 1000);
+            return false;
+        }
         let count: usize = out.iter().map(|o| o.points.len()).sum();
         self.clipboard = out;
         self.toast(format!("Copied {count} point{}", if count == 1 { "" } else { "s" }), 1000);
+        true
     }
 
     /// The selected points as objects: whole objects, or each run of selected points as an open object of
@@ -5755,13 +5766,22 @@ impl Editor {
             self.toast("Nothing copied", 900);
             return;
         }
-        let pts: Vec<V> = self.clipboard.iter().flat_map(|o| o.points.iter().map(|p| p.p())).collect();
+        let clip = self.clipboard.clone();
+        self.paste_objects(&clip, in_place);
+    }
+
+    /// Objects pasted on top, selected: centred on the pointer, or (`in_place`) where they are. Those copied in
+    /// Drawdoo, or the picture a snip or "Copy image" put on the clipboard (the host has its image in this idex).
+    pub fn paste_objects(&mut self, clip: &[Object], in_place: bool) {
+        let pts: Vec<V> = clip.iter().flat_map(|o| o.points.iter().map(|p| p.p())).collect();
+        if pts.is_empty() {
+            return;
+        }
         let (lo, hi) = pts.iter().fold((v(f64::MAX, f64::MAX), v(f64::MIN, f64::MIN)), |(lo, hi), p| (v(lo.x.min(p.x), lo.y.min(p.y)), v(hi.x.max(p.x), hi.y.max(p.y))));
         let d = if in_place { v(0.0, 0.0) } else { self.cursor - (lo + hi) * 0.5 };
-        let clip = self.clipboard.clone();
         let mut new_pts = Vec::new();
         self.edit(|e| {
-            let (names, ids) = e.add_copies(&clip, d);
+            let (names, ids) = e.add_copies(clip, d);
             new_pts = ids.into_iter().map(|(_, n)| n).collect();
             Some(("pasted".into(), format!("pasted {}{}", names.join(", "), if in_place { " where it was copied" } else { "" })))
         });
@@ -5790,6 +5810,11 @@ impl Editor {
                 p.created = now;
                 p.modified = now;
                 ids.push((old, p.id));
+            }
+            // A picture shown in place (Mirror, Edge): its image goes with it.
+            if let Some(f) = o.picture.as_mut().and_then(|p| p.frame.as_mut()) {
+                f[0][0] += d.x;
+                f[0][1] += d.y;
             }
             names.push(o.name.clone());
             self.doc.objects.push(o);
@@ -5870,6 +5895,29 @@ impl Editor {
     /// of their own as long as those hold only snips (the host's store).
     pub fn is_snip(o: &Object) -> bool {
         o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SNIP_SOURCE))
+    }
+
+    /// The pictures that show, bottom first: what hides the programs behind them (Mindoo's recodoo looks there):
+    /// their object, what they are ("screen": CapsLock+D's, "snip", "picture") and their place (left, top, right,
+    /// bottom). `on`: Drawdoo is fully on (CapsLock+D's shows only then). Faint ones (under 10 %) hide nothing.
+    pub fn picture_covers(&mut self, on: bool) -> Vec<(Id, &'static str, [f64; 4])> {
+        self.prepare();
+        let mut out = Vec::new();
+        for o in &self.doc.objects {
+            let Some(pic) = &o.picture else { continue };
+            let screen = Editor::is_screen_background(o);
+            if pic.opacity < 10.0 || (screen && !on) {
+                continue;
+            }
+            let Some(g) = self.geo.get(&o.id) else { continue };
+            if g.samples.len() < 3 {
+                continue;
+            }
+            let pts: Vec<V> = g.samples.iter().map(|s| s.p).collect();
+            let b = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |a, p| [a[0].min(p.x), a[1].min(p.y), a[2].max(p.x), a[3].max(p.y)]);
+            out.push((o.id, if screen { "screen" } else if Editor::is_snip(o) { "snip" } else { "picture" }, b));
+        }
+        out
     }
 
     /// "Parent new objects here" (RButton menu): a picture's own setting, else the object's.
@@ -6224,6 +6272,7 @@ impl Editor {
                 }
             }
             'f' => self.fit_picture(t),
+            'i' => self.effects.push(Effect::CopyPicture(t)),
             _ => self.context_action(key, Some(t), None, at),
         }
     }
@@ -6572,6 +6621,7 @@ impl Editor {
             let Some(pic) = o.picture.clone() else { return };
             title = o.name.clone();
             let lock = |b: bool| if b { "locked" } else { "free" };
+            labels.push(item('i', "Copy image", true, "On the clipboard: other programs paste the image as it shows here; pasted in Drawdoo (Ctrl+V), another picture like this one."));
             labels.push(item('a', format!("Aspect ratio: {}", lock(pic.lock_aspect)), true, "Locked: a dragged corner resizes it whole, its proportions kept. Free: a dragged corner stretches it (distorts it, in Clip)."));
             labels.push(item('s', format!("Scale: {}", lock(pic.lock_scale)), true, "Locked: it keeps its size; drags move it, never resize it."));
             labels.push(item('p', format!("Position: {}", lock(pic.lock_position)), true, "Locked: it stays where it is; a dragged corner resizes it round its centre."));
@@ -7945,6 +7995,35 @@ enum Found {
     Edges(Vec<(Id, usize)>),
 }
 
+/// A picture that shows its whole image undistorted (it may be moved, turned or scaled): Clip, its points on the
+/// image's corners in order, its sides in the image's ratio and at right angles.
+pub fn shows_whole_image(o: &Object) -> bool {
+    let Some(pic) = &o.picture else { return false };
+    if pic.mode != model::PicMode::Clip || o.points.len() != 4 || pic.tex.len() != 4 {
+        return false;
+    }
+    let (w, h) = (pic.w as f64, pic.h as f64);
+    // The corners of its image, each within 1.5 px (a snip's frame falls between pixels).
+    let whole = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].iter().zip(&pic.tex).all(|(c, t)| (c[0] - t[0]).abs() <= 1.5 && (c[1] - t[1]).abs() <= 1.5);
+    let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+    let (a, b, c) = (p[1] - p[0], p[3] - p[0], p[2] - p[0]);
+    let off = (a + b - c).len().max((a.x * b.x + a.y * b.y).abs() / a.len().max(1.0));
+    let ratio = (a.len() / w.max(1.0)) / (b.len() / h.max(1.0)).max(1e-9);
+    whole && off <= 1.5 && (ratio - 1.0).abs() < 0.02
+}
+
+/// How many pixels of its image one screen pixel of a picture shows (the larger of its two directions).
+pub fn image_scale(o: &Object) -> f64 {
+    let Some(pic) = &o.picture else { return 1.0 };
+    let p: Vec<V> = o.points.iter().map(|p| p.p()).collect();
+    let (u, w) = match (pic.mode, pic.frame) {
+        (model::PicMode::Mirror | model::PicMode::Edge, Some(f)) => (v(f[1][0], f[1][1]).len(), v(f[2][0], f[2][1]).len()),
+        _ if p.len() >= 4 => ((p[1] - p[0]).len(), (p[3] - p[0]).len()),
+        _ => return 1.0,
+    };
+    (pic.w as f64 / u.max(1.0)).max(pic.h as f64 / w.max(1.0))
+}
+
 pub fn make_geo(o: &Object, scale: f64) -> Geo {
     let g: Vec<GPt> = o.gpts();
     let samples = geom::samples(&g, o.closed, 0.2);
@@ -8907,7 +8986,7 @@ impl Editor {
         });
         if pin {
             self.select_only(&[], None);
-            self.toast("Pinned: drag it; its corners scale it; RButton: its menu (Delete it); Esc hides the pins", 2500);
+            self.toast("Copied, and pinned: drag it; its corners scale it; RButton: its menu (Delete it); Esc hides the pins", 2500);
         }
     }
 

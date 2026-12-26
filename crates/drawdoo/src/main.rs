@@ -423,6 +423,11 @@ struct App {
     pending_lookups: usize,
     veil_back_at: Option<Instant>,
     replay: bool,
+    /// A replay whose snips and "Copy image" go to the real clipboard (`clipboard on`).
+    replay_clipboard: bool,
+    /// The pictures shown over the programs (`sync_covers`), and when they last changed.
+    covers: Vec<Value>,
+    covers_at: Instant,
     last_render: Instant,
     cursors: cursor::Cursors,
     /// The pointer's moves are swallowed and come as distances (a popup bar, dragging a point).
@@ -583,6 +588,9 @@ impl App {
             pending_lookups: 0,
             veil_back_at: None,
             replay: a.replay.is_some(),
+            replay_clipboard: false,
+            covers: Vec::new(),
+            covers_at: Instant::now(),
             last_render: Instant::now(),
             cursors: cursor::Cursors::new(),
             relative: false,
@@ -685,7 +693,8 @@ impl App {
             | ((art == Art::Glitch) as u32) << 4
             | (self.editor.names as u32) << 5
             | ((art == Art::Scribbles) as u32) << 6
-            | (self.rec_shown as u32) << 7;
+            | (self.rec_shown as u32) << 7
+            | ((!self.covers.is_empty()) as u32) << 8;
         BITS.with(|b| b.set(bits));
         if self.listener != 0 {
             unsafe { W::PostMessageW(self.listener as F::HWND, MSG_STATE, bits as usize, self.msg_hwnd as isize) };
@@ -699,6 +708,7 @@ impl App {
             "objects": d.objects.len(), "t": sys::now_ms(), "artistic": art != Art::None, "art": art.word(), "names": self.editor.names,
             "recording": self.rec_shown, "vary": self.editor.defaults.vary, "capture": self.editor.capture, "capture_bits": self.editor.capture.bits(),
             "idex": self.store.idex_name(), "idex_path": self.store.idex.display().to_string(),
+            "covers": self.covers,
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         });
         let _ = std::fs::write(self.app_dir.join("state.json"), serde_json::to_string_pretty(&state).unwrap_or_default());
@@ -837,6 +847,34 @@ impl App {
         log("deactivated");
         // Pinned pictures shown: on where they are.
         self.sync_pins();
+    }
+
+    /// The pictures shown over the programs, for Mindoo's recodoo (state.json `covers`, bit 256 while there are any):
+    /// it looks at what is behind them. Told when they change, at most four times a second (one being dragged).
+    fn sync_covers(&mut self) {
+        if self.covers_at.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        let now: Vec<Value> = if !self.visible || self.peek || (guard::away() != guard::Away::No && !self.replay) || !self.editor.doc.objects.iter().any(|o| o.picture.is_some()) {
+            Vec::new()
+        } else {
+            let on = self.active && !self.constrained;
+            self.editor
+                .picture_covers(on)
+                .into_iter()
+                .filter_map(|(id, what, b)| {
+                    let o = self.editor.doc.get(id)?;
+                    let file = self.store.idex.join(o.picture.as_ref()?.file.replace('/', "\\"));
+                    let r: Vec<i32> = b.iter().map(|v| v.round() as i32).collect();
+                    Some(json!({"id": id, "name": o.name, "what": what, "rect": r, "file": file.display().to_string()}))
+                })
+                .collect()
+        };
+        if now != self.covers {
+            self.covers = now;
+            self.covers_at = Instant::now();
+            self.publish();
+        }
     }
 
     /// Where the sticky objects are (snips, and any object with Sticky on: their insides, open ones' strokes,
@@ -1231,6 +1269,7 @@ impl App {
                 self.effects();
                 self.force_render();
             }
+            Some(clipboard::Clip::Object { object, file }) => self.paste_object(&object, &file),
             Some(_) => self.paste_picture(),
             None => self.editor.paste(),
         }
@@ -1374,6 +1413,10 @@ impl App {
         match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
             Ok(rel) => {
                 self.editor.grabbed(id, rel, w as u32, h as u32, drawdoo_edit::geom::v(x0 as f64, y0 as f64));
+                // On the clipboard too, as snipping tools do (2026-12-25; not CapsLock+D's, `screenshot_picture`).
+                if !self.copy_picture(id) {
+                    self.editor.toast("The picture is here, but another program holds the clipboard: RButton, Copy image", 3000);
+                }
                 self.effects();
                 self.force_render();
             }
@@ -1420,7 +1463,7 @@ impl App {
                 p.opacity = 100.0;
                 p.hsv = [0.5, 1.0, 1.0];
             }
-            render::draw_picture(c, &plain, &geo, &self.store.dir);
+            render::draw_picture(c, &plain, &geo, &self.store.idex);
         }
         let img = surface.image_snapshot();
         let Some(data) = img.encode(None, skia_safe::EncodedImageFormat::PNG, 100) else { return };
@@ -1441,6 +1484,7 @@ impl App {
         match clipboard::read(self.msg_hwnd) {
             Some(clipboard::Clip::Files(files)) => self.import_pictures(&files),
             Some(clipboard::Clip::Idex(_)) => {}
+            Some(clipboard::Clip::Object { object, file }) => self.paste_object(&object, &file),
             Some(clipboard::Clip::Image { png, w, h, source }) => {
                 let stem = format!("pasted {}", sys::now_ms());
                 match self.store.add_picture_bytes(&png, &stem, &self.editor.doc) {
@@ -1452,6 +1496,74 @@ impl App {
             }
             None => self.editor.toast("No picture on the clipboard (an image, or picture files copied)", 1800),
         }
+    }
+
+    /// A picture Drawdoo put on the clipboard (a snip, "Copy image"): another one like it, centred on the pointer.
+    /// From another idex, its image is copied into this one.
+    fn paste_object(&mut self, object: &serde_json::Value, file: &Path) {
+        let Ok(mut o) = serde_json::from_value::<drawdoo_edit::model::Object>(object.clone()) else { return };
+        let Some(pic) = o.picture.as_mut() else { return };
+        let rel = match file.strip_prefix(&self.store.idex) {
+            Ok(r) => Ok(r.display().to_string().replace('\\', "/")),
+            Err(_) => self.store.add_picture(file, &self.editor.doc),
+        };
+        match rel {
+            Ok(r) => {
+                pic.file = r;
+                self.editor.paste_objects(&[o], false);
+            }
+            Err(e) => self.editor.toast(format!("Could not copy the picture: {e}"), 2500),
+        }
+    }
+
+    /// A picture on the clipboard: for other programs its image as it shows, for Drawdoo the object itself.
+    /// (A replay leaves the user's clipboard alone unless its script says `clipboard on`.)
+    fn copy_picture(&mut self, id: u64) -> bool {
+        if self.replay && !self.replay_clipboard {
+            return true;
+        }
+        let Some(o) = self.editor.doc.get(id).cloned() else { return false };
+        let Some(file) = o.picture.as_ref().map(|p| self.store.idex.join(p.file.replace('/', "\\"))) else { return false };
+        let Some((w, h, rgba, png)) = self.picture_as_shown(&o, &file) else { return false };
+        let Ok(v) = serde_json::to_value(&o) else { return false };
+        let ok = clipboard::set_image(self.msg_hwnd, w, h, &rgba, &png, &v, &file);
+        log(&format!("{} ({w} x {h}) {} the clipboard", o.name, if ok { "copied to" } else { "could not be copied to" }));
+        ok
+    }
+
+    /// A picture's image as it shows, without its line and opacity: w, h, RGBA, PNG. Whole and undistorted, its
+    /// colours unchanged: the image file's own pixels. Else (cropped or tiled in Mirror and Edge, distorted, its
+    /// colours changed) drawn, at the image's own resolution where it can be.
+    fn picture_as_shown(&mut self, o: &drawdoo_edit::model::Object, file: &Path) -> Option<(u32, u32, Vec<u8>, Vec<u8>)> {
+        let pic = o.picture.as_ref()?;
+        if pic.hsv == [0.5, 1.0, 1.0] && ed::shows_whole_image(o) {
+            let bytes = std::fs::read(file).ok()?;
+            let (w, h, rgba) = clipboard::decode(&bytes)?;
+            let png = if bytes.starts_with(b"\x89PNG") { bytes } else { clipboard::encode_png(w, h, &rgba)? };
+            return Some((w, h, rgba, png));
+        }
+        let geo = ed::make_geo(o, self.editor.scale);
+        if geo.samples.len() < 3 {
+            return None;
+        }
+        // Its outline without the line's own width.
+        let b = geo.samples.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, s| [b[0].min(s.p.x), b[1].min(s.p.y), b[2].max(s.p.x), b[3].max(s.p.y)]);
+        // How many of the image's pixels one of the screen's shows (a picture shown small is not copied small).
+        let k = ed::image_scale(o).clamp(0.05, 8.0).min(8000.0 / (b[2] - b[0]).max(b[3] - b[1]).max(1.0));
+        let (w, h) = ((((b[2] - b[0]) * k).round() as i32).max(1), (((b[3] - b[1]) * k).round() as i32).max(1));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h))?;
+        {
+            let c = surface.canvas();
+            c.clear(skia_safe::Color::TRANSPARENT);
+            c.scale((k as f32, k as f32));
+            c.translate((-b[0] as f32, -b[1] as f32));
+            let mut plain = o.clone();
+            plain.picture.as_mut()?.opacity = 100.0;
+            render::draw_picture(c, &plain, &geo, &self.store.idex);
+        }
+        let png = surface.image_snapshot().encode(None, skia_safe::EncodedImageFormat::PNG, None)?.as_bytes().to_vec();
+        let (w, h, rgba) = clipboard::decode(&png)?;
+        Some((w, h, rgba, png))
     }
 
     /// CapsLock+D: the screen (without the drawdoo) as a picture under everything (Drawdoo off: in a new idex).
@@ -1827,6 +1939,10 @@ impl App {
                 Effect::PastePicture => self.paste_picture(),
                 Effect::Paste => self.paste(),
                 Effect::Copied => clipboard::clear(self.msg_hwnd),
+                Effect::CopyPicture(id) => {
+                    let ok = self.copy_picture(id);
+                    self.editor.toast(if ok { "Image copied" } else { "Could not copy the image (its file is gone, or another program holds the clipboard)" }, if ok { 1000 } else { 3000 });
+                }
                 Effect::Grab(id) => {
                     self.grab_picture(id);
                     if self.snip_backdrop.take().is_some() {
@@ -2489,6 +2605,7 @@ impl App {
                 self.effects();
             }
             self.sync_pins();
+            self.sync_covers();
             self.tick();
             self.update_magnifier();
             if self.editor.dirty && self.last_render.elapsed() >= RENDER_GAP {
@@ -2754,6 +2871,8 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
                 app.effects();
             }
             "screenshot" => app.command(23, 0),
+            // clipboard on|off: snips and Copy image go to the real clipboard (off in a replay unless said).
+            "clipboard" => app.replay_clipboard = w.get(1).copied() != Some("off"),
             // tipsreport <file>: for each context, how many tips there are and how many show with 2 and 3 lines.
             "tipsreport" => {
                 let out = PathBuf::from(line.splitn(2, ' ').nth(1).unwrap_or("tips-report.txt").trim());
@@ -2808,6 +2927,7 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             "wait" => {
                 let end = Instant::now() + Duration::from_millis(num(1) as u64);
                 while Instant::now() < end {
+                    app.sync_covers();
                     app.tick();
                     app.render();
                     std::thread::sleep(Duration::from_millis(10));
