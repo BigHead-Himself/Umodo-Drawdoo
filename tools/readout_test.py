@@ -112,11 +112,18 @@ def idle():
 
 
 def put(f, d):
-    """pywin32's SetClipboardData takes a text of digits only for a handle: Python ends there, the rest is lost."""
-    if f == wc.CF_UNICODETEXT:
-        wc.SetClipboardText(d, f)
-    else:
-        wc.SetClipboardData(f, d)
+    """Not pywin32's SetClipboardData: it takes a text of digits only for a handle, and Python ends there."""
+    d = (d + '\0').encode('utf-16-le') if isinstance(d, str) else d
+    if not isinstance(d, bytes) or not d:
+        return
+    k32, u32 = C.WinDLL('kernel32'), C.WinDLL('user32')
+    k32.GlobalAlloc.restype, k32.GlobalAlloc.argtypes = C.c_void_p, [C.c_uint, C.c_size_t]
+    k32.GlobalLock.restype, k32.GlobalLock.argtypes = C.c_void_p, [C.c_void_p]
+    k32.GlobalUnlock.argtypes, u32.SetClipboardData.argtypes = [C.c_void_p], [C.c_uint, C.c_void_p]
+    h = k32.GlobalAlloc(2, len(d))
+    C.memmove(k32.GlobalLock(h), d, len(d))
+    k32.GlobalUnlock(h)
+    u32.SetClipboardData(f, h)
 
 
 def clip(text=None):
