@@ -9,8 +9,10 @@
 //! bitmap for other programs, and as the Drawdoo object it is (its own format), so Ctrl+V in Drawdoo makes another one
 //! like it. Whatever is copied anywhere next replaces all three.
 
+use draw_core::file::Open;
+use drawdoo_edit::model::{Doc, Object, Space};
 use skia_safe::{AlphaType, ColorType, Data, EncodedImageFormat, ImageInfo, images};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::DataExchange as D;
 use windows_sys::Win32::System::Memory as M;
@@ -20,14 +22,30 @@ pub enum Clip {
     Files(Vec<PathBuf>),
     /// An image: PNG bytes, its size, where it came from (if the clipboard says).
     Image { png: Vec<u8>, w: u32, h: u32, source: Option<String> },
-    /// An idex folder copied (it has an idex.json).
-    Idex(PathBuf),
-    /// A picture Drawdoo put there: its object (JSON) and its image file.
-    Object { object: serde_json::Value, file: PathBuf },
+    /// An idek folder copied (it has a `_idek\id.json`).
+    Idek(PathBuf),
+    /// A picture Drawdoo put there: its object and its image file.
+    Object { object: Box<Object>, file: PathBuf },
 }
 
-/// Drawdoo's own format: {"object": the picture object, "file": its image file}.
-const OBJECT_FORMAT: &str = "Drawdoo Object";
+/// Drawdoo's own format: a drawdoo (`draw/1`, as in its files) with the object in it, whose picture says its whole path.
+const OBJECT_FORMAT: &str = "Umodo Drawdoo";
+
+/// The object as text, for the clipboard. `file`: its image.
+pub fn text_of(o: &Object, file: &Path) -> String {
+    let mut o = Object { parent: None, ..o.clone() };
+    if let Some(p) = o.picture.as_mut() {
+        p.file = file.display().to_string().replace('\\', "/");
+    }
+    let doc = Doc { objects: vec![o], ..Doc::new("clipboard".into(), 0, Space::default()) };
+    Open::text_of(&doc, Path::new(""), |o| Some(drawdoo_edit::describe::looks(o, &doc)))
+}
+
+fn object_of(text: &str) -> Option<Clip> {
+    let object = Open::read_text(text, "clipboard").ok()?.objects.into_iter().next()?;
+    let file = PathBuf::from(object.picture.as_ref()?.file.replace('/', "\\"));
+    file.is_file().then(|| Clip::Object { object: Box::new(object), file })
+}
 
 /// Opens the clipboard (another program may hold it for a moment: up to 0.2 s of tries).
 fn open(owner: F::HWND) -> bool {
@@ -64,9 +82,8 @@ unsafe fn put(fmt: u32, data: &[u8]) -> bool {
 
 /// An image on the clipboard: PNG (it keeps transparency), a bitmap (24 bits, over white where it is see-through:
 /// what every program can paste), and the Drawdoo object it is, for Drawdoo itself.
-pub fn set_image(owner: F::HWND, w: u32, h: u32, rgba: &[u8], png: &[u8], object: &serde_json::Value, file: &std::path::Path) -> bool {
+pub fn set_image(owner: F::HWND, w: u32, h: u32, rgba: &[u8], png: &[u8], own: &str) -> bool {
     let dib = rgba_to_dib(w, h, rgba);
-    let own = serde_json::json!({"object": object, "file": file.display().to_string()}).to_string();
     if !open(owner) {
         return false;
     }
@@ -169,14 +186,12 @@ pub fn read(owner: F::HWND) -> Option<Clip> {
 unsafe fn read_open() -> Option<Clip> {
     unsafe {
         // A picture Drawdoo put there (as long as its image file is still there; else its image, below).
-        if let Some(v) = bytes(format(OBJECT_FORMAT)).and_then(|b| {
+        let own = bytes(format(OBJECT_FORMAT)).and_then(|b| {
             let end = b.iter().rposition(|&c| c == b'}')?; // the memory block can be longer than what was put in it
-            serde_json::from_slice::<serde_json::Value>(&b[..=end]).ok()
-        }) {
-            let file = PathBuf::from(v["file"].as_str().unwrap_or(""));
-            if v["object"].is_object() && file.is_file() {
-                return Some(Clip::Object { object: v["object"].clone(), file });
-            }
+            object_of(std::str::from_utf8(&b[..=end]).ok()?)
+        });
+        if own.is_some() {
+            return own;
         }
         // Files copied (Explorer): the picture files among them.
         if D::IsClipboardFormatAvailable(CF_HDROP) != 0 {
@@ -190,8 +205,8 @@ unsafe fn read_open() -> Option<Clip> {
                     let mut buf = vec![0u16; len + 1];
                     windows_sys::Win32::UI::Shell::DragQueryFileW(drop, i, buf.as_mut_ptr(), (len + 1) as u32);
                     let p = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-                    if p.is_dir() && p.join("idex.json").is_file() {
-                        return Some(Clip::Idex(p));
+                    if p.is_dir() && crate::store::is_idek(&p) {
+                        return Some(Clip::Idek(p));
                     }
                     if is_picture(&p) {
                         files.push(p);

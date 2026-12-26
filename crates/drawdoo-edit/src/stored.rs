@@ -20,7 +20,6 @@
 
 use crate::geom;
 use crate::model::{DEFAULT_COLOR, Id, Kind, Object, ObjectExt};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What kind of object (as created) a new one is, for its settings (F4).
@@ -54,7 +53,7 @@ impl Group {
             Kind::Picture => Group::Picture,
         }
     }
-    /// Its key in the settings file.
+    /// Its name in the settings.
     pub fn word(self) -> &'static str {
         match self {
             Group::Point => "point",
@@ -158,37 +157,26 @@ pub struct Slots {
 }
 
 /// Settings (None: not stored). Thicknesses in full-HD pixels (times the screen's scale when used).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stored {
     /// Hue 0-360, saturation, value, alpha 0-100.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[f64; 4]>,
     /// The inside of a closed shape (alpha 0: nothing).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 4]>,
     /// Of the middle points (of all points, for closed shapes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thick_mid: Option<f64>,
     /// Of the two ends (lines, free-hand lines).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thick_ends: Option<f64>,
     /// An arrow's start (its tail) and head.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thick_start: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thick_head: Option<f64>,
     /// Of the middle points (of all points, for closed shapes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curv_mid: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curv_start: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curv_head: Option<f64>,
     /// Roundness of the corners, as the bar's fraction (0 sharp, 1 a circle, a stadium or an ellipse).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<f64>,
     /// Even roundness (both sides of a corner alike).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub even: Option<bool>,
 }
 
@@ -271,33 +259,26 @@ pub fn stored_of(o: &Object, scale: f64) -> Stored {
 
 /// The settings each kind of new object starts from, the copying rules, and how far each new colour
 /// varies (F4). Kept between runs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Defaults {
     /// Per kind (`Group::word`).
     pub kinds: BTreeMap<String, Stored>,
     /// F4's 3, per kind: a new object copies the settings of the last altered or created one of its kind.
-    #[serde(default)]
     pub copy_kind: BTreeMap<String, bool>,
     /// F4's 4: a new object copies the settings of the last altered or created object of any kind that it
     /// stores too.
-    #[serde(default = "yes")]
     pub copy_any: bool,
     /// 0 to 1 (the slider's 0 to 100 %): how far each new object's colour strays from its kind's last.
-    #[serde(default)]
     pub vary: f64,
     /// F1 and Q, A, Z, S or D: what an Lmouse drag on the empty screen draws.
-    #[serde(default)]
     pub lmouse: Make,
     /// F2 and S / F2 and D: S / D alone grow from a corner, and with Space from the centre (switched).
-    #[serde(default)]
     pub s_flip: bool,
-    #[serde(default)]
     pub d_flip: bool,
 }
 
 /// What an Lmouse drag on the empty screen draws (F1 and Q, A, Z, S or D).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Make {
     #[default]
     Line,
@@ -317,10 +298,6 @@ impl Make {
             Make::Rect => "a rectangle",
         }
     }
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// As Drawdoo comes, for each kind: white; lines 2 px, free-hand lines 4 in the middle and 1 at the ends,

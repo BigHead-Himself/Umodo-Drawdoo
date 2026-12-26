@@ -139,7 +139,7 @@ fn panel(c: &Canvas, r: Rect, s: f32) {
 
 #[derive(Default)]
 pub struct Renderer {
-    /// The open idex's folder (pictures' files are relative to it).
+    /// The open idek's folder (pictures' files are relative to it).
     pub base: std::path::PathBuf,
     cache: HashMap<Id, Cached>,
     /// The glitch look's pixels per object, by (rev, scale).
@@ -410,7 +410,7 @@ pub fn art_margin(s: f64) -> f64 {
 }
 
 impl Renderer {
-    /// A renderer whose pictures' files are in `base` (the open idex).
+    /// A renderer whose pictures' files are in `base` (the open idek).
     pub fn with_base(base: std::path::PathBuf) -> Renderer {
         Renderer { base, ..Renderer::default() }
     }
@@ -1791,7 +1791,7 @@ mod tests {
         let rgba: Vec<u8> = (0..40 * 20).flat_map(|_| [255u8, 0, 0, 255]).collect();
         std::fs::write(dir.join("pictures").join("red.png"), crate::clipboard::encode_png(40, 20, &rgba).unwrap()).unwrap();
         for mode in [PicMode::Clip, PicMode::Mirror, PicMode::Edge] {
-            let mut e = Editor::new(Doc::new(1, "drawdoo-00001".into(), 0, Space::default()), Vec::new(), Config::default());
+            let mut e = Editor::new(Doc::new("drawdoo-00001".into(), 0, Space::default()), Vec::new(), Config::default());
             e.cursor = geom::v(100.0, 50.0);
             let id = e.add_picture("pictures/red.png".into(), 40, 20, None, false).unwrap();
             e.doc.get_mut(id).unwrap().picture.as_mut().unwrap().mode = mode;

@@ -6,7 +6,7 @@ use drawdoo_edit::geom::v;
 use drawdoo_edit::model::{Doc, ObjectExt, PointExt, Space};
 
 fn ed() -> Editor {
-    let doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
+    let doc = Doc::new("drawdoo-00001".into(), 0, Space::default());
     let mut e = Editor::new(doc, Vec::new(), Config::default());
     e.now = 1_000_000;
     e.desktop = [0.0, 0.0, 1920.0, 1080.0];
@@ -454,13 +454,21 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
     assert!(e.cheat);
 }
 
+/// The object of a drawdoo, with these numbers for its points.
+fn object_of(text: &str, points: &[u64]) -> drawdoo_edit::model::Object {
+    let mut o = draw_core::file::Open::read_text(text, "No handle visible").unwrap().objects.remove(0);
+    assert_eq!(o.points.len(), points.len());
+    o.points.iter_mut().zip(points).for_each(|(p, id)| p.id = *id);
+    o
+}
+
 /// The user's "No handle visible" drawdoo: square-2's point 5 had a roundness left from before a dissolve and
 /// an insert made it smooth (curvature 0.8, handles set by hand): the roundness rounded nothing and hid its
 /// handles. Its handles show; the next change to the object takes that roundness away.
 #[test]
 fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change() {
-    let o: drawdoo_edit::model::Object = serde_json::from_str(include_str!("no_handle_square.json")).unwrap();
-    let mut doc = Doc::new(1, "No handle visible".into(), 0, Space::default());
+    let o = object_of(include_str!("no_handle_square.draw"), &[4, 47, 5, 6, 7]);
+    let mut doc = Doc::new("No handle visible".into(), 0, Space::default());
     doc.ids.next_object = 10;
     doc.ids.next_point = 100;
     doc.objects.push(o);
@@ -490,12 +498,12 @@ fn a_roundness_that_rounds_nothing_hides_no_handles_and_goes_at_the_next_change(
 /// polygon-6 of the user's "No handle visible" drawdoo, its handles automatic: a pinched closed shape
 /// (every point at curvature -1), point 50 smooth instead (curvature 0.8) when `smooth_50`.
 fn pinched_polygon(smooth_50: bool) -> Editor {
-    let mut o: drawdoo_edit::model::Object = serde_json::from_str(include_str!("pinched_polygon.json")).unwrap();
+    let mut o = object_of(include_str!("pinched_polygon.draw"), &[49, 50, 51, 52, 53, 54, 56]);
     assert!(o.points.iter().all(|p| p.curvature == -1.0 && p.handles.is_none()));
     if smooth_50 {
         o.points.iter_mut().find(|p| p.id == 50).unwrap().curvature = 0.8;
     }
-    let mut doc = Doc::new(1, "No handle visible".into(), 0, Space::default());
+    let mut doc = Doc::new("No handle visible".into(), 0, Space::default());
     doc.ids.next_object = 10;
     doc.ids.next_point = 100;
     doc.objects.push(o);

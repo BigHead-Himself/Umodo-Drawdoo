@@ -1,60 +1,72 @@
-//! Drawdoo's files. They live in idexes: an idex is a folder (in the
-//! drawdoos folder, `dir`) holding the files of one piece of work: its
-//! drawdoos (each a snapshot `<name>.json`, the current state with what each
-//! object looks like, for the AI reading it, and a log `<name>.ops.jsonl`,
-//! every operation, append-only) and its pictures (`pictures\`), with
-//! `idex.json` naming the drawdoo open in it. Drawdoos are numbered like
-//! recodoos: one more than the highest ever given (`.last-drawdoo-number`, in
-//! `dir`), never used twice; idexes likewise (`idex-#####`,
-//! `.last-idex-number`). Snips (LWin+RButton) go to idexes of their own,
-//! `snips\snip-#####` (`snips\.last-snip-number`; their drawdoos share the
-//! common drawdoo numbers): see `new_snip_idex`. A folder whose name is not a
-//! number after its prefix (a literal `snip-#####`) is not counted.
-//! `events.jsonl` (in `dir`) says when Drawdoo was
-//! active, shown, and which file was open: what Mindoo's recodoo processing
-//! reads.
+//! Drawdoo's files. They live in ideks: an idek is a folder (in the drawdoos folder, `dir`) that holds the files of one
+//! piece of work: its drawdoos (`<name>.draw`, the drawdoo as it is now, with what each object looks like for the AI
+//! that reads it, and `<name>.draw.tcore`, every step that led there) and its pictures (`pictures\`), with
+//! `_idek\id.json` that says which idek it is and which drawdoo opens with it. All of them are in Umodo's file formats,
+//! read and written by draw-core (`draw_core::file`), as any app does; the numbers, the recent ideks and the pictures
+//! are Drawdoo's.
 //!
-//! Nothing is kept open: a snapshot is written to a temporary file and moved
-//! over the old one (other programs can read it at any time; if one holds it
-//! open so it cannot be replaced, it is written in place, and failing that
-//! again the save is tried again later), and the log is opened, appended to and
-//! closed.
+//! Drawdoos are numbered like recodoos: one more than the highest number ever given (`.last-drawdoo-number`, in `dir`),
+//! never used twice; ideks likewise (`idek-#####`, `.last-idek-number`). Snips (LWin+RButton) go to ideks of their own,
+//! `snips\snip-#####` (`snips\.last-snip-number`; their drawdoos share the common drawdoo numbers): see `new_snip_idek`.
+//! A folder whose name is not a number after its prefix (a literal `snip-#####`) is not counted.
 //!
-//! The files themselves (snapshot, log, idex.json) are read and written with
-//! draw-core (`draw_core::file`), as any app does; numbering, the recent idexes,
-//! pictures and events.jsonl are Drawdoo's.
+//! Nothing is kept open. If another program changes a drawdoo while it is open here, saving takes in what it did.
+//! Saving has a thread of its own, since a disk that was asleep needs seconds to wake up.
 
-use draw_core::file as dfile;
-use drawdoo_edit::model::{Doc, Space};
+use draw_core::file::{self as dfile, Open};
+use drawdoo_edit::describe;
+use drawdoo_edit::model::{Doc, Id, Ids, Object, Space};
 use drawdoo_edit::ops::{History, Op};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+
+/// What a drawdoo is called until it is saved for the first time.
+const NEW: &str = "new drawdoo";
 
 pub struct Store {
-    /// The drawdoos folder: the idexes, events.jsonl, the counters.
+    /// The drawdoos folder: the ideks and the counters.
     pub dir: PathBuf,
-    /// The idex open now (a folder in `dir`; made when its first drawdoo is first saved).
-    pub idex: PathBuf,
+    /// The idek open now (a folder in `dir`; made when its first drawdoo is first saved).
+    pub idek: PathBuf,
+    /// The files of the drawdoo that is open.
+    files: Files,
 }
 
-/// An idex in the recent idexes menu (F1).
+enum Files {
+    Here(Box<Open>),
+    /// They are being saved.
+    Away { back: Receiver<Back>, names: HashMap<Id, String> },
+    /// That is done, and nobody has looked at it yet.
+    Back(Box<Back>),
+}
+
+struct Back {
+    open: Open,
+    done: Done,
+}
+
+/// What came of saving.
+pub struct Done {
+    /// What the drawdoo is called.
+    pub name: String,
+    /// If another program had changed it meanwhile: what it holds now, and its steps.
+    pub saved: Result<Option<(Doc, Vec<Op>)>, String>,
+    /// How many of the history's steps are written down.
+    pub steps: usize,
+    /// The numbers that were free when saving began.
+    pub ids: Ids,
+}
+
+/// An idek in the recent ideks menu (F1).
 #[derive(Clone, Debug)]
 pub struct Recent {
     pub name: String,
     pub path: PathBuf,
     pub modified: std::time::SystemTime,
     pub objects: usize,
-}
-
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
-pub struct Entry {
-    pub number: u64,
-    pub name: String,
-    pub path: PathBuf,
 }
 
 /// A name made safe for a Windows file or folder.
@@ -68,136 +80,123 @@ fn modified(p: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(p).ok()?.modified().ok()
 }
 
+fn folder_name(p: &Path) -> String {
+    p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
+}
+
+/// A folder that is an idek.
+pub fn is_idek(p: &Path) -> bool {
+    dfile::idek_file(p).is_file()
+}
+
 impl Store {
-    /// The drawdoos folder (made if missing); drawdoos left there by earlier versions each get an idex of
-    /// their own. No idex is open yet (`open_idex` or `new_idex`).
+    /// The drawdoos folder (made if missing). No idek is open yet (`open_idek` or `new_idek`).
     pub fn new(dir: PathBuf) -> Result<Store, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut s = Store { idex: dir.join("idex-00000"), dir };
-        s.migrate();
-        Ok(s)
+        Ok(Store { idek: dir.join("idek-00000"), dir, files: Files::Here(Box::default()) })
     }
 
-    /// Drawdoos saved directly in the drawdoos folder (before idexes): each moves into an idex named
-    /// after it.
-    fn migrate(&mut self) {
-        let Ok(rd) = fs::read_dir(&self.dir) else { return };
-        let snaps: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(dfile::is_snapshot)).collect();
-        for p in snaps {
-            let Ok(text) = fs::read_to_string(&p) else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            let Some(name) = v.get("name").and_then(|n| n.as_str()).map(|n| n.to_string()) else { continue };
-            if v.get("number").and_then(|n| n.as_u64()).is_none() {
-                continue;
-            }
-            let mut folder = self.dir.join(clean_name(&name));
-            let mut k = 2;
-            while folder.exists() && !folder.join("idex.json").exists() {
-                folder = self.dir.join(format!("{} ({k})", clean_name(&name)));
-                k += 1;
-            }
-            if fs::create_dir_all(&folder).is_err() {
-                continue;
-            }
-            let ops = self.dir.join(format!("{name}.ops.jsonl"));
-            let _ = fs::rename(&p, folder.join(format!("{name}.json")));
-            if ops.exists() {
-                let _ = fs::rename(&ops, folder.join(format!("{name}.ops.jsonl")));
-            }
-            let created = v.get("created").and_then(|c| c.as_i64()).unwrap_or(0);
-            let idex_name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            let _ = dfile::write_idex(&folder, &dfile::Idex { format: dfile::IDEX_FORMAT, name: idex_name, created, drawdoo: name });
+    /// The open idek's name (its folder's).
+    pub fn idek_name(&self) -> String {
+        folder_name(&self.idek)
+    }
+
+    /// Where a drawdoo of the open idek is.
+    pub fn path_of(&self, name: &str) -> PathBuf {
+        dfile::path_of(&self.idek, name)
+    }
+
+    /// What an object of the open drawdoo is called in its file. None: it is new, and the drawdoo is just being saved.
+    pub fn id_of(&mut self, id: Id) -> Option<String> {
+        match &mut self.files {
+            Files::Here(open) => Some(open.give_name(id).to_string()),
+            Files::Back(b) => Some(b.open.give_name(id).to_string()),
+            Files::Away { names, .. } => names.get(&id).cloned(),
         }
     }
 
-    /// The open idex's name (its folder's).
-    pub fn idex_name(&self) -> String {
-        self.idex.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
+    /// Why the open drawdoo can't be saved (a newer version wrote it). None: it can.
+    pub fn only_look(&self) -> Option<&str> {
+        match &self.files {
+            Files::Here(open) => open.only_look(),
+            _ => None,
+        }
     }
 
-    pub fn snapshot_path(&self, name: &str) -> PathBuf {
-        dfile::snapshot_path(&self.idex, name)
-    }
-    pub fn ops_path(&self, name: &str) -> PathBuf {
-        dfile::log_path(&self.idex, name)
-    }
-
-    /// The idexes in the drawdoos folder (not the snips').
-    fn idex_folders(&self) -> Vec<PathBuf> {
-        Store::idexes_in(&self.dir)
-    }
-
-    fn idexes_in(folder: &Path) -> Vec<PathBuf> {
+    fn ideks_in(folder: &Path) -> Vec<PathBuf> {
         let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
-        rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.join("idex.json").exists()).collect()
+        rd.flatten().map(|e| e.path()).filter(|p| is_idek(p)).collect()
     }
 
-    /// Where the snips' idexes are: `snips` in the drawdoos folder.
+    /// Where the snips' ideks are: `snips` in the drawdoos folder.
     pub fn snips_dir(&self) -> PathBuf {
         self.dir.join("snips")
     }
 
-    /// Every idex: the drawdoos folder's and the snips'.
-    fn all_idex_folders(&self) -> Vec<PathBuf> {
-        let mut all = self.idex_folders();
-        all.extend(Store::idexes_in(&self.snips_dir()));
+    /// Every idek: the drawdoos folder's and the snips'.
+    fn all_ideks(&self) -> Vec<PathBuf> {
+        let mut all = Store::ideks_in(&self.dir);
+        all.extend(Store::ideks_in(&self.snips_dir()));
         all
     }
 
-    /// The open idex is a snip idex (in `snips`).
-    pub fn in_snip_idex(&self) -> bool {
-        self.idex.parent() == Some(self.snips_dir().as_path())
+    /// The open idek is a snip idek (in `snips`).
+    pub fn in_snip_idek(&self) -> bool {
+        self.idek.parent() == Some(self.snips_dir().as_path())
     }
 
-    /// The open idex holds nothing but what `is_snip` says is a snip: in the open drawdoo `doc`, and in its
+    /// The open idek holds nothing but what `is_snip` says is a snip: in the open drawdoo `doc`, and in its
     /// other drawdoos' files.
-    pub fn holds_only(&self, doc: &Doc, is_snip: impl Fn(&drawdoo_edit::model::Object) -> bool) -> bool {
+    pub fn holds_only(&self, doc: &Doc, is_snip: impl Fn(&Object) -> bool) -> bool {
         if !doc.objects.iter().all(&is_snip) {
             return false;
         }
-        Store::list_in(&self.idex).iter().filter(|e| e.name != doc.name).all(|e| dfile::read(&e.path).map(|d| d.objects.iter().all(&is_snip)).unwrap_or(true))
+        dfile::drawdoos(&self.idek).iter().filter(|e| e.name != doc.name).all(|e| Store::read(&e.path).map(|d| d.objects.iter().all(&is_snip)).unwrap_or(true))
     }
 
-    /// The number after `prefix` in a folder's name (None: not a number, like a literal `snip-#####`).
-    fn number_of(folder: &Path, prefix: &str) -> Option<u64> {
-        folder.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(prefix)).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok())
+    /// The number after `prefix` in a name (None: not a number, like a literal `snip-#####`).
+    fn number_of(name: &str, prefix: &str) -> Option<u64> {
+        name.strip_prefix(prefix).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u64>().ok())
     }
 
-    /// One more than the highest number given in `folder` (its `counter` file, and the `prefix`##### folders
-    /// there, whether idexes yet or not), kept in the counter.
-    fn next_folder_number(folder: &Path, counter: &str, prefix: &str) -> u64 {
-        let counter = folder.join(counter);
-        let mut top = fs::read_to_string(&counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-        if let Ok(rd) = fs::read_dir(folder) {
-            for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                if let Some(n) = Store::number_of(&p, prefix) {
-                    top = top.max(n);
-                }
-            }
-        }
-        let n = top + 1;
-        if fs::create_dir_all(folder).is_ok() {
-            let _ = fs::write(&counter, format!("{n}\n"));
+    /// One more than the highest number given: the one in the `counter` file, and those that are `taken`. Kept in the
+    /// counter.
+    fn next(counter: &Path, taken: impl Iterator<Item = u64>) -> u64 {
+        let had = fs::read_to_string(counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+        let n = taken.fold(had, u64::max) + 1;
+        if counter.parent().is_some_and(|p| fs::create_dir_all(p).is_ok()) {
+            let _ = fs::write(counter, format!("{n}\n"));
         }
         n
     }
 
-    /// A new snip idex, `snips\snip-#####` (its own counter, `snips\.last-snip-number`; the folder is made when its
-    /// drawdoo is first saved).
-    pub fn new_snip_idex(&mut self) {
-        let n = Store::next_folder_number(&self.snips_dir(), ".last-snip-number", "snip-");
-        self.idex = self.snips_dir().join(format!("snip-{n:05}"));
+    /// The same for the folders `<prefix>#####` in `folder`, whether they are ideks yet or not.
+    fn next_folder(folder: &Path, counter: &str, prefix: &str) -> PathBuf {
+        let there = fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).filter_map(|e| Store::number_of(e.file_name().to_str()?, prefix));
+        folder.join(format!("{prefix}{:05}", Store::next(&folder.join(counter), there)))
     }
 
-    /// The drawdoos in a folder, in the order they were made.
-    fn list_in(folder: &Path) -> Vec<Entry> {
-        dfile::drawdoos(folder).into_iter().map(|f| Entry { number: f.number, name: f.name, path: f.path }).collect()
+    /// A new idek (its folder is made when its drawdoo is first saved).
+    pub fn new_idek(&mut self) {
+        self.idek = Store::next_folder(&self.dir, ".last-idek-number", "idek-");
     }
 
-    /// The idexes changed last (by their newest file), newest first, at most `limit`.
+    /// A new snip idek, `snips\snip-#####`.
+    pub fn new_snip_idek(&mut self) {
+        self.idek = Store::next_folder(&self.snips_dir(), ".last-snip-number", "snip-");
+    }
+
+    /// One more than the highest drawdoo number ever given (kept in .last-drawdoo-number).
+    fn next_number(dir: &Path, idek: &Path) -> u64 {
+        let folders = [Store::ideks_in(dir), Store::ideks_in(&dir.join("snips")), vec![idek.into()]].concat();
+        let names = folders.iter().flat_map(|f| fs::read_dir(f).into_iter().flatten().flatten()).filter_map(|e| Store::number_of(dfile::name_of(&e.path())?, "drawdoo-"));
+        Store::next(&dir.join(".last-drawdoo-number"), names)
+    }
+
+    /// The ideks changed last (by their newest file), newest first, at most `limit`.
     pub fn recent(&self, limit: usize) -> Vec<Recent> {
         let mut all: Vec<(std::time::SystemTime, PathBuf)> = self
-            .all_idex_folders()
+            .all_ideks()
             .into_iter()
             .map(|f| {
                 let newest = fs::read_dir(&f).ok().into_iter().flatten().flatten().filter_map(|e| modified(&e.path())).max();
@@ -206,240 +205,224 @@ impl Store {
             .collect();
         all.sort_by(|a, b| b.0.cmp(&a.0));
         all.truncate(limit);
-        all.into_iter()
-            .map(|(m, f)| {
-                let objects = Store::current_in(&f).and_then(|p| fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("objects").and_then(|o| o.as_array()).map(|a| a.len())).unwrap_or(0);
-                Recent { name: f.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(), path: f, modified: m, objects }
-            })
-            .collect()
+        let count = |p: PathBuf| serde_json::from_str::<Value>(&fs::read_to_string(p).ok()?).ok()?["objects"].as_array().map(|a| a.len());
+        all.into_iter().map(|(m, f)| Recent { name: folder_name(&f), objects: dfile::current(&f).and_then(count).unwrap_or(0), path: f, modified: m }).collect()
     }
 
-    /// The drawdoo an idex has open: the one its manifest names, else its newest.
-    fn current_in(folder: &Path) -> Option<PathBuf> {
-        dfile::current(folder)
-    }
-
-    /// Opens an idex: its drawdoo (None: it has none yet; start a new one).
-    pub fn open_idex(&mut self, folder: &Path) -> Result<Option<(Doc, Vec<Op>)>, String> {
+    /// Opens an idek: its drawdoo (None: it has none yet; start a new one).
+    pub fn open_idek(&mut self, folder: &Path) -> Result<Option<(Doc, Vec<Op>)>, String> {
         if !folder.is_dir() {
             return Err(format!("{} is not a folder", folder.display()));
         }
-        self.idex = folder.to_path_buf();
-        match Store::current_in(folder) {
+        match dfile::current(folder) {
             Some(p) => self.load(&p).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    /// A new idex (its folder is made when its drawdoo is first saved).
-    pub fn new_idex(&mut self) {
-        let n = Store::next_folder_number(&self.dir, ".last-idex-number", "idex-");
-        self.idex = self.dir.join(format!("idex-{n:05}"));
-    }
-
-    /// The idex's folder made (on its first save) with its manifest.
-    fn ensure_idex(&self, doc: &Doc) -> Result<(), String> {
-        if !self.idex.exists() {
-            fs::create_dir_all(&self.idex).map_err(|e| format!("{}: {e}", self.idex.display()))?;
-        }
-        self.write_manifest(doc);
-        Ok(())
-    }
-
-    /// idex.json: the idex's name, when it was made, the drawdoo open in it.
-    fn write_manifest(&self, doc: &Doc) {
-        let old = dfile::read_idex(&self.idex);
-        if old.as_ref().is_some_and(|m| m.drawdoo == doc.name && m.name == self.idex_name()) {
-            return;
-        }
-        let created = old.map(|m| m.created).unwrap_or(doc.created);
-        let _ = dfile::write_idex(&self.idex, &dfile::Idex { format: dfile::IDEX_FORMAT, name: self.idex_name(), created, drawdoo: doc.name.clone() });
-    }
-
-    pub fn load(&self, path: &Path) -> Result<(Doc, Vec<Op>), String> {
-        dfile::load(path)
-    }
-
-    /// One more than the highest drawdoo number ever given (kept in .last-drawdoo-number).
-    pub fn next_number(&self) -> u64 {
-        let counter = self.dir.join(".last-drawdoo-number");
-        let mut top = fs::read_to_string(&counter).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-        for f in self.all_idex_folders().iter().chain(std::iter::once(&self.idex)) {
-            for e in Store::list_in(f) {
-                top = top.max(e.number);
+            None => {
+                self.idek = folder.to_path_buf();
+                Ok(None)
             }
         }
-        let n = top + 1;
-        let _ = fs::write(&counter, format!("{n}\n"));
-        n
+    }
+
+    /// Opens a drawdoo; its folder is its idek.
+    pub fn load(&mut self, path: &Path) -> Result<(Doc, Vec<Op>), String> {
+        let (mut open, mut doc) = Open::load(path)?;
+        let ops = open.ops(&mut doc);
+        (self.files, self.idek) = (Files::Here(Box::new(open)), path.parent().unwrap_or(Path::new("")).to_path_buf());
+        Ok((doc, ops))
+    }
+
+    /// What a drawdoo holds, without opening it.
+    pub fn read(path: &Path) -> Result<Doc, String> {
+        Open::load(path).map(|o| o.1)
     }
 
     /// A new, empty drawdoo (it gets its number and file when first saved).
-    pub fn new_doc(&self, now: i64, space: Space) -> Doc {
-        Doc::new(0, "new drawdoo".into(), now, space)
+    pub fn new_doc(&mut self, now: i64, space: Space) -> Doc {
+        self.files = Files::Here(Box::default());
+        Doc::new(NEW.into(), now, space)
     }
 
-    /// Writes what is new: the operations appended to the log, then the snapshot.
-    pub fn save(&self, doc: &mut Doc, history: &mut History, targets: &HashMap<u64, Value>) -> Result<(), String> {
-        if doc.number == 0 {
-            if history.ops.is_empty() {
-                return Ok(()); // still nothing to keep
-            }
-            doc.number = self.next_number();
-            if doc.name == "new drawdoo" {
-                doc.name = format!("drawdoo-{:05}", doc.number);
-            }
-        }
-        self.ensure_idex(doc)?;
-        let new = history.unflushed();
-        if !new.is_empty() {
-            dfile::append_log(&self.ops_path(&doc.name), new)?;
-            history.mark_flushed();
-        }
-        // The snapshot with what each object looks like, for the AI reading it (draw-core writes it as any
-        // snapshot: a temporary file moved over the old one, or in place when another program holds it open).
-        let snap = drawdoo_edit::describe::snapshot(doc, targets);
-        dfile::write_json(&self.snapshot_path(&doc.name), &snap)
+    /// The idek's folder made (on its first save), with which drawdoo opens with it.
+    fn ensure_idek(idek: &Path, name: &str) -> Result<(), String> {
+        dfile::write_idek(idek, Some(name).filter(|n| *n != NEW), None).map(drop)
     }
 
-    /// Insert / Space+N: the drawdoo's new name, made safe for Windows and not taken in its idex.
-    pub fn rename(&self, doc: &Doc, wanted: &str) -> Result<String, String> {
+    /// The drawdoo is being saved.
+    pub fn saving(&self) -> bool {
+        !matches!(self.files, Files::Here(_))
+    }
+
+    /// Begins to write down what is new, on a thread of its own. `ready`: called there when it is done; what came of it is
+    /// then to be had with `finish`. False: there is nothing to write, or a save is under way.
+    pub fn start(&mut self, doc: &Doc, history: &History, ready: impl FnOnce() + Send + 'static) -> bool {
+        if history.unflushed().is_empty() || self.saving() {
+            return false;
+        }
+        let (tx, back) = channel();
+        let Files::Here(mut open) = std::mem::replace(&mut self.files, Files::Away { back, names: HashMap::new() }) else { return false };
+        if let Files::Away { names, .. } = &mut self.files {
+            names.extend(doc.objects.iter().map(|o| (o.id, open.give_name(o.id).to_string())));
+        }
+        let (doc, new, steps) = (doc.clone(), history.unflushed().to_vec(), history.ops.len());
+        let (dir, idek) = (self.dir.clone(), self.idek.clone());
+        let work = move || {
+            let name = if doc.name == NEW { format!("drawdoo-{:05}", Store::next_number(&dir, &idek)) } else { doc.name.clone() };
+            let saved = Store::ensure_idek(&idek, &name).and_then(|()| open.save(&dfile::path_of(&idek, &name), &doc, &new, |o| Some(describe::looks(o, &doc))));
+            let saved = saved.map(|s| {
+                s.joined.then(|| {
+                    let mut now = open.doc(&name);
+                    let ops = open.ops(&mut now);
+                    (now, ops)
+                })
+            });
+            let _ = tx.send(Back { open: *open, done: Done { name, saved, steps, ids: doc.ids } });
+            ready();
+        };
+        std::thread::Builder::new().name("save".into()).spawn(work).expect("the saving thread starts");
+        true
+    }
+
+    /// Waits for a save that is under way.
+    fn settle(&mut self) {
+        if let Files::Away { back, .. } = &self.files {
+            self.files = match back.recv() {
+                Ok(b) => Files::Back(Box::new(b)),
+                Err(_) => Files::Here(Box::default()),
+            };
+        }
+    }
+
+    /// What came of the save that was under way. `wait`: until it is done. None: there was none, or it isn't done yet.
+    pub fn finish(&mut self, wait: bool) -> Option<Done> {
+        if let Files::Away { back, .. } = &self.files {
+            if wait {
+                self.settle();
+            } else {
+                self.files = Files::Back(Box::new(back.try_recv().ok()?));
+            }
+        }
+        match std::mem::replace(&mut self.files, Files::Here(Box::default())) {
+            Files::Back(b) => {
+                self.files = Files::Here(Box::new(b.open));
+                Some(b.done)
+            }
+            files => {
+                self.files = files;
+                None
+            }
+        }
+    }
+
+    /// Insert / Space+N: the drawdoo gets a new name, made safe for Windows and not taken in its idek.
+    pub fn rename(&mut self, doc: &Doc, wanted: &str) -> Result<String, String> {
         let clean = clean_name(wanted);
         if clean.is_empty() {
             return Err("an empty name".into());
         }
-        let mut name = clean.clone();
-        let mut k = 2;
-        while name != doc.name && (self.snapshot_path(&name).exists() || self.ops_path(&name).exists()) {
-            name = format!("{clean} ({k})");
-            k += 1;
-        }
-        if doc.number != 0 {
-            for (a, b) in [(self.snapshot_path(&doc.name), self.snapshot_path(&name)), (self.ops_path(&doc.name), self.ops_path(&name))] {
-                if a.exists() {
-                    fs::rename(&a, &b).map_err(|e| format!("{}: {e}", a.display()))?;
-                }
-            }
+        self.settle();
+        let name = free(&clean, |n| n != doc.name && (self.path_of(n).exists() || self.idek.join(format!("{n}.draw.tcore")).exists()));
+        if doc.on_disk && name != doc.name {
+            dfile::rename(&self.path_of(&doc.name), &self.path_of(&name))?;
+            dfile::write_idek(&self.idek, Some(&name), None)?;
         }
         Ok(name)
     }
 
-    /// Space+N: the idex's new name (its folder renamed where it is, in the drawdoos folder or `snips`; not one
+    /// Space+N: the idek's new name (its folder renamed where it is, in the drawdoos folder or `snips`; not one
     /// taken there).
-    pub fn rename_idex(&mut self, wanted: &str, doc: &Doc) -> Result<String, String> {
+    pub fn rename_idek(&mut self, wanted: &str) -> Result<String, String> {
         let clean = clean_name(wanted);
         if clean.is_empty() {
             return Err("an empty name".into());
         }
-        let parent = self.idex.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.dir.clone());
-        let mut name = clean.clone();
-        let mut k = 2;
-        while name != self.idex_name() && parent.join(&name).exists() {
-            name = format!("{clean} ({k})");
-            k += 1;
-        }
+        self.settle();
+        let parent = self.idek.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.dir.clone());
+        let name = free(&clean, |n| n != self.idek_name() && parent.join(n).exists());
         let to = parent.join(&name);
-        if self.idex.exists() && to != self.idex {
-            fs::rename(&self.idex, &to).map_err(|e| format!("{}: {e}", self.idex.display()))?;
+        if self.idek.exists() && to != self.idek {
+            fs::rename(&self.idek, &to).map_err(|e| format!("{}: {e}", self.idek.display()))?;
         }
-        self.idex = to;
-        if self.idex.exists() {
-            self.write_manifest(doc);
-        }
+        self.idek = to;
         Ok(name)
     }
 
-    /// Save As: the idex copied whole into a new folder (`to`), which becomes the open one.
-    pub fn save_idex_as(&mut self, to: &Path, doc: &Doc) -> Result<String, String> {
+    /// Save As: the idek copied whole into a new folder (`to`), which becomes the open one. It is an idek of its own.
+    pub fn save_idek_as(&mut self, to: &Path, doc: &Doc) -> Result<String, String> {
         if to.exists() && fs::read_dir(to).map(|mut d| d.next().is_some()).unwrap_or(false) {
             return Err(format!("{} is there already", to.display()));
         }
+        self.settle();
         fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-        if self.idex.exists() {
-            copy_dir(&self.idex, to)?;
+        let was = dfile::read_idek(&self.idek).map(|i| i.id);
+        if self.idek.exists() {
+            copy_dir(&self.idek, to)?;
         }
-        self.idex = to.to_path_buf();
-        self.write_manifest(doc);
-        Ok(self.idex_name())
+        dfile::write_idek(to, doc.on_disk.then_some(&doc.name), was.as_deref())?;
+        self.idek = to.to_path_buf();
+        Ok(self.idek_name())
     }
 
-    /// A picture file copied into the idex's pictures folder (under a name not taken there): its path
-    /// relative to the idex.
-    pub fn add_picture(&self, src: &Path, doc: &Doc) -> Result<String, String> {
-        self.ensure_idex(doc)?;
-        let folder = self.idex.join("pictures");
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let stem = clean_name(src.file_stem().and_then(|n| n.to_str()).unwrap_or("picture"));
-        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
-        let mut name = format!("{stem}.{ext}");
-        let mut k = 2;
-        while folder.join(&name).exists() {
-            name = format!("{stem} ({k}).{ext}");
-            k += 1;
-        }
-        fs::copy(src, folder.join(&name)).map_err(|e| format!("{}: {e}", src.display()))?;
-        Ok(format!("pictures/{name}"))
-    }
-
-    /// Picture bytes (a clipboard image, a screenshot) saved into the idex's pictures folder as `stem`.png.
-    pub fn add_picture_bytes(&self, png: &[u8], stem: &str, doc: &Doc) -> Result<String, String> {
-        self.ensure_idex(doc)?;
-        let folder = self.idex.join("pictures");
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    /// A picture's name that isn't taken in the idek's pictures folder.
+    fn picture_name(&mut self, stem: &str, ext: &str, doc: &Doc) -> Result<String, String> {
+        self.settle();
+        Store::ensure_idek(&self.idek, &doc.name)?;
+        fs::create_dir_all(self.idek.join("pictures")).map_err(|e| e.to_string())?;
         let stem = clean_name(stem);
-        let mut name = format!("{stem}.png");
-        let mut k = 2;
-        while folder.join(&name).exists() {
-            name = format!("{stem} ({k}).png");
-            k += 1;
-        }
-        fs::write(folder.join(&name), png).map_err(|e| e.to_string())?;
-        Ok(format!("pictures/{name}"))
+        let there = |n: &str| self.idek.join("pictures").join(format!("{n}.{ext}")).exists();
+        Ok(format!("pictures/{}.{ext}", free(if stem.is_empty() { "picture" } else { &stem }, there)))
     }
 
-    /// Leaving a drawdoo: one that never had an operation goes; one with a history but nothing left on it
-    /// moves to .deleted (Mindoo may still want its log). An idex left with nothing else goes too.
-    pub fn leave(&self, doc: &Doc, history: &History) {
-        if doc.number != 0 && doc.objects.is_empty() {
-            let (snap, ops) = (self.snapshot_path(&doc.name), self.ops_path(&doc.name));
+    /// A picture file copied into the idek's pictures folder: its path from the idek.
+    pub fn add_picture(&mut self, src: &Path, doc: &Doc) -> Result<String, String> {
+        let part = |p: Option<&std::ffi::OsStr>| p.and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let ext = Some(part(src.extension()).to_ascii_lowercase()).filter(|e| !e.is_empty()).unwrap_or("png".into());
+        let rel = self.picture_name(&part(src.file_stem()), &ext, doc)?;
+        fs::copy(src, self.idek.join(&rel)).map_err(|e| format!("{}: {e}", src.display()))?;
+        Ok(rel)
+    }
+
+    /// Picture bytes (a clipboard image, a screenshot) saved into the idek's pictures folder as `stem`.png.
+    pub fn add_picture_bytes(&mut self, png: &[u8], stem: &str, doc: &Doc) -> Result<String, String> {
+        let rel = self.picture_name(stem, "png", doc)?;
+        fs::write(self.idek.join(&rel), png).map_err(|e| e.to_string())?;
+        Ok(rel)
+    }
+
+    /// Leaving a drawdoo: one that never had a step goes; one with a history but nothing left on it moves to .deleted
+    /// (Mindoo may still want its steps). An idek left with nothing else goes too.
+    pub fn leave(&mut self, doc: &Doc, history: &History) {
+        self.settle();
+        if doc.on_disk && doc.objects.is_empty() && self.only_look().is_none() {
+            let drawdoo = self.path_of(&doc.name);
             if history.ops.is_empty() {
-                let _ = fs::remove_file(snap);
-                let _ = fs::remove_file(ops);
+                let _ = fs::remove_file(drawdoo);
             } else {
                 let bin = self.dir.join(".deleted");
                 let _ = fs::create_dir_all(&bin);
-                for p in [snap, ops] {
-                    if let Some(n) = p.file_name() {
-                        let _ = fs::rename(&p, bin.join(n));
-                    }
+                let name = free(&doc.name, |n| dfile::path_of(&bin, n).exists());
+                // Its folder and `.deleted` are on the same disk.
+                let to = dfile::path_of(&self.idek, &name);
+                if (name == doc.name || dfile::rename(&drawdoo, &to).is_ok()) && fs::rename(&to, dfile::path_of(&bin, &name)).is_ok() {
+                    let steps = format!("{name}.draw.tcore");
+                    let _ = fs::rename(self.idek.join(&steps), bin.join(&steps));
                 }
             }
         }
-        // An idex with nothing but its manifest (and an empty pictures folder) goes.
-        if self.idex.is_dir() {
-            let left: Vec<PathBuf> = fs::read_dir(&self.idex).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-            let empty = left.iter().all(|p| {
-                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                n == "idex.json" || (p.is_dir() && fs::read_dir(p).map(|mut d| d.next().is_none()).unwrap_or(false))
-            });
-            if empty {
-                let _ = fs::remove_dir_all(&self.idex);
+        // An idek with nothing but its `_idek` (and an empty pictures folder) goes.
+        if is_idek(&self.idek) {
+            let entries = |p: &Path| fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+            let nothing = |p: &PathBuf| if folder_name(p) == "_idek" { entries(p).iter().all(|f| folder_name(f) == "id.json") } else { p.is_dir() && entries(p).is_empty() };
+            if entries(&self.idek).iter().all(nothing) {
+                let _ = fs::remove_dir_all(&self.idek);
             }
         }
     }
+}
 
-    /// A line in events.jsonl.
-    pub fn event(&self, t: i64, ev: &str, doc: &Doc, extra: Value) {
-        let mut rec = json!({"t": t, "ev": ev, "file": if doc.number == 0 { Value::Null } else { json!(doc.name) }, "idex": self.idex_name(), "objects": doc.objects.len()});
-        if let (Some(o), Some(e)) = (rec.as_object_mut(), extra.as_object()) {
-            for (k, v) in e {
-                o.insert(k.clone(), v.clone());
-            }
-        }
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("events.jsonl")) {
-            let _ = writeln!(f, "{rec}");
-        }
-    }
+/// `name`, or `name (2)` and so on if it is `taken`.
+fn free(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let more = (2..).map(|k| format!("{name} ({k})"));
+    std::iter::once(name.to_string()).chain(more).find(|n| !taken(n)).unwrap_or_default()
 }
 
 /// A folder's files and subfolders copied into another.
@@ -460,6 +443,9 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drawdoo_edit::model::{Kind, Picture, Point};
+    use drawdoo_edit::ops::Change;
+    use serde_json::json;
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("drawdoo-store-{name}-{}", std::process::id()));
@@ -467,48 +453,145 @@ mod tests {
         d
     }
 
+    /// Draws a line in the drawdoo, as a step.
+    fn draws(doc: &mut Doc, history: &mut History, t: i64) -> Id {
+        let id = doc.ids.object();
+        let mut o = Object::new(id, Kind::Line, t);
+        o.points = vec![Point::new(doc.ids.point(), 0.0, 0.0, 2.0, 0.0, t), Point::new(doc.ids.point(), 100.0, 0.0, 2.0, 0.0, t)];
+        doc.objects.push(o.clone());
+        history.push(doc, Op { t, action: "drew".into(), note: format!("drew line-{id}"), changes: vec![Change { id, before: None, after: Some(o) }], ..Op::default() });
+        id
+    }
+
+    /// Saves and waits. What another program had done comes back.
+    fn save(st: &mut Store, doc: &mut Doc, h: &mut History) -> Option<(Doc, Vec<Op>)> {
+        if !st.start(doc, h, || ()) {
+            return None;
+        }
+        assert!(st.saving() && !st.start(doc, h, || ()));
+        let done = st.finish(true).unwrap();
+        assert!(!st.saving() && st.finish(true).is_none());
+        (doc.name, doc.on_disk, h.flushed) = (done.name, true, done.steps);
+        done.saved.unwrap()
+    }
+
     #[test]
-    fn snip_idexes_have_their_own_numbers_and_a_literal_example_folder_is_not_counted() {
+    fn snip_ideks_have_their_own_numbers_and_a_literal_example_folder_is_not_counted() {
         let dir = folder("snips");
         let mut st = Store::new(dir.clone()).unwrap();
         // The user's example of the layout, literally named: not a number.
         fs::create_dir_all(dir.join("snips").join("snip-#####")).unwrap();
-        fs::create_dir_all(dir.join("idex-00007")).unwrap();
-        st.new_snip_idex();
-        assert_eq!(st.idex, dir.join("snips").join("snip-00001"));
-        assert!(st.in_snip_idex());
+        fs::create_dir_all(dir.join("idek-00007")).unwrap();
+        st.new_snip_idek();
+        assert_eq!(st.idek, dir.join("snips").join("snip-00001"));
+        assert!(st.in_snip_idek());
         assert_eq!(fs::read_to_string(dir.join("snips").join(".last-snip-number")).unwrap().trim(), "1");
-        st.new_snip_idex();
-        assert_eq!(st.idex, dir.join("snips").join("snip-00002"));
-        // Work idexes keep their own counter.
-        st.new_idex();
-        assert_eq!(st.idex, dir.join("idex-00008"));
-        assert!(!st.in_snip_idex());
+        st.new_snip_idek();
+        assert_eq!(st.idek, dir.join("snips").join("snip-00002"));
+        // Work ideks keep their own counter.
+        st.new_idek();
+        assert_eq!(st.idek, dir.join("idek-00008"));
+        assert!(!st.in_snip_idek());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_drawdoo_in_a_snip_idex_takes_the_common_drawdoo_numbers_and_shows_in_the_recent_idexes() {
+    fn a_drawdoo_in_a_snip_idek_takes_the_common_drawdoo_numbers_and_shows_in_the_recent_ideks() {
         let dir = folder("numbers");
         let mut st = Store::new(dir.clone()).unwrap();
-        st.new_idex();
+        st.new_idek();
         let mut a = st.new_doc(0, Space::default());
-        a.objects.push(drawdoo_edit::model::Object::new(1, drawdoo_edit::model::Kind::Line, 0));
         let mut h = History::default();
-        h.ops.push(serde_json::from_value::<Op>(json!({"seq": 1, "t": 0, "action": "drew", "note": ""})).unwrap());
-        st.save(&mut a, &mut h, &HashMap::new()).unwrap();
-        assert_eq!(a.number, 1);
-        st.new_snip_idex();
+        assert!(save(&mut st, &mut a, &mut h).is_none());
+        assert!(!a.on_disk && !st.idek.exists(), "nothing to keep yet");
+        draws(&mut a, &mut h, 1);
+        save(&mut st, &mut a, &mut h);
+        assert_eq!((a.on_disk, a.name.as_str()), (true, "drawdoo-00001"));
+        st.new_snip_idek();
         let mut b = st.new_doc(0, Space::default());
         let mut h2 = History::default();
-        h2.ops.push(serde_json::from_value::<Op>(json!({"seq": 1, "t": 0, "action": "grabbed", "note": ""})).unwrap());
-        st.save(&mut b, &mut h2, &HashMap::new()).unwrap();
-        assert_eq!((b.number, b.name.as_str()), (2, "drawdoo-00002"));
-        assert!(dir.join("snips").join("snip-00001").join("drawdoo-00002.json").exists());
-        let names: Vec<String> = st.recent(10).into_iter().map(|r| r.name).collect();
-        assert!(names.contains(&"snip-00001".to_string()) && names.contains(&"idex-00001".to_string()), "{names:?}");
-        // The snip idex holds only what is a snip (here: nothing yet in the doc).
-        assert!(st.holds_only(&b, |_| false));
+        draws(&mut b, &mut h2, 2);
+        save(&mut st, &mut b, &mut h2);
+        assert_eq!(b.name, "drawdoo-00002");
+        assert!(dir.join("snips").join("snip-00001").join("drawdoo-00002.draw").exists());
+        let recent = st.recent(10);
+        let names: Vec<(&str, usize)> = recent.iter().map(|r| (r.name.as_str(), r.objects)).collect();
+        assert!(names.contains(&("snip-00001", 1)) && names.contains(&("idek-00001", 1)), "{names:?}");
+        assert!(!st.holds_only(&b, |_| false));
+        assert!(st.holds_only(&b, |_| true));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drawdoo_is_opened_renamed_copied_and_left() {
+        let dir = folder("life");
+        let mut st = Store::new(dir.clone()).unwrap();
+        st.new_idek();
+        let mut doc = st.new_doc(1_000, Space::default());
+        let mut h = History::default();
+        let pic = st.add_picture_bytes(b"a picture", "one", &doc).unwrap();
+        assert_eq!(pic, "pictures/one.png");
+        assert_eq!(st.add_picture(&st.idek.join(&pic), &doc).unwrap(), "pictures/one (2).png");
+        let id = draws(&mut doc, &mut h, 1_000);
+        let before = doc.objects.clone();
+        doc.get_mut(id).unwrap().picture = Some(Picture::new(pic, 4, 3));
+        let change = Change { id, before: before.first().cloned(), after: doc.get(id).cloned() };
+        h.push(&mut doc, Op { t: 2_000, action: "changed".into(), changes: vec![change], ..Op::default() });
+        save(&mut st, &mut doc, &mut h);
+        // The files as others read them.
+        let text = |p: PathBuf| serde_json::from_str::<Value>(&fs::read_to_string(p).unwrap()).unwrap();
+        let v = text(st.path_of("drawdoo-00001"));
+        assert_eq!((&v["umodo"], &v["objects"][0]["looks"]["like"].is_string()), (&json!("draw/1"), &true));
+        let idek = text(dfile::idek_file(&st.idek));
+        assert_eq!((&idek["umodo"], &idek["draw"]), (&json!("idek/1"), &json!("drawdoo-00001.draw")));
+        let called = st.id_of(id).unwrap();
+        assert_eq!(v["objects"][0]["id"], called.as_str());
+        // Renamed, with its history, and it still opens with its idek.
+        let name = st.rename(&doc, "a: plan").unwrap();
+        assert_eq!(name, "a- plan");
+        doc.name = name;
+        assert!(st.path_of("a- plan").exists() && st.idek.join("a- plan.draw.tcore").exists() && !st.path_of("drawdoo-00001").exists());
+        assert_eq!(st.rename_idek("work").unwrap(), "work");
+        // Another program changes it while it is open here.
+        let (mut other, mut theirs) = Open::load(&st.path_of(&doc.name)).unwrap();
+        let steps = other.ops(&mut theirs).len();
+        assert_eq!(steps, 2);
+        theirs.objects[0].name = "the plan".into();
+        other.save(&st.path_of(&doc.name), &theirs, &[], |_| None).unwrap();
+        draws(&mut doc, &mut h, 3_000);
+        let (now, ops) = save(&mut st, &mut doc, &mut h).expect("something came from the other program");
+        assert_eq!((now.objects.len(), now.objects[0].name.as_str(), ops.len()), (2, "the plan", 4));
+        assert_eq!(now.objects[0].id, id, "objects keep their numbers");
+        // A copy is an idek of its own.
+        let was = dfile::read_idek(&st.idek).unwrap();
+        st.save_idek_as(&dir.join("copy"), &now).unwrap();
+        let copy = dfile::read_idek(&st.idek).unwrap();
+        assert!(copy.id != was.id && copy.copy_of == Some(was.id) && copy.draw == was.draw);
+        assert!(st.idek.join("pictures/one.png").exists());
+        // Opened again, it is what it was.
+        let mut again = Store::new(dir.clone()).unwrap();
+        let (doc, ops) = again.open_idek(&dir.join("copy")).unwrap().unwrap();
+        assert_eq!((doc.objects.len(), ops.len(), again.idek_name().as_str()), (2, 4, "copy"));
+        // Everything taken away: its files go to .deleted. The idek stays, for its pictures.
+        let mut h = History::from_ops(ops);
+        let mut doc = doc;
+        let gone = doc.objects.drain(..).map(|o| Change { id: o.id, before: Some(o), after: None }).collect();
+        h.push(&mut doc, Op { t: 4_000, action: "deleted".into(), changes: gone, ..Op::default() });
+        save(&mut again, &mut doc, &mut h);
+        again.leave(&doc, &h);
+        assert!(dir.join(".deleted/a- plan.draw").exists() && dir.join(".deleted/a- plan.draw.tcore").exists());
+        assert!(dir.join("copy/pictures").exists());
+        // Without pictures, nothing is left of it.
+        again.new_idek();
+        let mut doc = again.new_doc(0, Space::default());
+        let mut h = History::default();
+        draws(&mut doc, &mut h, 1);
+        save(&mut again, &mut doc, &mut h);
+        let o = doc.objects.remove(0);
+        h.push(&mut doc, Op { t: 2, action: "deleted".into(), changes: vec![Change { id: o.id, before: Some(o), after: None }], ..Op::default() });
+        save(&mut again, &mut doc, &mut h);
+        again.leave(&doc, &h);
+        assert!(!again.idek.exists() && dir.join(".deleted/drawdoo-00001 (2).draw").exists() | dir.join(".deleted/drawdoo-00002.draw").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

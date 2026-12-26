@@ -4,7 +4,7 @@ use drawdoo_edit::editor::{Art, Btn, Config, CursorShape, Defaults, Effect, Edit
 use drawdoo_edit::model::{Doc, Kind, ObjectExt, PointExt, Space};
 
 fn ed() -> Editor {
-    let doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
+    let doc = Doc::new("drawdoo-00001".into(), 0, Space::default());
     let mut e = Editor::new(doc, Vec::new(), Config::default());
     e.now = 1_000_000;
     e
@@ -719,16 +719,16 @@ fn tab_1_says_which_layer_the_object_is_on() {
 fn the_selection_summary_names_the_object_with_the_active_point() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
-    let s = e.selection_summary();
+    let s = e.selection_summary(|id| id.to_string());
     assert_eq!(s["active"]["name"], "line-1");
-    assert_eq!(s["active"]["index"], 1);
+    assert_eq!(s["active"]["point"], 1);
     assert_eq!(s["selected"][0]["selected"], 1);
     // Alt+A away from points: nothing selected (on a point it selects only that one).
     mv(&mut e, 1700.0, 1000.0);
     key(&mut e, vk::ALT, true);
     tap(&mut e, vk::A);
     key(&mut e, vk::ALT, false);
-    assert!(e.selection_summary()["active"].is_null());
+    assert!(e.selection_summary(|id| id.to_string())["active"].is_null());
 }
 
 #[test]
@@ -1210,10 +1210,10 @@ fn f2_renames_and_f3s_menu_lists_the_recent_files() {
     assert!(matches!(&e.ui, Ui::Text(t) if t.title.starts_with("Rename line-")));
     tap(&mut e, vk::ESC);
     e.effects.clear();
-    // The recent idexes: F3's menu, R (F1 until 2026-12-04).
+    // The recent ideks: F3's menu, R (F1 until 2026-12-04).
     tap(&mut e, vk::F3);
     let Ui::Context(m) = &e.ui else { panic!("F3's menu") };
-    assert!(m.menu.items.iter().any(|i| i.key == 'r' && i.label == "Recent idexes"));
+    assert!(m.menu.items.iter().any(|i| i.key == 'r' && i.label == "Recent ideks"));
     tap(&mut e, vk::R);
     assert_eq!(e.effects, vec![Effect::ListRecent]);
     e.effects.clear();
@@ -1452,11 +1452,11 @@ fn a_corner_far_from_its_curve_can_be_clicked() {
 fn space_n_renames_the_file_and_tab_n_shows_names() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));
-    e.idex_name = "idex-00007".into();
+    e.idek_name = "idek-00007".into();
     key(&mut e, vk::SPACE, true);
     tap(&mut e, vk::N);
     key(&mut e, vk::SPACE, false);
-    // A menu: D the drawdoo, I the idex.
+    // A menu: D the drawdoo, I the idek.
     assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Rename));
     tap(&mut e, vk::D);
     assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::File));
@@ -1464,11 +1464,11 @@ fn space_n_renames_the_file_and_tab_n_shows_names() {
     tap(&mut e, vk::ESC);
     tap(&mut e, vk::INSERT);
     tap(&mut e, 0x49);
-    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::Idex && t.text == "idex-00007"));
-    // Typed and Enter: the host is asked to rename the idex's folder.
+    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::Idek && t.text == "idek-00007"));
+    // Typed and Enter: the host is asked to rename the idek's folder.
     e.input(Input::Char('w'));
     tap(&mut e, vk::ENTER);
-    assert!(e.effects.contains(&Effect::RenameIdex("w".into())));
+    assert!(e.effects.contains(&Effect::RenameIdek("w".into())));
     tap(&mut e, vk::ESC);
     key(&mut e, vk::TAB, true);
     tap(&mut e, vk::N);
@@ -1929,10 +1929,8 @@ fn a_screen_picture_lies_under_everything_and_new_objects_on_it_become_its_child
     let line = e.doc.objects.last().unwrap().clone();
     assert_eq!(line.parent, Some(id), "new objects go to it");
     // In the picture's own pixels (the picture covers the screen 1:1).
-    let snap = drawdoo_edit::describe::snapshot(&e.doc, &Default::default());
-    let d = snap["objects"].as_array().unwrap().iter().find(|o| o["id"] == line.id).unwrap()["derived"].clone();
-    assert_eq!(d["in_picture"]["points"][0], serde_json::json!([960.0, 540.0]));
-    assert_eq!(d["in_picture"]["points"][1], serde_json::json!([1160.0, 640.0]));
+    let on = drawdoo_edit::describe::looks(&line, &e.doc).on.unwrap();
+    assert_eq!((on.picture, on.points), (id, vec![[960.0, 540.0], [1160.0, 640.0]]));
     // RButton on one of its points: its menu; E: selectable again, every padlock locked.
     mv(&mut e, 0.0, 0.0);
     btn(&mut e, Btn::R, true);
@@ -2496,8 +2494,7 @@ fn any_object_may_lock_its_aspect_ratio_then_a_dragged_corner_scales_it() {
     btn(&mut e, Btn::L, false);
     assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (640.0, 450.0), (640.0, 570.0), (400.0, 570.0)]);
     // Saved with the object; undone in one step.
-    let saved = serde_json::to_value(e.doc.get(id).unwrap()).unwrap();
-    assert_eq!(saved["lock_aspect"], serde_json::json!(true));
+    assert_eq!(saved(&e, id)["locks"], serde_json::json!(["proportions"]));
     key(&mut e, vk::CTRL, true);
     tap(&mut e, vk::Z);
     key(&mut e, vk::CTRL, false);
@@ -2514,13 +2511,20 @@ fn any_object_may_lock_its_aspect_ratio_then_a_dragged_corner_scales_it() {
     assert_eq!(xy(&e, 0), vec![(400.0, 450.0), (600.0, 450.0), (640.0, 550.0), (400.0, 550.0)]);
 }
 
+/// An object as the file says it.
+fn saved(e: &Editor, id: u64) -> serde_json::Value {
+    let text = draw_core::file::Open::text_of(&e.doc, std::path::Path::new("."), |_| None);
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["objects"][e.doc.index(id).unwrap()].clone()
+}
+
 #[test]
 fn any_object_may_take_new_objects_drawn_on_it_as_children() {
     let mut e = ed();
     let id = a_rectangle(&mut e);
     menu_item(&mut e, 600.0, 550.0, vk::P);
     assert!(e.doc.get(id).unwrap().parent_here);
-    assert_eq!(serde_json::to_value(e.doc.get(id).unwrap()).unwrap()["parent_here"], serde_json::json!(true));
+    assert_eq!(saved(&e, id)["takes-in"], serde_json::json!(true));
     // A line drawn on it: its child; one drawn elsewhere: no parent.
     drag_btn(&mut e, Btn::L, (450.0, 500.0), (550.0, 520.0));
     let on = e.doc.objects.last().unwrap().clone();
@@ -2615,8 +2619,8 @@ fn the_snip_draws_a_sharp_rectangle_from_its_corner_that_becomes_a_pinned_pictur
     let o = e.doc.objects.last().unwrap();
     let pic = o.picture.as_ref().unwrap();
     assert_eq!((o.id, o.kind, o.parent), (id, Kind::Picture, None));
-    // A snip is only options every object has: Sticky on (not the older picture-only pinned flag).
-    assert!(o.sticky && o.is_sticky() && !pic.pinned && pic.lock_aspect && pic.selectable);
+    // A snip is only options every object has: Sticky on.
+    assert!(o.sticky && pic.lock_aspect && pic.selectable);
     assert_ne!(e.doc.objects[0].id, id);
     assert_eq!(e.doc.objects[0].id, bg);
     // Pressed anywhere on it: dragged whole; let go, its points are too (a pin shows no handles).
@@ -2667,7 +2671,7 @@ fn sticky_is_an_option_of_every_object_and_a_snip_without_it_is_an_ordinary_pict
     assert_eq!(it.label, "Sticky: Off");
     assert!(!it.tip.is_empty());
     tap(&mut e, vk::T);
-    assert!(e.doc.get(line).unwrap().is_sticky());
+    assert!(e.doc.get(line).unwrap().sticky);
     // Where Drawdoo takes the mouse while it is off: along the stroke and round the points, not the whole box.
     let rects = e.sticky_rects(16.0);
     let covered = |x: f64, y: f64| rects.iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
@@ -2685,35 +2689,17 @@ fn sticky_is_an_option_of_every_object_and_a_snip_without_it_is_an_ordinary_pict
     btn(&mut e, Btn::L, false);
     let snip = e.doc.objects.last().unwrap().id;
     e.grabbed(snip, "pictures/snip.png".into(), 200, 100, drawdoo_edit::geom::v(1000.0, 600.0));
-    assert!(e.doc.get(snip).unwrap().is_sticky());
+    assert!(e.doc.get(snip).unwrap().sticky);
     mv(&mut e, 1100.0, 650.0);
     btn(&mut e, Btn::R, true);
     btn(&mut e, Btn::R, false);
     assert!(matches!(&e.ui, Ui::Context(m) if m.kind == drawdoo_edit::editor::MenuKind::Picture));
     tap(&mut e, vk::T);
-    assert!(!e.doc.get(snip).unwrap().is_sticky());
+    assert!(!e.doc.get(snip).unwrap().sticky);
     let n = e.doc.objects.len();
     drag_btn(&mut e, Btn::L, (1050.0, 630.0), (1150.0, 680.0));
     assert_eq!(e.doc.objects.len(), n + 1, "a new line drawn on it");
     assert_eq!(xy(&e, n - 1)[0], (1000.0, 600.0), "the picture stayed");
-}
-
-#[test]
-fn an_older_files_pinned_picture_opens_sticky() {
-    let mut e = ed();
-    let mut doc = e.doc.clone();
-    let mut o = drawdoo_edit::model::Object::new(7, Kind::Picture, 0);
-    o.closed = true;
-    for q in [(10.0, 10.0), (110.0, 10.0), (110.0, 60.0), (10.0, 60.0)] {
-        o.points.push(drawdoo_edit::model::Point::new(doc.ids.point(), q.0, q.1, 1.0, 0.0, 0));
-    }
-    let mut pic = drawdoo_edit::model::Picture::new("pictures/old.png".into(), 100, 50);
-    pic.pinned = true;
-    o.picture = Some(pic);
-    doc.objects.push(o);
-    e.replace_doc(doc, Vec::new());
-    assert!(e.doc.objects[0].is_sticky());
-    assert!(!e.sticky_rects(0.0).is_empty());
 }
 
 #[test]
@@ -2745,7 +2731,7 @@ fn f1_toggles_the_magnifier_and_f2_f3_with_the_wheel_set_its_size_and_zoom() {
     tap(&mut e, vk::F1);
     assert!(!e.mag.on);
     tap(&mut e, vk::F3);
-    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Idex")));
+    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Idek")));
 }
 
 #[test]
@@ -2775,11 +2761,8 @@ fn copy_image_is_on_every_pictures_menu_and_pasting_it_makes_another_one_like_it
     mv(&mut e, 1000.0, 500.0);
     e.paste_objects(&[snip.clone()], false);
     let o = e.doc.objects.last().unwrap();
-    assert!(e.doc.objects.len() == 2 && o.id != id && o.is_sticky() && Editor::is_snip(o));
+    assert!(e.doc.objects.len() == 2 && o.id != id && o.sticky && Editor::is_snip(o));
     assert_eq!(xy(&e, 1), vec![(900.0, 450.0), (1100.0, 450.0), (1100.0, 550.0), (900.0, 550.0)]);
-    // In place (Mirror): the image goes with its points.
-    let f = o.picture.as_ref().unwrap().frame.unwrap();
-    assert_eq!(f[0], [900.0, 450.0]);
     // Both hide what is behind them; a screen picture only while Drawdoo is fully on.
     e.add_picture("pictures/screen.png".into(), 1920, 1080, Some("a screenshot of the whole screen".into()), true).unwrap();
     let what = |e: &mut Editor, on| e.picture_covers(on).into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>();
@@ -2789,4 +2772,10 @@ fn copy_image_is_on_every_pictures_menu_and_pasting_it_makes_another_one_like_it
     let mut o = snip.clone();
     o.points[2].x += 40.0;
     assert!(!drawdoo_edit::editor::shows_whole_image(&o));
+    // Pasted while shown in place (Mirror): its image goes with its points.
+    let mut o = snip.clone();
+    let pic = o.picture.as_mut().unwrap();
+    (pic.mode, pic.frame) = (drawdoo_edit::model::PicMode::Mirror, Some([[100.0, 100.0], [200.0, 0.0], [0.0, 100.0]]));
+    e.paste_objects(&[o], false);
+    assert_eq!(e.doc.objects.last().unwrap().picture.as_ref().unwrap().frame.unwrap()[0], [900.0, 450.0]);
 }

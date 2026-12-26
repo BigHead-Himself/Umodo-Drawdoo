@@ -117,9 +117,7 @@ pub fn foreground() -> isize {
 #[derive(Clone, Debug, Default)]
 pub struct WinInfo {
     pub title: String,
-    pub class: String,
     pub exe: String,
-    pub pid: u32,
 }
 
 pub fn window_info(hwnd: isize) -> WinInfo {
@@ -127,11 +125,9 @@ pub fn window_info(hwnd: isize) -> WinInfo {
     let mut buf = [0u16; 512];
     let n = unsafe { W::GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) };
     let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-    let n = unsafe { W::GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) };
-    let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
     let mut pid = 0u32;
     unsafe { W::GetWindowThreadProcessId(h, &mut pid) };
-    WinInfo { title, class, exe: process_exe(pid), pid }
+    WinInfo { title, exe: process_exe(pid) }
 }
 
 pub fn process_exe(pid: u32) -> String {

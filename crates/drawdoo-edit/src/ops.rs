@@ -1,18 +1,18 @@
-//! The history of a file as an append-only log of operations. One gesture is
-//! one operation: what was done, when (Unix ms, Mindoo's clock), and every
+//! The history of a drawdoo as an append-only list of steps. One gesture is
+//! one step: what was done, when (Unix ms, Mindoo's clock), and every
 //! object it touched as it was before and after (None: not there), plus the
 //! layer order when it changed and, for drags and free-hand lines, the path of
-//! the pointer. Undo and redo are operations too ("undo" of op 41), so the log
+//! the pointer. Undo and redo are steps too ("undo" of step 41), so the history
 //! also tells what was taken back.
 //!
-//! The records and the log's file are draw-core's (`draw_core::ops`,
+//! The steps and their file (`<name>.draw.tcore`) are draw-core's (`draw_core::ops`,
 //! re-exported here); the undo and redo stacks are Drawdoo's.
 
 pub use draw_core::ops::*;
 
 use crate::model::{Doc, Id, Object};
 
-/// The log of the open file and its undo and redo stacks.
+/// The steps of the open drawdoo and its undo and redo stacks.
 #[derive(Clone, Debug, Default)]
 pub struct History {
     pub ops: Vec<Op>,
@@ -25,28 +25,8 @@ pub struct History {
 impl History {
     /// The history of a file read back: the undo and redo stacks as they were.
     pub fn from_ops(ops: Vec<Op>) -> History {
-        let mut h = History { flushed: ops.len(), ..History::default() };
-        for (i, op) in ops.iter().enumerate() {
-            match op.action.as_str() {
-                "undo" => {
-                    if let Some(j) = h.undo.pop() {
-                        h.redo.push(j);
-                    }
-                }
-                "redo" => {
-                    if let Some(j) = h.redo.pop() {
-                        h.undo.push(j);
-                    }
-                }
-                _ if op.is_edit() => {
-                    h.undo.push(i);
-                    h.redo.clear();
-                }
-                _ => {}
-            }
-        }
-        h.ops = ops;
-        h
+        let (undo, redo) = stacks(&ops);
+        History { flushed: ops.len(), ops, undo, redo }
     }
 
     pub fn next_seq(&self, doc: &Doc) -> u64 {
@@ -72,39 +52,35 @@ impl History {
         !self.redo.is_empty()
     }
 
-    /// Takes the last edit back; the log gets an "undo" operation.
+    /// Takes the last edit back; the history gets an "undo" step.
     pub fn undo(&mut self, doc: &mut Doc, t: i64) -> Option<String> {
         let i = self.undo.pop()?;
-        let op = self.ops[i].clone();
-        let back: Vec<(Id, Option<Object>)> = op.changes.iter().map(|c| (c.id, c.before.clone())).collect();
-        doc.apply(&back, op.order.as_ref().map(|o| o[0].as_slice()));
-        let swapped = op.changes.iter().map(|c| Change { id: c.id, before: c.after.clone(), after: c.before.clone() }).collect();
-        let order = op.order.clone().map(|[b, a]| [a, b]);
-        let note = format!("undid: {}", op.note);
-        let entry = Op { seq: 0, t, action: "undo".into(), note: note.clone(), changes: swapped, order, path: Vec::new(), of: Some(op.seq), data: None };
-        let seq = self.next_seq(doc);
-        doc.last_seq = seq;
-        doc.modified = t;
-        self.ops.push(Op { seq, ..entry });
+        let (op, (changes, order)) = (&self.ops[i], self.ops[i].back());
+        let step = Op { t, action: "undo".into(), note: format!("undid: {}", op.note), of: Some(op.seq), changes, order, ..Op::default() };
         self.redo.push(i);
-        Some(note)
+        Some(self.does(doc, step))
     }
 
     pub fn redo(&mut self, doc: &mut Doc, t: i64) -> Option<String> {
         let i = self.redo.pop()?;
-        let op = self.ops[i].clone();
-        let fwd: Vec<(Id, Option<Object>)> = op.changes.iter().map(|c| (c.id, c.after.clone())).collect();
-        doc.apply(&fwd, op.order.as_ref().map(|o| o[1].as_slice()));
-        let note = format!("redid: {}", op.note);
-        let seq = self.next_seq(doc);
-        doc.last_seq = seq;
-        doc.modified = t;
-        self.ops.push(Op { seq, t, action: "redo".into(), note: note.clone(), changes: op.changes.clone(), order: op.order.clone(), path: Vec::new(), of: Some(op.seq), data: None });
+        let op = &self.ops[i];
+        let step = Op { t, action: "redo".into(), note: format!("redid: {}", op.note), of: Some(op.seq), changes: op.changes.clone(), order: op.order.clone(), ..Op::default() };
         self.undo.push(i);
-        Some(note)
+        Some(self.does(doc, step))
     }
 
-    /// The operations not yet written to the file.
+    /// Does what a step says.
+    fn does(&mut self, doc: &mut Doc, mut step: Op) -> String {
+        let to: Vec<(Id, Option<Object>)> = step.changes.iter().map(|c| (c.id, c.after.clone())).collect();
+        doc.apply(&to, step.order.as_ref().map(|o| o[1].as_slice()));
+        step.seq = self.next_seq(doc);
+        (doc.last_seq, doc.modified) = (step.seq, step.t);
+        let note = step.note.clone();
+        self.ops.push(step);
+        note
+    }
+
+    /// The steps not yet written to the file.
     pub fn unflushed(&self) -> &[Op] {
         &self.ops[self.flushed.min(self.ops.len())..]
     }
@@ -120,12 +96,12 @@ mod tests {
 
     #[test]
     fn undo_and_redo_are_in_the_log_and_survive_a_reload() {
-        let mut doc = Doc::new(1, "drawdoo-00001".into(), 0, Space::default());
+        let mut doc = Doc::new("drawdoo-00001".into(), 0, Space::default());
         let mut h = History::default();
         let before = doc.objects.clone();
         doc.objects.push(Object::new(1, Kind::Circle, 1));
         let (changes, order) = diff(&before, &doc.objects);
-        h.push(&mut doc, Op { seq: 0, t: 1, action: "drew".into(), note: "drew circle-1".into(), changes, order, path: vec![], of: None, data: None });
+        h.push(&mut doc, Op { t: 1, action: "drew".into(), note: "drew circle-1".into(), changes, order, ..Op::default() });
         assert_eq!(h.undo(&mut doc, 2).as_deref(), Some("undid: drew circle-1"));
         assert!(doc.objects.is_empty());
         let reloaded = History::from_ops(h.ops.clone());

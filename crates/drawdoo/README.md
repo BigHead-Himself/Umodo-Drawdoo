@@ -18,11 +18,11 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 
 | Key | Does |
 | --- | --- |
-| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on; on: added to the open drawdoo). Shown only while Drawdoo is on (since 2026-12-04): off, or with only its sticky objects on, the drawings stay over the real screen. Was CapsLock & p until 2026-12-03 |
+| CapsLock & d | The screen (without the drawdoo) as a picture under everything: not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idek, then on; on: added to the open drawdoo). Shown only while Drawdoo is on (since 2026-12-04): off, or with only its sticky objects on, the drawings stay over the real screen. Was CapsLock & p until 2026-12-03 |
 | CapsLock & f | On / off, with the latest file open (was CapsLock & d) |
-| CapsLock & g | On, with a new idex holding a new drawdoo |
+| CapsLock & g | On, with a new idek holding a new drawdoo |
 | CapsLock & h | Off: hide / show the drawings. On: the drawings are hidden while h is held (peek) (was CapsLock & f) |
-| LWin & RButton | The snip (Drawdoo off, or only its sticky objects on; it was Snipaste's): click, move, click; a sticky picture in a snip idex of its own: see "Snip and sticky objects" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
+| LWin & RButton | The snip (Drawdoo off, or only its sticky objects on; it was Snipaste's): click, move, click; a sticky picture in a snip idek of its own: see "Snip and sticky objects" below. While Drawdoo is on, LWin+RButton stays its own (the selected points sharp) |
 | CapsLock (alone, while on) | The cheat sheet on / off: every key and what it does (a mouse variant on the line after its keyboard one, "Same as above."), centred a quarter of the screen in from the side with less drawing, growing up and down from the middle, scrolled with the wheel when the screen is too short |
 | Esc | Off and hidden (while nothing else is under way: Esc first cancels a gesture, then closes a menu, then leaves batch mode) |
 | Ctrl+Shift+Alt+PrintScreen | The emergency key, Drawdoo's own (not AutoHotkey's): ends AutoHotkey (which would start Drawdoo again) and every drawdoo.exe at once, whatever other keys are down (a Windows key too, since 2026-12-04). Start Master AHK V1 again afterwards |
@@ -73,13 +73,13 @@ locked, nobody's child. Every object's RButton menu (pictures' too) has *Sticky:
 pasted picture can be made sticky, and a snip made not sticky (it is then an ordinary picture). Files from before, with
 a picture's `pinned`, open with that picture sticky (draw-core's `Object::sticky` / `is_sticky`).
 
-Snips go to idexes of their own (since 2026-12-04): `snips\snip-#####` in the drawdoos folder, with their own counter
+Snips go to ideks of their own (since 2026-12-04): `snips\snip-#####` in the drawdoos folder, with their own counter
 (`snips\.last-snip-number`; the drawdoos in them share the common drawdoo numbers, e.g.
-`snips\snip-00001\drawdoo-00035.json`, its pictures beside it). On a snip, if the open idex is a snip idex holding
-nothing but snips (pictures made by the snip, sticky or not), the snip is added to its drawdoo; otherwise (a work idex
-is open, or something else was drawn in the snip idex) a new snip idex is made and opened first, and if that snip ends
-with nothing the idex that was open comes back. A folder whose name is not a number (a literal `snip-#####`) is not
-counted. Snip idexes show in the recent idexes and are opened like any other (they are in `snips` in F3's dialog).
+`snips\snip-00001\drawdoo-00035.json`, its pictures beside it). On a snip, if the open idek is a snip idek holding
+nothing but snips (pictures made by the snip, sticky or not), the snip is added to its drawdoo; otherwise (a work idek
+is open, or something else was drawn in the snip idek) a new snip idek is made and opened first, and if that snip ends
+with nothing the idek that was open comes back. A folder whose name is not a number (a literal `snip-#####`) is not
+counted. Snip ideks show in the recent ideks and are opened like any other (they are in `snips` in F3's dialog).
 
 Sticky objects while Drawdoo is off: Drawdoo is on only where the open drawdoo's sticky objects are: a closed one's
 inside (in 12 px bands, not its whole box), an open one's stroke (in 24 px pieces), and 16 px round every point. There
@@ -92,7 +92,7 @@ stays selected; RButton: its menu (Sticky, Delete, padlocks, modes...); Esc hide
 (CapsLock & h shows them again); while a snip is drawn, an object dragged or a menu is open, Drawdoo takes the whole
 screen for that moment. CapsLock & f turns Drawdoo fully on (LWin+RButton is then its own gesture); off again, the sticky
 objects are usable again. They belong to their drawdoo: opening another one (F1, F3, CapsLock & d or g, a snip that
-starts a new snip idex) leaves them there, and they come back with it (Drawdoo starts with them on if it is the one
+starts a new snip idek) leaves them there, and they come back with it (Drawdoo starts with them on if it is the one
 opened). Sticky objects keep their layer (One layer up / down); a snip is put on top when it is made.
 
 ### Snips and the clipboard (2026-12-25)
@@ -105,7 +105,7 @@ format ("Drawdoo Object": the object as JSON and its image file).
   are there, also with the pointer on the snip just taken (Ctrl+V is never a sticky object's; Ctrl and Shift go to
   Windows there too).
 - Ctrl+V (or P) while Drawdoo is on: another object like it (a snip gives a sticky snip), centred on the pointer, on top.
-  Into another idex its image is copied too. If its image file is gone, the image comes as an ordinary picture.
+  Into another idek its image is copied too. If its image file is gone, the image comes as an ordinary picture.
 - What is copied is what shows: the image file's own pixels while the whole image shows in its own colours; cropped or
   tiled (Mirror, Edge), distorted, or recoloured, the picture as drawn (without its line and opacity), at the image's own
   resolution. So what was cropped away isn't in the copied image.
@@ -155,7 +155,7 @@ point keeps the pointer on its centre, wherever on the point you pressed. Over a
   switching to Clip bakes what shows). G draws a rectangle that becomes a picture of the screen under it when the
   click ends it (G while drawing S / D: the same, keeping its look); Space+G does it to the selected closed shape
   (squares and rectangles: Clip, other shapes: Mirror, see-through outside the shape). Ctrl+V pastes picture files,
-  an image or a whole idex folder (merged) from the clipboard, else the copied points; P no longer pastes. CapsLock+P's
+  an image or a whole idek folder (merged) from the clipboard, else the copied points; P no longer pastes. CapsLock+P's
   picture has no border and sharp corners; pictures take border thickness only from pictures.
 - Drawdoos made before this branch are not converted (they may look different or be discarded).
 
@@ -272,8 +272,8 @@ dissolve points, S delete segments, for everything the circle passes over. Only 
 Ctrl+Z and Ctrl+Shift+Z work besides.
 
 **Other**: Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo / redo, Ctrl+C / Ctrl+V copy and paste the selected points (runs of
-them become new objects, pasted centred on the pointer), F1 the magnifier (below), F3 a menu: open an idex, save it as
-a new one, import an idex, drawdoos or pictures, the recent idexes (R: the 100 changed last, newest first; the wheel
+them become new objects, pasted centred on the pointer), F1 the magnifier (below), F3 a menu: open an idek, save it as
+a new one, import an idek, drawdoos or pictures, the recent ideks (R: the 100 changed last, newest first; the wheel
 scrolls; a click, or Up / Down and Enter, opens one; F1 until 2026-12-04), the tips bar (Windows dialogs; Drawdoo lets the keyboard and mouse go while one is open, its pins
 too; since 2026-12-04 each dialog opens in front of Drawdoo's windows with the focus, and they stay below it).
 RButton clicked (not dragged): a menu for the object under the pointer, or for the empty screen. While a menu is
@@ -294,21 +294,21 @@ object's selected points remain selected").
 Names: an object is named by what it was when made and its number in the file: point-1, line-2, arrow-3,
 rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stays "ellipse".
 
-## Round 7 (2026-12-01): idexes, pictures, parenting, settings of new objects
+## Round 7 (2026-12-01): ideks, pictures, parenting, settings of new objects
 
 Naming: Drawdoo is the app; a drawdoo is a file of drawings.
 
-**Idexes.** An idex is a folder in the drawdoos folder (`O:\Mindoos\Drawdoos\<idex>\`) holding drawdoos (`<name>.json` +
-`.ops.jsonl`) and pictures (`pictures\`), with `idex.json` naming the drawdoo open in it. Drawdoos saved directly in the
-drawdoos folder by earlier versions moved into idexes named after them (at start). New idexes are `idex-#####`
-(`.last-idex-number`); a new one's folder appears with its first save, and an idex left with nothing goes. Space+N or
-Insert: rename the drawdoo (D) or the idex (I). Import (F3): another idex's drawdoos' objects and pictures, drawdoo
+**Ideks.** An idek is a folder in the drawdoos folder (`O:\Mindoos\Drawdoos\<idek>\`) holding drawdoos (`<name>.json` +
+`.ops.jsonl`) and pictures (`pictures\`), with `idek.json` naming the drawdoo open in it. Drawdoos saved directly in the
+drawdoos folder by earlier versions moved into ideks named after them (at start). New ideks are `idek-#####`
+(`.last-idek-number`); a new one's folder appears with its first save, and an idek left with nothing goes. Space+N or
+Insert: rename the drawdoo (D) or the idek (I). Import (F3): another idek's drawdoos' objects and pictures, drawdoo
 files' objects (their pictures copied), picture files; imported objects get new numbers, their parent links kept. No
 file is kept open: snapshots are written to a temporary file and moved over (written in place if a reader holds it).
 
 **Pictures.** P pastes a clipboard image (PNG or bitmap) or picture files copied in Explorer: each a picture object (kind
 "picture") at its pixel size (shrunk to fit 90 % of the screen), centred on the pointer, the file copied into the
-idex's `pictures\`, and where it came from kept in `picture.source` (the copied file's path; for a copied image the
+idek's `pictures\`, and where it came from kept in `picture.source` (the copied file's path; for a copied image the
 clipboard's FileNameW, the `<img src>` or SourceURL of copied web content, or UniformResourceLocatorW). A picture is a
 rectangle with even corners (curvature 0.08) and a border (its colour, thickness); its image fills it under the border
 in every look. Its padlocks (RButton): aspect ratio and rotation locked at first, scale and position free: corners
@@ -345,7 +345,7 @@ varies each new colour from the kind's last colour. R twice: everything as Drawd
 bends). Ctrl pressed while drawing D or S: only the width or only the height changes (held to the axis from where Ctrl
 went down). Align menu: Z centre of the selected objects on the active point, X on the active object's centre. Whole
 objects never go more than half off the screen (their centre stays on it) when moved, turned, spread or aligned.
-Recodoos: Mindoo looks for drawdoos in idex folders too, logs the active window's place and size whenever they change
+Recodoos: Mindoo looks for drawdoos in idek folders too, logs the active window's place and size whenever they change
 (Drawdoo's own windows never count), and keeps Drawdoo's layers out of its window list.
 
 ## Files
@@ -400,7 +400,7 @@ windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capt
 - **Snips** copy the screen without any of Drawdoo's windows (they step out of the screen copy for 80 ms, as before:
   a recording misses the recorded ones for that instant), then add the drawing, the widgets and the magnifier as F6
   says, never the snip's own frame and marks. Mindoo's widgets step into or out of the copy for that moment (Mindoo's
-  command 33). A snip that starts a snip idex keeps the drawing that was open on the screen while it is drawn (its
+  command 33). A snip that starts a snip idek keeps the drawing that was open on the screen while it is drawn (its
   window's picture), so a snip can hold it.
 - **Other programs** set and read these with command 30 (lParam = mask << 16 | values over the 11 bits, in the order
   record, rec_objects, rec_widgets, rec_magnifier, mag_objects, mag_widgets, mag_mindoo, snip_objects, snip_widgets,

@@ -1,18 +1,13 @@
 //! What an object looks like, in words and numbers, for the AI that reads a
-//! drawdoo file (Mindoo's AI1, later Curator's): recomputed into each
-//! snapshot as the object's "derived" fields.
+//! drawdoo (Mindoo's AI1, later Curator's): written into the file with each
+//! save, as the object's "looks".
 
 use crate::geom::{self, V, v};
-use crate::model::{Doc, Id, Kind, Object, ObjectExt, PointExt};
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use crate::model::{Doc, Kind, Object, ObjectExt, PointExt};
+use draw_core::form::{Looks, OnPicture};
 
 fn xy(p: V) -> String {
     format!("({}, {})", p.x.round(), p.y.round())
-}
-
-fn round2(x: f64) -> f64 {
-    (x * 100.0).round() / 100.0
 }
 
 /// The corner angle at point i of a closed object, in degrees.
@@ -133,69 +128,25 @@ pub fn looks_like(o: &Object) -> String {
     format!("{shape} through {n} points from {} to {}{meet}", xy(a), xy(b))
 }
 
-/// The derived fields of an object: what it looks like, its box, centre,
-/// size, length, and what it points at (`targets`, found by the host).
-pub fn derived(o: &Object, targets: Option<&Value>) -> Value {
+/// What an object looks like: in words, its box, its length, and where it is on the picture that it is in.
+pub fn looks(o: &Object, doc: &Doc) -> Looks {
     let s = geom::samples(&o.gpts(), o.closed, 0.25);
     let b = if s.is_empty() { [0.0; 4] } else { geom::bounds(&s) };
-    let mut looks = looks_like(o);
+    let mut like = looks_like(o);
     if o.is_closed_shape() && o.fill.is_some_and(|f| f[3] > 0.0) {
-        looks.push_str(", filled");
+        like.push_str(", filled");
     }
-    if o.is_sticky() {
+    if o.sticky {
         // A snip, or Sticky turned on: on the screen while Drawdoo is otherwise off.
-        looks.push_str(", sticky (stays on the screen and usable while Drawdoo is off)");
+        like.push_str(", sticky (stays on the screen and usable while Drawdoo is off)");
     }
-    let mut d = json!({
-        "looks_like": looks,
-        "bbox": [b[0].round(), b[1].round(), b[2].round(), b[3].round()],
-        "center": [((b[0] + b[2]) / 2.0).round(), ((b[1] + b[3]) / 2.0).round()],
-        "size": [(b[2] - b[0]).round(), (b[3] - b[1]).round()],
-        "length": geom::length(&s, o.is_closed_shape()).round(),
-    });
-    if o.arrow && o.points.len() >= 2 {
-        let p = o.points.last().unwrap();
-        d["head"] = json!([p.x.round(), p.y.round()]);
-        d["tail"] = json!([o.points[0].x.round(), o.points[0].y.round()]);
-    }
-    if let Some(t) = targets {
-        d["targets"] = t.clone();
-    }
-    d
+    let on = o.parent.and_then(|p| doc.get(p)).and_then(|p| on_picture(p, o));
+    Looks { like, area: [b[0], b[1], b[2] - b[0], b[3] - b[1]].map(f64::round), length: Some(geom::length(&s, o.is_closed_shape()).round()), on }
 }
 
-/// The file as written to disk: the document, each object with its place in
-/// the layer stack and its derived fields.
-pub fn snapshot(doc: &Doc, targets: &HashMap<Id, Value>) -> Value {
-    let mut v = serde_json::to_value(doc).unwrap_or(Value::Null);
-    if let Some(objs) = v.get_mut("objects").and_then(|o| o.as_array_mut()) {
-        for (i, (jo, o)) in objs.iter_mut().zip(doc.objects.iter()).enumerate() {
-            if let Some(pts) = jo.get_mut("points").and_then(|p| p.as_array_mut()) {
-                for p in pts {
-                    for k in ["x", "y", "thickness", "curvature"] {
-                        if let Some(x) = p.get(k).and_then(|x| x.as_f64()) {
-                            p[k] = json!(round2(x));
-                        }
-                    }
-                }
-            }
-            jo["layer"] = json!(i);
-            jo["derived"] = derived(o, targets.get(&o.id));
-            // A child of a picture: its points in the picture's own pixels (exact, whatever the picture's
-            // place, size and turn), and the parent's name.
-            if let Some(parent) = o.parent.and_then(|p| doc.get(p)) {
-                jo["derived"]["parent_name"] = json!(parent.name);
-                if let Some(px) = in_picture(parent, o) {
-                    jo["derived"]["in_picture"] = px;
-                }
-            }
-        }
-    }
-    v
-}
-
-/// The points of `o` in the pixels of the picture `pic` (x right, y down from its top-left corner).
-pub fn in_picture(pic: &Object, o: &Object) -> Option<Value> {
+/// Where `o` is on the picture `pic`, in the picture's pixels (x right, y down from its top-left corner), whatever its place,
+/// size and turn on the screen.
+pub fn on_picture(pic: &Object, o: &Object) -> Option<OnPicture> {
     let p = pic.picture.as_ref()?;
     if pic.points.len() != 4 {
         return None;
@@ -206,16 +157,18 @@ pub fn in_picture(pic: &Object, o: &Object) -> Option<Value> {
     if det.abs() < 1e-9 {
         return None;
     }
-    let pts: Vec<Value> = o
-        .points
-        .iter()
-        .map(|pt| {
-            let d = pt.p() - q[0];
-            let (a, b) = (d.cross(w) / det, u.cross(d) / det);
-            json!([round2(a * p.w as f64), round2(b * p.h as f64)])
-        })
-        .collect();
-    Some(json!({"picture": pic.id, "file": p.file, "points": pts}))
+    let to = |at: V| {
+        let d = at - q[0];
+        [d.cross(w) / det * p.w as f64, u.cross(d) / det * p.h as f64]
+    };
+    // Its line, which can go beyond its points.
+    let line = geom::samples(&o.gpts(), o.closed, 0.25);
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for [x, y] in line.iter().map(|s| to(s.p)).chain(o.points.iter().map(|p| to(p.p())).filter(|_| line.is_empty())) {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+    let points = o.points.iter().map(|p| to(p.p())).collect();
+    (b[0] <= b[2]).then_some(OnPicture { picture: pic.id, area: [b[0], b[1], b[2] - b[0], b[3] - b[1]], points })
 }
 
 #[cfg(test)]
@@ -250,7 +203,7 @@ mod tests {
         let mut a = shape(Kind::Arrow, false, &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)], 1.0);
         a.arrow = true;
         assert_eq!(looks_like(&a), "an arrow from (0, 0) to (100, 0) (the head at (100, 0))");
-        let d = derived(&a, None);
-        assert_eq!(d["head"], json!([100.0, 0.0]));
+        let l = looks(&a, &Doc::new("a".into(), 0, Default::default()));
+        assert_eq!((l.area, l.length, l.on), ([-1.0, -1.0, 102.0, 2.0], Some(100.0), None));
     }
 }

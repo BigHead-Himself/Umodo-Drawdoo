@@ -4,8 +4,7 @@
 //! the main thread makes the veil click-through for the moment of the lookup,
 //! since "the element at this point" would otherwise be Drawdoo itself.
 
-use drawdoo_edit::model::Id;
-use serde_json::{Value, json};
+use drawdoo_edit::model::{Id, PointsAt};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::POINT;
@@ -22,46 +21,37 @@ pub struct Job {
     pub points: Vec<(String, [f64; 2])>,
 }
 
-static DONE: Mutex<Vec<(Id, Value)>> = Mutex::new(Vec::new());
+static DONE: Mutex<Vec<(Id, Vec<PointsAt>)>> = Mutex::new(Vec::new());
 
-pub fn take() -> Vec<(Id, Value)> {
+pub fn take() -> Vec<(Id, Vec<PointsAt>)> {
     DONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default()
 }
 
-fn element_at(uia: &IUIAutomation, x: i32, y: i32) -> Value {
+/// Says which element is there.
+fn element_at(uia: &IUIAutomation, x: i32, y: i32, to: &mut PointsAt) {
+    let some = |s: Option<windows::core::BSTR>| s.map(|b| b.to_string().chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
     unsafe {
-        let Ok(el) = uia.ElementFromPoint(POINT { x, y }) else { return Value::Null };
-        let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-        let kind = el.CurrentLocalizedControlType().map(|b| b.to_string()).unwrap_or_default();
-        let r = el.CurrentBoundingRectangle().ok();
-        let pid = el.CurrentProcessId().unwrap_or(0) as u32;
-        let mut out = json!({"name": name.chars().take(200).collect::<String>(), "type": kind, "exe": crate::sys::process_exe(pid)});
-        if let Some(r) = r {
-            out["rect"] = json!([r.left, r.top, r.right, r.bottom]);
+        let Ok(el) = uia.ElementFromPoint(POINT { x, y }) else { return };
+        to.element = some(el.CurrentName().ok());
+        to.r#type = some(el.CurrentLocalizedControlType().ok());
+        to.area = el.CurrentBoundingRectangle().ok().map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from));
+        if to.program.is_none() {
+            to.program = Some(crate::sys::process_exe(el.CurrentProcessId().unwrap_or(0) as u32)).filter(|p| !p.is_empty());
         }
         // An element without a name: its parent's, which usually says what it belongs to.
-        if name.is_empty() {
-            if let Ok(walker) = uia.ControlViewWalker() {
-                if let Ok(p) = walker.GetParentElement(&el) {
-                    let pn = p.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                    let pk = p.CurrentLocalizedControlType().map(|b| b.to_string()).unwrap_or_default();
-                    out["parent"] = json!({"name": pn.chars().take(200).collect::<String>(), "type": pk});
-                }
-            }
+        if to.element.is_none() {
+            to.within = uia.ControlViewWalker().and_then(|w| w.GetParentElement(&el)).ok().and_then(|p| some(p.CurrentName().ok()));
         }
-        out
     }
 }
 
-fn window_at(x: i32, y: i32) -> Value {
-    unsafe {
-        let h = W::WindowFromPoint(F::POINT { x, y });
-        if h.is_null() {
-            return Value::Null;
-        }
-        let top = W::GetAncestor(h, W::GA_ROOT);
-        let i = crate::sys::window_info(top as isize);
-        json!({"title": i.title.chars().take(300).collect::<String>(), "exe": i.exe, "class": i.class})
+/// Says which window is there.
+fn window_at(x: i32, y: i32, to: &mut PointsAt) {
+    let h = unsafe { W::WindowFromPoint(F::POINT { x, y }) };
+    if !h.is_null() {
+        let i = crate::sys::window_info(unsafe { W::GetAncestor(h, W::GA_ROOT) } as isize);
+        to.window = Some(i.title.chars().take(300).collect::<String>()).filter(|t| !t.is_empty());
+        to.program = Some(i.exe).filter(|e| !e.is_empty());
     }
 }
 
@@ -81,16 +71,17 @@ pub fn start(main_thread: u32) -> Sender<Job> {
             }
             while let Ok(job) = rx.recv() {
                 let mut out = Vec::new();
-                for (at, p) in &job.points {
+                for (by, p) in &job.points {
                     let (x, y) = (p[0].round() as i32, p[1].round() as i32);
-                    let mut t = json!({"at": at, "x": x, "y": y, "window": window_at(x, y)});
+                    let mut there = PointsAt { by: by.clone(), at: [x as f64, y as f64], ..PointsAt::default() };
+                    window_at(x, y, &mut there);
                     if let Some(u) = &uia {
-                        t["element"] = element_at(u, x, y);
+                        element_at(u, x, y, &mut there);
                     }
-                    out.push(t);
+                    out.push(there);
                 }
                 if let Ok(mut d) = DONE.lock() {
-                    d.push((job.id, Value::Array(out)));
+                    d.push((job.id, out));
                 }
                 W::PostThreadMessageW(main_thread, WM_TARGETS_DONE, 0, 0);
             }

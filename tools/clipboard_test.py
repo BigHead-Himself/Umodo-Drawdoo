@@ -1,9 +1,9 @@
 r"""Manual test (2026-12-25) of what Drawdoo puts on the clipboard and pastes, with scripted input (--replay: no hooks, no
 windows of the user's touched). The clipboard is saved first and put back at the end.
 1 a snip is on the clipboard as PNG, bitmap and Drawdoo's own format, the very pixels of its picture file; Ctrl+V in
-Drawdoo makes another snip like it; 2 in another idex too (its image copied there); 3 "Copy image" of a picture cropped in
+Drawdoo makes another snip like it; 2 in another idek too (its image copied there); 3 "Copy image" of a picture cropped in
 Mirror mode copies what shows; 4 Mirror to Clip bakes the image, not a missing-file cross; 5 CapsLock+D's screen
-picture leaves the clipboard alone; state.json lists the pictures that cover the programs.
+picture leaves the clipboard alone.
 C:\Anaconda\envs\py312\python.exe tools\clipboard_test.py [drawdoo.exe]
 """
 import io
@@ -81,8 +81,20 @@ def replay(root, script):
     s = root / 'script.txt'
     s.write_text(script, encoding='utf-8')
     subprocess.run([str(EXE), '--replay', str(s), '--dir', str(root / 'data'), '--app-dir', str(root / 'app')], timeout=60)
-    docs = sorted((root / 'data').rglob('drawdoo-*.json'), key=lambda p: p.stat().st_mtime)
+    docs = sorted((root / 'data').rglob('drawdoo-*.draw'), key=lambda p: p.stat().st_mtime)
     return docs[-1] if docs else None
+
+
+def objects(doc):
+    return json.loads(doc.read_text(encoding='utf-8'))['objects'] if doc else []
+
+
+def picture(doc, o):
+    return doc.parent / o['media']['file']['file']
+
+
+def xy(p):
+    return p['at'] if isinstance(p, dict) else p
 
 
 SNIP = 'move 100 100\ncmd 24\nmove 300 200\nmove 500 300\npress L\nrelease L\nwait 200\n'
@@ -92,21 +104,20 @@ try:
     # 1 a snip, then Ctrl+V.
     put([(wc.CF_UNICODETEXT, 'before')])
     doc = replay(roots[0], 'clipboard on\n' + SNIP + 'wait 600\nmove 1200 700\ndown ctrl\nkey v\nup ctrl\nwait 600\n')
-    d = json.loads(doc.read_text(encoding='utf-8'))
-    o = d['objects']
-    pic = doc.parent / o[0]['picture']['file']
+    o = objects(doc)
+    pic = picture(doc, o[0])
     on = png()
     dib = ImageGrab.grabclipboard()
     check('a snip is on the clipboard: PNG', on == pic.read_bytes(), f'{pic.name}')
     check('and a bitmap, the same pixels', dib is not None and np.array_equal(rgb(dib), rgb(Image.open(pic))), str(dib and dib.size))
-    check('Ctrl+V in Drawdoo: another snip like it', len(o) == 2 and o[1]['sticky'] and o[1]['picture']['file'] == o[0]['picture']['file'] and o[1]['picture']['source'] == o[0]['picture']['source'])
-    c = [sum(p[k] for p in o[-1]['points']) / 4 for k in 'xy']
+    check('Ctrl+V in Drawdoo: another snip like it', len(o) == 2 and o[1]['sticky'] and o[1]['media'] == o[0]['media'], '' if len(o) == 2 and o[1]['media'] == o[0]['media'] else str([(p.get('sticky'), p['media']) for p in o]))
+    c = [sum(xy(p)[k] for p in o[-1]['points']) / 4 for k in (0, 1)]
     check('centred on the pointer', c == [1200, 700], str(c))
-    # 2 in another idex.
+    # 2 in another idek.
     doc2 = replay(roots[1], 'cmd 1\nmove 900 500\ndown ctrl\nkey v\nup ctrl\nwait 600\n')
-    o2 = json.loads(doc2.read_text(encoding='utf-8'))['objects'] if doc2 else []
-    f2 = doc2.parent / o2[0]['picture']['file'] if o2 else None
-    check('pasted in another idex, its image there', bool(o2) and f2.read_bytes() == on)
+    o2 = objects(doc2)
+    f2 = picture(doc2, o2[0]) if o2 else None
+    check('pasted in another idek, its image there', bool(o2) and f2.read_bytes() == on)
     # 3 cropped in Mirror mode: Copy image is what shows.
     src = roots[2] / 'four.png'
     a = np.zeros((200, 400, 3), np.uint8)
@@ -119,9 +130,9 @@ try:
     check('Copy image in Mirror mode: what shows', (w, h) == (400, 200) and tuple(m[50, 100]) == (255, 0, 0) and tuple(m[150, 300]) == (255, 255, 0), str((w, h)))
     # 4 Mirror back to Clip: the baked image is the picture.
     doc4 = replay(roots[3], f'cmd 1\nmove 960 540\npicture {src}\nwait 100\npress R\nrelease R\nkey m\nwait 100\npress R\nrelease R\nkey l\nwait 600\n')
-    p4 = json.loads(doc4.read_text(encoding='utf-8'))['objects'][0]['picture']
-    b4 = rgb(Image.open(doc4.parent / p4['file']))
-    check('Mirror to Clip bakes the picture', p4['mode'] == 'clip' and tuple(b4[b4.shape[0] // 4, b4.shape[1] // 4]) == (255, 0, 0), p4['file'])
+    p4 = objects(doc4)[0]
+    b4 = rgb(Image.open(picture(doc4, p4)))
+    check('Mirror to Clip bakes the picture', 'fill' not in p4['media'] and tuple(b4[b4.shape[0] // 4, b4.shape[1] // 4]) == (255, 0, 0), picture(doc4, p4).name)
     # 5 CapsLock+D.
     put([(wc.CF_UNICODETEXT, 'mine')])
     replay(roots[4], 'clipboard on\nscreenshot\nwait 900\n')

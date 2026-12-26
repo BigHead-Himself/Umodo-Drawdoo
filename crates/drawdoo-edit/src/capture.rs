@@ -16,12 +16,9 @@
 //!
 //! "Record Drawdoo" off leaves Drawdoo out of everything: the items under it are greyed and count as off.
 
-use serde::{Deserialize, Serialize};
-
-/// The settings (kept in prefs.json as "capture"). Defaults: as Drawdoo was before the menu (objects recorded,
+/// The settings (kept in Drawdoo's settings). Defaults: as Drawdoo was before the menu (objects recorded,
 /// widgets and magnifier not; the magnifier shows the objects; snips are the screen alone).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capture {
     pub record: bool,
     pub rec_objects: bool,
@@ -198,11 +195,5 @@ mod tests {
         let w = Capture { rec_objects: false, mag_objects: false, ..Default::default() };
         assert!(!w.mag_shows_objects());
         assert_eq!(w.mag_forced(4, None), None);
-    }
-
-    #[test]
-    fn old_prefs_read_as_the_defaults() {
-        let c: Capture = serde_json::from_str("{\"rec_widgets\": true}").unwrap();
-        assert!(c.rec_widgets && c.record && c.rec_objects && c.mag_objects);
     }
 }

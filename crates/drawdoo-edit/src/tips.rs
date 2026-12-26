@@ -90,7 +90,7 @@ pub mod ctx {
     pub const TICK_DRAG: u64 = 1 << 23;
     pub const SIMPLIFY: u64 = 1 << 24;
     pub const BATCH: u64 = 1 << 25;
-    /// A menu, the recent idexes, a text field (a comment's), the colour panel, its eyedropper, F4's panel.
+    /// A menu, the recent ideks, a text field (a comment's), the colour panel, its eyedropper, F4's panel.
     pub const MENU: u64 = 1 << 26;
     pub const RECENT: u64 = 1 << 27;
     pub const TEXT: u64 = 1 << 28;
@@ -124,13 +124,13 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Caps", '-', "All the keys (the cheat sheet)", 58),
     (IDLE, "Ctrl+A", '-', "Select every point", 55),
     (IDLE, "Mmouse", 'D', "Delete every point the drag crosses", 50),
-    (IDLE, "Ctrl+V", '-', "Paste: copied points, a snip, pictures, an idex", 48),
+    (IDLE, "Ctrl+V", '-', "Paste: copied points, a snip, pictures, an idek", 48),
     (IDLE, "Space+S/D", 'Q', "A square / rectangle from a corner", 45),
     (IDLE, "G", 'Q', "A rectangle that becomes a picture of the screen", 40),
     (IDLE, "C", '-', "Batch mode: a circle that selects or deletes", 38),
     (IDLE, "Space+Mmouse", 'D', "Delete the segments the drag crosses", 35),
     (IDLE, "Esc", '-', "Leave Drawdoo", 34),
-    (IDLE, "F3", '-', "Open, save as, import, recent idexes, tips bar", 32),
+    (IDLE, "F3", '-', "Open, save as, import, recent ideks, tips bar", 32),
     (IDLE, "F1", '-', "Magnifier on / off", 30),
     (MAGNIFIER, "F2+Wheel", 'H', "Magnifier: its size", 70),
     (MAGNIFIER, "F3+Wheel", 'H', "Magnifier: its zoom", 69),
@@ -148,11 +148,11 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "F1+Q/A/Z/S/D", '-', "What Lmouse draws: free, line, arrow, square, rect", 20),
     (IDLE, "Caps+H", 'H', "Hide the drawing (held: a peek)", 20),
     (IDLE, "Tab+C", '-', "Comments on / off", 18),
-    (IDLE, "Space+N", '-', "Rename the drawdoo or the idex", 16),
+    (IDLE, "Space+N", '-', "Rename the drawdoo or the idek", 16),
     (IDLE, "Ctrl+S/D", '-', "A square / rectangle (Ctrl again: one axis)", 14),
     (IDLE, "Tab+T", '-', "Parent links show / hide", 12),
     (IDLE, "F2+S/D", '-', "S / D grow from a corner (again: the centre)", 10),
-    (IDLE, "Caps+G", '-', "A new idex with a new drawdoo", 8),
+    (IDLE, "Caps+G", '-', "A new idek with a new drawdoo", 8),
     (IDLE, "Caps+D", '-', "The screen as a picture under everything", 8),
     // On a point.
     (ON_POINT, "Lmouse", 'D', "Move the selected points (this one too)", 96),
@@ -282,7 +282,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (MENU, "Lmouse", 'Q', "Choose (outside: close)", 96),
     (MENU, "Esc", '-', "Close the menu", 92),
     (MENU, "", '-', "An item's letter or digit chooses it", 90),
-    (RECENT, "Lmouse", 'Q', "Open the idex", 96),
+    (RECENT, "Lmouse", 'Q', "Open the idek", 96),
     (RECENT, "Up/Down", '-', "Move along the list (Enter: open)", 90),
     (RECENT, "Wheel", '-', "Scroll", 88),
     (RECENT, "Esc", '-', "Close", 86),

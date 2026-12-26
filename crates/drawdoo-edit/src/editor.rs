@@ -20,7 +20,7 @@
 //! its end while the values go on moving.
 
 use crate::geom::{self, GPt, Handles, Sample, V, v};
-use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt};
+use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt, PointsAt};
 use crate::ops::{self, History, Op};
 use crate::stored::{self, Make};
 use crate::tips;
@@ -132,17 +132,17 @@ pub enum Effect {
     Deactivate { hide: bool },
     /// F3 (the latest file).
     OpenFile(FileNav),
-    /// F1: list the most recent idexes and hand them to `show_recent`.
+    /// F1: list the most recent ideks and hand them to `show_recent`.
     ListRecent,
-    /// An idex (a folder) or a drawdoo chosen in the recent idexes menu (F1): open it.
+    /// An idek (a folder) or a drawdoo chosen in the recent ideks menu (F1): open it.
     OpenPath(String),
     /// F3's menu: a Windows dialog to choose what to open, save as or import.
     Dialog(Dialog),
     /// A picture from the clipboard (an image, or picture files copied): the host reads it, copies it into
-    /// the idex and calls `add_picture`.
+    /// the idek and calls `add_picture`.
     PastePicture,
-    /// Ctrl+V: the host looks at the clipboard: an image or picture files (`add_picture`), an idex folder
-    /// (merged into this idex), else the objects copied in Drawdoo (`paste`).
+    /// Ctrl+V: the host looks at the clipboard: an image or picture files (`add_picture`), an idek folder
+    /// (merged into this idek), else the objects copied in Drawdoo (`paste`).
     Paste,
     /// Ctrl+C copied objects: the host empties the clipboard, so Ctrl+V pastes them, not an older image.
     Copied,
@@ -157,8 +157,8 @@ pub enum Effect {
     /// A picture switched to Clip: the host draws what shows of it (mirrored tiles or edge pixels too)
     /// into a new image and calls `baked`.
     BakePicture(Id),
-    /// Space+N / Insert, then I: the idex gets this name (the host renames its folder, then calls `idex_renamed`).
-    RenameIdex(String),
+    /// Space+N / Insert, then I: the idek gets this name (the host renames its folder, then calls `idek_renamed`).
+    RenameIdek(String),
     /// Insert: the file gets this name (the host renames it, then calls `file_renamed`).
     RenameFile(String),
     /// F6's menu changed `capture`: the host puts its windows in or out of recordings and keeps the settings.
@@ -172,12 +172,12 @@ pub enum Effect {
 /// What F3's menu asks the host to do through a Windows dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
-    /// Open another idex (a folder).
-    OpenIdex,
-    /// Save the idex as a new one (a new folder, copied).
-    SaveIdexAs,
-    /// Import another idex: its drawdoos' objects and its pictures added to this one.
-    ImportIdex,
+    /// Open another idek (a folder).
+    OpenIdek,
+    /// Save the idek as a new one (a new folder, copied).
+    SaveIdekAs,
+    /// Import another idek: its drawdoos' objects and its pictures added to this one.
+    ImportIdek,
     /// Import drawdoo files: their objects added.
     ImportDrawdoos,
     /// Import picture files: each a picture object.
@@ -370,9 +370,8 @@ pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
 /// enlarged, following the pointer; only a view (clicks and drawing happen at the real pointer). While it is
 /// on, F2 + wheel sets its size and F3 + wheel its zoom (F2's rename and F3's menu wait until it is off).
 /// The host draws it in the editing layer (left out of screen captures) from a copy of the screen under it.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Magnifier {
-    #[serde(skip)]
     pub on: bool,
     /// Its diameter, full-HD pixels (times the screen's scale).
     pub size: f64,
@@ -393,7 +392,7 @@ const MAG_SIZES: (f64, f64) = (80.0, 900.0);
 const MAG_ZOOMS: (f64, f64) = (1.25, 12.0);
 
 impl Magnifier {
-    /// Within its limits (a prefs.json edited by hand).
+    /// Within its limits (a settings file edited by hand).
     pub fn clamped(self) -> Magnifier {
         Magnifier { on: self.on, size: self.size.clamp(MAG_SIZES.0, MAG_SIZES.1), zoom: self.zoom.clamp(MAG_ZOOMS.0, MAG_ZOOMS.1) }
     }
@@ -411,7 +410,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Points always lie on the curve. Curvature runs from -1 to 1: 1 smooth, 0 a sharp corner, below 0 pinched into a spike (a funnel); on its way across, it stops at 0. Each point has two handles, automatic (a pale purple ring round the point) unless set by hand (pale orange; LWin)."),
     ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
-    ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idex is a folder holding drawdoos and pictures: one is open at a time."),
+    ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idek is a folder holding drawdoos and pictures: one is open at a time."),
     ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet."),
     ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
     ("#", "Drawing"),
@@ -438,7 +437,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
+    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idek, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
     ("#", "Changing the selected points"),
     ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
@@ -469,7 +468,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+C", "A comment for the active point's object (Enter adds it; Shift+Enter: a new line). Shown below its lowest point, stacked, three at most then \"...\"; Rmouse on the object: delete them"),
     ("Tab+C", "Comments on / off"),
     ("Space+M", "The mirror menu: Duplicate on / off (on: a copy of the selected points is mirrored; the menu stays), Mirror X (left-right) or Y (upside down) on their centre, on the active point, or on the pointer (press 5 or 6 with the pointer there)"),
-    ("Space+N or Insert", "A menu: rename the drawdoo (D) or the idex (I)"),
+    ("Space+N or Insert", "A menu: rename the drawdoo (D) or the idek (I)"),
     ("T", "The objects with a selected point become children of the active point's object (centre to centre): they move, turn and scale with it"),
     ("Alt+T", "The objects with a selected point lose their parent and their children"),
     ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
@@ -499,19 +498,19 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Other"),
     ("C", "Batch mode: a circle round the pointer (Wheel: its size); hold A to select, Q to deselect, X to delete points, Alt to dissolve points, S to delete segments under it; C or Esc: leave"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
-    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idex folder merged into this idex, else the copied points centred on the pointer"),
+    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idek folder merged into this idek, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
     ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
     ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
     ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
     ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
-    ("F3", "A menu: open an idex, save it as a new one, import an idex, drawdoos or pictures (Windows dialogs); R: the recent idexes (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
+    ("F3", "A menu: open an idek, save it as a new one, import an idek, drawdoos or pictures (Windows dialogs); R: the recent ideks (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
     ("Menus", "A click or an item's letter (or digit) chooses; a click outside or Esc closes"),
     ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
-    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idex with a new drawdoo"),
-    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip idex of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
+    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idek with a new drawdoo"),
+    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip idek of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
@@ -694,7 +693,7 @@ pub struct RecentFile {
     pub current: bool,
 }
 
-/// F1: the most recent idexes, newest first, in a list the wheel scrolls.
+/// F1: the most recent ideks, newest first, in a list the wheel scrolls.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentMenu {
     pub title: String,
@@ -728,8 +727,8 @@ pub enum RenameTarget {
     Object(Id),
     /// The drawdoo (its file).
     File,
-    /// The idex (its folder).
-    Idex,
+    /// The idek (its folder).
+    Idek,
     /// A new comment for this object (Space+C).
     Comment(Id),
 }
@@ -752,7 +751,7 @@ pub enum MenuKind {
     Context,
     /// F3's: open, save as, import.
     File,
-    /// Space+N / Insert: rename the drawdoo or the idex.
+    /// Space+N / Insert: rename the drawdoo or the idek.
     Rename,
     /// RButton on a picture: its padlocks and switches.
     Picture,
@@ -1147,8 +1146,6 @@ pub struct Editor {
     /// A gesture's moves may not take whole objects more than half off the screen: the range its
     /// translation may take (left, right, up, down), from the objects that were on it when it began.
     move_range: Option<[f64; 4]>,
-    /// What each object points at, found by the host after it was drawn.
-    pub targets: HashMap<Id, Value>,
     /// Something changed on screen.
     pub dirty: bool,
     /// The point whose selection zone the pointer is in (no gesture under way).
@@ -1210,8 +1207,8 @@ pub struct Editor {
     space_move: Option<V>,
     /// Tab+T: the dotted lines between children and their parents show (the editing layer only).
     pub parent_lines: bool,
-    /// The open idex's name (the host keeps it up to date), for renaming it.
-    pub idex_name: String,
+    /// The open idek's name (the host keeps it up to date), for renaming it.
+    pub idek_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
     followers: HashSet<Id>,
     /// LWin tapped: the handles of the points near the pointer show (LWin held: while it is held).
@@ -1268,7 +1265,7 @@ const STUB_PX: f64 = 18.0;
 impl Editor {
     pub fn new(doc: Doc, ops: Vec<Op>, cfg: Config) -> Editor {
         let defaults = Defaults::factory(cfg.thickness, cfg.arrow_thickness, cfg.free_thickness, cfg.free_end_thickness, cfg.rect_curvature);
-        let mut e = Editor {
+        Editor {
             doc,
             history: History::from_ops(ops),
             cfg,
@@ -1308,7 +1305,6 @@ impl Editor {
             clipboard: Vec::new(),
             ctrl_at: None,
             move_range: None,
-            targets: HashMap::new(),
             dirty: true,
             hover_pt: None,
             space_at: None,
@@ -1339,7 +1335,7 @@ impl Editor {
             hover_curve: None,
             space_move: None,
             parent_lines: true,
-            idex_name: String::new(),
+            idek_name: String::new(),
             followers: HashSet::new(),
             show_handles: false,
             lwin: None,
@@ -1349,9 +1345,7 @@ impl Editor {
             menu_pt: None,
             alt_tap: None,
             fkey: None,
-        };
-        e.load_targets();
-        e
+        }
     }
 
     /// Opens another file in the same editor (F1, F2, F3, CapsLock & g):
@@ -1363,22 +1357,7 @@ impl Editor {
         self.sel.clear();
         self.sel_set.clear();
         self.active = None;
-        self.targets.clear();
-        self.load_targets();
         self.all_changed();
-    }
-
-    /// The targets recorded in the log ("targets" operations), latest per object.
-    fn load_targets(&mut self) {
-        for op in &self.history.ops {
-            if op.action == "targets" {
-                if let Some(d) = &op.data {
-                    if let (Some(id), Some(t)) = (d.get("object").and_then(|x| x.as_u64()), d.get("targets")) {
-                        self.targets.insert(id, t.clone());
-                    }
-                }
-            }
-        }
     }
 
     // ------------------------------------------------------------------ state for the host
@@ -1581,13 +1560,13 @@ impl Editor {
     }
 
     /// Which object has the active point, and what is selected: Mindoo logs it
-    /// so that "this shape", said while recording, can be matched.
-    pub fn selection_summary(&self) -> Value {
+    /// so that "this shape", said while recording, can be matched. `id`: what an object is called in its file.
+    pub fn selection_summary(&self, mut id: impl FnMut(Id) -> String) -> Value {
         let active = self.active.and_then(|a| self.doc.locate(a).map(|(oi, pi)| (a, oi, pi)));
         let act = match active {
-            Some((pt, oi, pi)) => {
+            Some((_, oi, pi)) => {
                 let o = &self.doc.objects[oi];
-                json!({"object": o.id, "name": o.name, "point": pt, "index": pi, "points": o.points.len()})
+                json!({"object": id(o.id), "name": o.name, "point": pi, "points": o.points.len()})
             }
             None => Value::Null,
         };
@@ -1597,7 +1576,7 @@ impl Editor {
             .iter()
             .filter_map(|o| {
                 let k = o.points.iter().filter(|p| self.sel_set.contains(&p.id)).count();
-                (k > 0).then(|| json!({"object": o.id, "name": o.name, "selected": k, "of": o.points.len()}))
+                (k > 0).then(|| json!({"object": id(o.id), "name": o.name, "selected": k, "points": o.points.len()}))
             })
             .collect();
         json!({"active": act, "selected": sel})
@@ -1902,14 +1881,19 @@ impl Editor {
         self.screens.iter().copied().min_by(|a, b| d(a).total_cmp(&d(b))).unwrap_or(self.desktop)
     }
 
-    /// What the host found an object points at.
-    pub fn set_targets(&mut self, id: Id, targets: Value) {
-        if self.doc.get(id).is_none() {
-            return;
+    /// What the host found an object points at. While a gesture changes the object, that is noted for how it was before.
+    pub fn set_targets(&mut self, id: Id, points_at: Vec<PointsAt>) {
+        let was = match &self.snap {
+            Some(s) => s.iter().find(|o| o.id == id),
+            None => self.doc.get(id),
+        };
+        let Some(before) = was.filter(|o| o.points_at != points_at).cloned() else { return };
+        let after = Object { points_at: points_at.clone(), ..before.clone() };
+        for o in [self.snap.as_mut().and_then(|s| s.iter_mut().find(|o| o.id == id)), self.doc.get_mut(id)].into_iter().flatten() {
+            o.points_at = points_at.clone();
         }
-        self.targets.insert(id, targets.clone());
-        let name = self.doc.get(id).map(|o| o.name.clone()).unwrap_or_default();
-        let op = Op { seq: 0, t: self.now, action: "targets".into(), note: format!("what {name} points at"), changes: Vec::new(), order: None, path: Vec::new(), of: None, data: Some(json!({"object": id, "targets": targets})) };
+        let note = format!("what {} points at", before.name);
+        let op = Op { t: self.now, by: Some("app:drawdoo".into()), action: "targets".into(), note, changes: vec![ops::Change { id, before: Some(before), after: Some(after) }], ..Op::default() };
         self.history.push(&mut self.doc, op);
         self.effects.push(Effect::Saved);
     }
@@ -1922,11 +1906,11 @@ impl Editor {
         let Some(g) = self.geo.get(&id).cloned().or_else(|| Some(make_geo(o, self.scale))) else { return Vec::new() };
         let n = o.points.len();
         if n == 1 {
-            return vec![("point".into(), o.points[0].p())];
+            return vec![("start".into(), o.points[0].p())];
         }
         if o.is_closed_shape() {
             let b = g.bbox;
-            return vec![("centre".into(), v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))];
+            return vec![("inside".into(), v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))];
         }
         let s = &g.samples;
         let mid = s[s.len() / 2].p;
@@ -1934,7 +1918,7 @@ impl Editor {
             let tip = o.points[n - 1].p();
             let k = s.len().saturating_sub(4);
             let dir = (tip - s[k.min(s.len() - 1)].p).norm();
-            return vec![("head".into(), tip + dir * (4.0 * self.scale))];
+            return vec![("end".into(), tip + dir * (4.0 * self.scale))];
         }
         vec![("start".into(), o.points[0].p()), ("middle".into(), mid), ("end".into(), o.points[n - 1].p())]
     }
@@ -1942,13 +1926,13 @@ impl Editor {
     /// The host calls this after renaming the file on disk.
     pub fn file_renamed(&mut self, from: &str, to: &str) {
         self.doc.name = to.to_string();
-        let op = Op { seq: 0, t: self.now, action: "file".into(), note: format!("renamed the file {from} to {to}"), changes: Vec::new(), order: None, path: Vec::new(), of: None, data: Some(json!({"renamed": {"from": from, "to": to}})) };
+        let op = Op { t: self.now, action: "file".into(), note: format!("renamed the file {from} to {to}"), data: Some(json!({"from": from, "to": to})), ..Op::default() };
         self.history.push(&mut self.doc, op);
         self.effects.push(Effect::Saved);
         self.toast(format!("The drawdoo is {to} now"), 1800);
     }
 
-    /// Objects from elsewhere (another idex's drawdoos, drawdoo files) added on top, as one operation:
+    /// Objects from elsewhere (another idek's drawdoos, drawdoo files) added on top, as one operation:
     /// new numbers (their names follow, unless given by the user), their parent links kept among them.
     pub fn import_objects(&mut self, objs: Vec<Object>, what: &str) -> usize {
         if objs.is_empty() {
@@ -2221,10 +2205,12 @@ impl Editor {
         }
         if let Some(before) = &self.snap {
             let old: HashSet<Id> = before.iter().map(|o| o.id).collect();
-            for o in &mut self.doc.objects {
-                if o.born.is_none() && !old.contains(&o.id) {
+            for o in self.doc.objects.iter_mut().filter(|o| !old.contains(&o.id)) {
+                if o.born.is_none() {
                     o.born = Some(Box::new(Born { color: o.color, fill: o.fill, points: o.points.clone() }));
                 }
+                // A copy doesn't point at what the first one did.
+                o.points_at.clear();
             }
         }
         // A point is curved or rounded, never both: what made a rounded corner smooth (dissolving a neighbour,
@@ -2252,7 +2238,7 @@ impl Editor {
         // Where the geometry changed, what the object points at may have too.
         let geometry = matches!(action, "drew" | "moved" | "extended" | "inserted" | "rotated" | "scaled" | "aligned" | "pasted" | "joined" | "closed" | "arrow" | "deleted-points" | "deleted-segments" | "dissolved" | "simplified");
         let looked: Vec<Id> = if geometry { changes.iter().filter(|c| c.after.is_some()).map(|c| c.id).collect() } else { Vec::new() };
-        let op = Op { seq: 0, t: self.now, action: action.into(), note, changes, order, path, of: None, data: None };
+        let op = Op { t: self.now, action: action.into(), note, changes, order, path, ..Op::default() };
         self.history.push(&mut self.doc, op);
         self.effects.push(Effect::Saved);
         if !looked.is_empty() {
@@ -2427,7 +2413,7 @@ impl Editor {
             .objects
             .iter()
             .rev()
-            .filter(|o| o.is_sticky() && !self.muted(o))
+            .filter(|o| o.sticky && !self.muted(o))
             .find(|o| {
                 self.geo.get(&o.id).is_some_and(|g| {
                     if o.is_closed_shape() {
@@ -2448,7 +2434,7 @@ impl Editor {
         self.prepare();
         let m = margin;
         let mut out: Vec<[f64; 4]> = Vec::new();
-        for o in self.doc.objects.iter().filter(|o| o.is_sticky() && !self.muted(o)) {
+        for o in self.doc.objects.iter().filter(|o| o.sticky && !self.muted(o)) {
             for q in &o.points {
                 out.push([q.x - m, q.y - m, q.x + m, q.y + m]);
             }
@@ -3886,7 +3872,7 @@ impl Editor {
         let hit = self.hit(p, false);
         if let Hit::Point { pt, obj } = hit {
             let mut was = self.sel_set.contains(&pt);
-            if self.doc.get(obj).is_some_and(|o| o.is_sticky()) {
+            if self.doc.get(obj).is_some_and(|o| o.sticky) {
                 // A sticky object's point (a snip's corner: it scales the snip, its aspect ratio locked): dragged
                 // alone, and let go after.
                 self.pin_grip = true;
@@ -5460,6 +5446,12 @@ impl Editor {
             Some(note) => {
                 self.all_changed();
                 self.effects.push(Effect::Saved);
+                // What was found out about them after the step was done the first time isn't in it.
+                let again = self.history.ops.last().into_iter().flat_map(|o| &o.changes).filter(|c| c.before.as_ref().map(|o| &o.points) != c.after.as_ref().map(|o| &o.points));
+                let again: Vec<Id> = again.filter(|c| c.after.is_some()).map(|c| c.id).collect();
+                if !again.is_empty() {
+                    self.effects.push(Effect::Targets(again));
+                }
                 self.toast(note, 1400);
             }
             None => self.toast("Nothing to redo", 900),
@@ -5753,7 +5745,7 @@ impl Editor {
         out
     }
 
-    /// The objects copied in Drawdoo (Ctrl+V, when the clipboard has no picture or idex): centred on the
+    /// The objects copied in Drawdoo (Ctrl+V, when the clipboard has no picture or idek): centred on the
     /// pointer, on top, selected.
     pub fn paste(&mut self) {
         self.paste_at(false);
@@ -5771,7 +5763,7 @@ impl Editor {
     }
 
     /// Objects pasted on top, selected: centred on the pointer, or (`in_place`) where they are. Those copied in
-    /// Drawdoo, or the picture a snip or "Copy image" put on the clipboard (the host has its image in this idex).
+    /// Drawdoo, or the picture a snip or "Copy image" put on the clipboard (the host has its image in this idek).
     pub fn paste_objects(&mut self, clip: &[Object], in_place: bool) {
         let pts: Vec<V> = clip.iter().flat_map(|o| o.points.iter().map(|p| p.p())).collect();
         if pts.is_empty() {
@@ -5888,10 +5880,10 @@ impl Editor {
     /// A CapsLock+D screen picture (its source says so): shown only while Drawdoo is on, so a stale screen never
     /// covers the real one once Drawdoo is off (2026-12-04).
     pub fn is_screen_background(o: &Object) -> bool {
-        !o.is_sticky() && o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SCREEN_SOURCE))
+        !o.sticky && o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SCREEN_SOURCE))
     }
 
-    /// A snip: a picture made by the snip (LWin+RButton), whether still sticky or not. Snips go to snip idexes
+    /// A snip: a picture made by the snip (LWin+RButton), whether still sticky or not. Snips go to snip ideks
     /// of their own as long as those hold only snips (the host's store).
     pub fn is_snip(o: &Object) -> bool {
         o.picture.as_ref().is_some_and(|p| p.source.as_deref() == Some(SNIP_SOURCE))
@@ -5930,7 +5922,7 @@ impl Editor {
         o.picture.as_ref().map_or(o.lock_aspect, |p| p.lock_aspect)
     }
 
-    /// A new picture object: `file` (relative to the idex) `w` x `h` pixels, `source` where it came from (a
+    /// A new picture object: `file` (relative to the idek) `w` x `h` pixels, `source` where it came from (a
     /// file's path, or the place a copied image came from). `cover`: the whole desktop, the bottom layer,
     /// not selectable, new objects parented to it (CapsLock+D); else at its own size on the screen (smaller
     /// if it does not fit), centred on the pointer (P).
@@ -6566,20 +6558,20 @@ impl Editor {
             return self.open_capture_menu(p);
         }
         if kind == MenuKind::File {
-            title = format!("Idex {}", self.idex_name);
-            labels.push(item('o', "Open an idex...", true, "Another idex (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
-            labels.push(item('s', "Save as...", true, "This idex saved as a new one: a new folder of the name given, which is then the one open."));
-            labels.push(item('i', "Import an idex...", true, "Another idex's drawdoos and pictures added to this one."));
+            title = format!("Idek {}", self.idek_name);
+            labels.push(item('o', "Open an idek...", true, "Another idek (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
+            labels.push(item('s', "Save as...", true, "This idek saved as a new one: a new folder of the name given, which is then the one open."));
+            labels.push(item('i', "Import an idek...", true, "Another idek's drawdoos and pictures added to this one."));
             labels.push(item('d', "Import drawdoos...", true, "The objects of drawdoo files added to this drawdoo."));
             labels.push(item('p', "Import pictures...", true, "Picture files added to this drawdoo."));
-            labels.push(item('r', "Recent idexes", true, "The idexes changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
+            labels.push(item('r', "Recent ideks", true, "The ideks changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
             labels.push(item('t', format!("Tips bar: {}", on_off(self.tips)), true, "The keys that matter now, in a bar along the bottom of the screen."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Rename {
             title = "Rename".into();
             labels.push(item('d', format!("Drawdoo: {}", self.doc.name), true, "This drawing's file gets a new name."));
-            labels.push(item('i', format!("Idex: {}", self.idex_name), true, "The idex's folder gets a new name."));
+            labels.push(item('i', format!("Idek: {}", self.idek_name), true, "The idek's folder gets a new name."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Mirror {
@@ -6627,7 +6619,7 @@ impl Editor {
             labels.push(item('p', format!("Position: {}", lock(pic.lock_position)), true, "Locked: it stays where it is; a dragged corner resizes it round its centre."));
             labels.push(item('r', format!("Rotation: {}", lock(pic.lock_rotation)), true, "Locked: it is never turned."));
             labels.push(item('h', format!("Parent new objects here: {}", on_off(pic.parent_here)), true, "On: objects drawn on it become its children, and move, turn and scale with it."));
-            labels.push(item('t', format!("Sticky: {}", on_off(o.is_sticky())), true, STICKY_TIP));
+            labels.push(item('t', format!("Sticky: {}", on_off(o.sticky)), true, STICKY_TIP));
             labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centred, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
             let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
             labels.push(item('l', format!("Clip{}", on(model::PicMode::Clip)), true, "The image on its points, distorted with them."));
@@ -6650,7 +6642,7 @@ impl Editor {
                 labels.push(item('a', "Select all (Tab+A)", true, "All its points selected."));
                 labels.push(item('l', format!("Aspect ratio: {}", if o.lock_aspect { "locked" } else { "free" }), true, "Locked: dragging some of its points scales it whole, its proportions kept."));
                 labels.push(item('p', format!("Parent new objects here: {}", on_off(o.parent_here)), true, "On: new objects drawn inside it (a closed shape) or near it (an open line) become its children."));
-                labels.push(item('t', format!("Sticky: {}", on_off(o.is_sticky())), true, STICKY_TIP));
+                labels.push(item('t', format!("Sticky: {}", on_off(o.sticky)), true, STICKY_TIP));
                 if open && o.points.len() >= 3 {
                     labels.push(item('f', "Close (F)", true, "Its ends joined: the open line becomes a closed shape."));
                 }
@@ -6690,8 +6682,8 @@ impl Editor {
                 labels.push(item('a', "Select all (Ctrl+A)", !self.doc.objects.is_empty(), "Every point of every object selected."));
                 labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
                 labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
-                labels.push(item('r', "Recent idexes", true, "The idexes changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
-                labels.push(item('o', "Idex (F3)", true, "F3's menu: open an idex, save it as a new one, import, the recent idexes, the tips bar."));
+                labels.push(item('r', "Recent ideks", true, "The ideks changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
+                labels.push(item('o', "Idek (F3)", true, "F3's menu: open an idek, save it as a new one, import, the recent ideks, the tips bar."));
                 labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
             }
         }
@@ -6789,15 +6781,15 @@ impl Editor {
             }
             MenuKind::File if key == 'r' => self.effects.push(Effect::ListRecent),
             MenuKind::File => self.effects.push(Effect::Dialog(match key {
-                'o' => Dialog::OpenIdex,
-                's' => Dialog::SaveIdexAs,
-                'i' => Dialog::ImportIdex,
+                'o' => Dialog::OpenIdek,
+                's' => Dialog::SaveIdekAs,
+                'i' => Dialog::ImportIdek,
                 'd' => Dialog::ImportDrawdoos,
                 _ => Dialog::ImportPictures,
             })),
             MenuKind::Rename => {
                 if key == 'i' {
-                    self.open_rename_idex();
+                    self.open_rename_idek();
                 } else {
                     self.open_rename(true);
                 }
@@ -6951,8 +6943,8 @@ impl Editor {
             (Some(t), 't') => {
                 self.edit(|e| {
                     let o = e.doc.get_mut(t)?;
-                    let on = !o.is_sticky();
-                    o.set_sticky(on);
+                    let on = !o.sticky;
+                    o.sticky = on;
                     o.modified = e.now;
                     Some(("object".into(), format!("{} {}", o.name, if on { "sticky: usable while Drawdoo is off" } else { "no longer sticky" })))
                 });
@@ -7686,7 +7678,7 @@ impl Editor {
     /// F1: the host's list of the most recent files, newest first, as a menu.
     pub fn show_recent(&mut self, files: Vec<RecentFile>) {
         if files.is_empty() {
-            self.toast("No idexes yet", 1200);
+            self.toast("No ideks yet", 1200);
             return;
         }
         let s = self.scale;
@@ -7699,7 +7691,7 @@ impl Editor {
         let list = [x + 4.0 * s, y + head, w - 8.0 * s, list_h];
         let at = files.iter().position(|f| f.current).unwrap_or(0);
         let max_scroll = (files.len() as f64 * row_h - list_h).max(0.0);
-        let mut m = RecentMenu { title: format!("Recent idexes ({})", files.len()), rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
+        let mut m = RecentMenu { title: format!("Recent ideks ({})", files.len()), rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
         recent_into_view(&mut m);
         self.ui = Ui::Recent(m);
         self.dirty = true;
@@ -7791,22 +7783,22 @@ impl Editor {
         }
     }
 
-    /// The idex's name in a text field.
-    fn open_rename_idex(&mut self) {
+    /// The idek's name in a text field.
+    fn open_rename_idek(&mut self) {
         let s = self.scale;
         let (w, h) = (380.0 * s, 70.0 * s);
         let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        let text = self.idex_name.clone();
+        let text = self.idek_name.clone();
         let caret = text.chars().count();
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the idex".into(), text, caret, all: true, target: RenameTarget::Idex });
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the idek".into(), text, caret, all: true, target: RenameTarget::Idek });
         self.dirty = true;
     }
 
-    /// The host renamed the idex.
-    pub fn idex_renamed(&mut self, from: &str, to: &str) {
-        self.idex_name = to.to_string();
-        self.toast(format!("Idex {from} renamed {to}"), 1800);
+    /// The host renamed the idek.
+    pub fn idek_renamed(&mut self, from: &str, to: &str) {
+        self.idek_name = to.to_string();
+        self.toast(format!("Idek {from} renamed {to}"), 1800);
     }
 
     fn finish_text(&mut self, keep: bool) {
@@ -7822,9 +7814,9 @@ impl Editor {
                     self.effects.push(Effect::RenameFile(text));
                 }
             }
-            RenameTarget::Idex => {
-                if !text.is_empty() && text != self.idex_name {
-                    self.effects.push(Effect::RenameIdex(text));
+            RenameTarget::Idek => {
+                if !text.is_empty() && text != self.idek_name {
+                    self.effects.push(Effect::RenameIdek(text));
                 }
             }
             RenameTarget::Comment(id) => {
@@ -8959,7 +8951,7 @@ impl Editor {
             let mut pic = model::Picture::new(file, w, h);
             pic.source = Some("the screen under it".into());
             pic.mode = if rect { model::PicMode::Clip } else { model::PicMode::Mirror };
-            pic.frame = Some([[at.x, at.y], [w as f64, 0.0], [0.0, h as f64]]);
+            pic.frame = (!rect).then_some([[at.x, at.y], [w as f64, 0.0], [0.0, h as f64]]);
             pic.tex = o.points.iter().map(|p| [p.x - at.x, p.y - at.y]).collect();
             if !rect {
                 pic.lock_aspect = false;
@@ -8972,7 +8964,7 @@ impl Editor {
             }
             o.picture = Some(pic);
             if pin {
-                o.set_sticky(true);
+                o.sticky = true;
             }
             o.fill = None;
             o.closed = true;

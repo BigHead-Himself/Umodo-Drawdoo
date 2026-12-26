@@ -1,4 +1,4 @@
-//! F3's Windows dialogs (open an idex, save it as, import), each on a thread of
+//! F3's Windows dialogs (open an idek, save it as, import), each on a thread of
 //! its own so Drawdoo's own loop goes on drawing; the answer is posted back to
 //! the main thread (`WM_DIALOG_DONE`, then `take`). Drawdoo lets the keyboard
 //! and mouse go while a dialog is open (it is not on then, and its pins are not
@@ -128,10 +128,10 @@ unsafe fn run(what: Dialog, folder: &std::path::Path, name: &str) -> windows::co
         watch(own.0 as isize);
         let start_in: Option<IShellItem> = SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None).ok();
         let out = match what {
-            Dialog::SaveIdexAs => {
+            Dialog::SaveIdekAs => {
                 let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-                d.SetTitle(&HSTRING::from("Save the idex as (a new folder of that name)"))?;
-                d.SetFileNameLabel(&HSTRING::from("Idex name:"))?;
+                d.SetTitle(&HSTRING::from("Save the idek as (a new folder of that name)"))?;
+                d.SetFileNameLabel(&HSTRING::from("Idek name:"))?;
                 d.SetFileName(&HSTRING::from(name))?;
                 let opts = d.GetOptions()?;
                 d.SetOptions(opts | FOS_FORCEFILESYSTEM)?;
@@ -147,12 +147,12 @@ unsafe fn run(what: Dialog, folder: &std::path::Path, name: &str) -> windows::co
                 let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
                 let mut opts = d.GetOptions()? | FOS_FORCEFILESYSTEM;
                 let (title, filters): (&str, Vec<(&str, &str)>) = match what {
-                    Dialog::OpenIdex => ("Open an idex (a folder)", Vec::new()),
-                    Dialog::ImportIdex => ("Import an idex: its drawdoos and pictures added to this one", Vec::new()),
-                    Dialog::ImportDrawdoos => ("Import drawdoos: their objects added to this drawdoo", vec![("Drawdoos", "*.json")]),
+                    Dialog::OpenIdek => ("Open an idek (a folder)", Vec::new()),
+                    Dialog::ImportIdek => ("Import an idek: its drawdoos and pictures added to this one", Vec::new()),
+                    Dialog::ImportDrawdoos => ("Import drawdoos: their objects added to this drawdoo", vec![("Drawdoos", "*.draw")]),
                     _ => ("Import pictures", vec![("Pictures", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.ico"), ("All files", "*.*")]),
                 };
-                if matches!(what, Dialog::OpenIdex | Dialog::ImportIdex) {
+                if matches!(what, Dialog::OpenIdek | Dialog::ImportIdek) {
                     opts |= FOS_PICKFOLDERS;
                 } else {
                     opts |= FOS_ALLOWMULTISELECT;
