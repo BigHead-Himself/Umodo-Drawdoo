@@ -37,6 +37,7 @@ mod dialogs;
 mod guard;
 mod hooks;
 mod layers;
+mod pixel;
 mod render;
 mod store;
 mod sys;
@@ -441,12 +442,14 @@ struct App {
     /// The cheat sheet laid out for (screen, side, scale).
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
     /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines, the tips
-    /// bar): prefs.json.
-    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64), drawdoo_edit::capture::Capture),
+    /// bar, the magnifier, F6's captures and colours): prefs.json.
+    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64), drawdoo_edit::capture::Capture, drawdoo_edit::readout::Readout),
     /// The tips bar's own window (over the taskbar, along the bottom of the screen under the pointer), and
     /// what it shows (drawn again when that changes).
     tips_layer: Option<Layer>,
     tips_key: u64,
+    /// The bar's right end alone (the length, the colour under the pointer: `pixel`), which changes far oftener.
+    readout_key: u64,
     /// Plain strokes are shown because a recodoo records (`recording_now` when last drawn).
     rec_shown: bool,
     /// Drawdoo was on when a dialog opened: it comes back on when the dialog closes.
@@ -554,8 +557,11 @@ impl App {
         if let Ok(c) = serde_json::from_value::<drawdoo_edit::capture::Capture>(prefs["capture"].clone()) {
             editor.capture = c;
         }
+        if let Ok(r) = serde_json::from_value::<drawdoo_edit::readout::Readout>(prefs["readout"].clone()) {
+            editor.readout = r;
+        }
         CAP_BITS.with(|b| b.set(editor.capture.bits()));
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom), editor.capture);
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom), editor.capture, editor.readout);
         let store_idex = store.idex.clone();
         let cap = editor.capture;
         let draw = Layer::new("Drawdoo", desktop, true, !cap.objects_recorded())?;
@@ -601,6 +607,7 @@ impl App {
             views,
             tips_layer: None,
             tips_key: u64::MAX,
+            readout_key: u64::MAX,
             rec_shown: false,
             dialog_resume: false,
             constrained: false,
@@ -631,7 +638,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom), e.capture);
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom), e.capture, e.readout);
         if now == self.views {
             return;
         }
@@ -647,7 +654,7 @@ impl App {
         if now.7 != self.views.7 {
             self.event("capture", json!({"capture": now.7}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}, "capture": now.7});
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}, "capture": now.7, "readout": now.8});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -1602,10 +1609,81 @@ impl App {
         if self.editor.loupe.as_ref().is_some_and(|l| l.at == (x, y)) {
             return;
         }
-        if let Some(rgb) = sys::screen_pixels(x, y, LOUPE_N) {
+        if let Some(mut rgb) = sys::screen_pixels(x, y, LOUPE_N) {
+            self.as_shown(&mut rgb, x - LOUPE_N / 2, y - LOUPE_N / 2, LOUPE_N);
             self.editor.loupe = Some(ed::Loupe { n: LOUPE_N as usize, at: (x, y), rgb });
             self.editor.dirty = true;
         }
+    }
+
+    /// A copy of the screen (`n` pixels a row, its top left at `x`, `y`) turned into the colours themselves: the
+    /// drawing window's veil taken off (it darkens white to 254), and, while the drawing is left out of recordings
+    /// (F6), so of the copy too, the drawing put on.
+    fn as_shown(&mut self, rgb: &mut [[u8; 3]], x: i32, y: i32, n: i32) {
+        if !self.draw.shown() {
+            return;
+        }
+        let recorded = self.editor.capture.objects_recorded();
+        let (lx, ly, lw, lh) = (self.draw.x, self.draw.y, self.draw.w, self.draw.h);
+        let px = self.draw.pixels();
+        for (i, c) in rgb.iter_mut().enumerate() {
+            let (xx, yy) = (x + i as i32 % n - lx, y + i as i32 / n - ly);
+            if xx < 0 || yy < 0 || xx >= lw || yy >= lh {
+                continue;
+            }
+            let o = ((yy * lw + xx) * 4) as usize;
+            // Premultiplied BGRA; black at alpha 1: only the veil.
+            let p = [px[o], px[o + 1], px[o + 2], px[o + 3]];
+            if p == [0, 0, 0, 1] {
+                if recorded {
+                    *c = drawdoo_edit::readout::unveiled(*c);
+                }
+            } else if !recorded {
+                let over = |s: u8, d: u8| (s as u32 + (d as u32 * (255 - p[3] as u32) + 127) / 255).min(255) as u8;
+                *c = [over(p[2], c[0]), over(p[1], c[1]), over(p[0], c[2])];
+            }
+        }
+    }
+
+    /// The pointer's pixel.
+    fn pointer_at(&self) -> (i32, i32) {
+        (self.editor.cursor.x.round() as i32, self.editor.cursor.y.round() as i32)
+    }
+
+    /// Whether the tips bar shows.
+    fn tips_shown(&self) -> bool {
+        self.active && !self.constrained && !self.peek && self.editor.tips
+    }
+
+    /// The colour under the pointer changed (`pixel`): its place in the tips bar is drawn again.
+    fn pixel_seen(&mut self) {
+        let Some((at, c)) = pixel::take() else { return };
+        self.set_pixel(at, c);
+        // (Else the bar comes with everything else in a moment.)
+        if self.tips_shown() && !self.editor.dirty {
+            self.render_tips();
+        }
+    }
+
+    fn set_pixel(&mut self, at: (i32, i32), c: [u8; 3]) {
+        let mut c = [c];
+        self.as_shown(&mut c, at.0, at.1, 1);
+        self.editor.pixel = Some(c[0]);
+    }
+
+    /// vkC0+C: the colour under the pointer, looked at now, on the clipboard as text.
+    fn copy_color(&mut self) {
+        let at = self.pointer_at();
+        let Some(c) = pixel::look(at) else {
+            self.editor.toast("Could not read the colour under the pointer", 2000);
+            return;
+        };
+        self.set_pixel(at, c);
+        let f = self.editor.readout.copy;
+        let text = f.text(self.editor.pixel.unwrap_or(c));
+        // (A replay leaves the clipboard alone unless told otherwise.)
+        let ok = (self.replay && !self.replay_clipboard) || clipboard::set_text(self.msg_hwnd, &text);
+        self.editor.toast(if ok { format!("Copied {}: {text}", f.label()) } else { "Could not copy the colour (another program holds the clipboard)".into() }, 1500);
     }
 
     /// F1's magnifier: the screen under it copied (as it is shown: programs and Drawdoo's drawing, not its
@@ -1943,6 +2021,7 @@ impl App {
                     let ok = self.copy_picture(id);
                     self.editor.toast(if ok { "Image copied" } else { "Could not copy the image (its file is gone, or another program holds the clipboard)" }, if ok { 1000 } else { 3000 });
                 }
+                Effect::CopyColor => self.copy_color(),
                 Effect::Grab(id) => {
                     self.grab_picture(id);
                     if self.snip_backdrop.take().is_some() {
@@ -2501,9 +2580,10 @@ impl App {
     }
 
     /// The tips bar (while Drawdoo is on and the bar is switched on): its own window along the bottom of the
-    /// screen under the pointer, over the taskbar; drawn again only when what it shows changes.
+    /// screen under the pointer, over the taskbar; drawn again only when what it shows changes, and only its right
+    /// end (the length, the colour under the pointer) when only that does.
     fn render_tips(&mut self) {
-        let want = if self.active && !self.constrained && !self.peek { self.editor.tips_rect() } else { None };
+        let want = if self.tips_shown() { self.editor.tips_rect() } else { None };
         let Some(r) = want else {
             if let Some(l) = &mut self.tips_layer {
                 l.hide();
@@ -2524,7 +2604,11 @@ impl App {
         }
         let s = self.editor.scale;
         let tips = self.editor.tips_now();
-        let layout = render::tips_layout(&tips, r, drawdoo_edit::tips::LINES, s);
+        let length = self.editor.selected_length();
+        let pixel = self.editor.pixel;
+        let right = render::readout_layout(&self.editor.readout.shown(), length, r, s);
+        // The tips keep left of the readout.
+        let layout = render::tips_layout(&tips, [r[0], r[1], right.left(), r[3]], drawdoo_edit::tips::LINES, s);
         let more = layout.more();
         self.editor.tips_more = more;
         let c = self.editor.cursor;
@@ -2537,19 +2621,33 @@ impl App {
             hover.hash(&mut h);
             s.to_bits().hash(&mut h);
             layout.sections.len().hash(&mut h);
+            right.left().to_bits().hash(&mut h);
+            self.editor.readout.shown().hash(&mut h);
+            h.finish()
+        };
+        let readout_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (pixel, length.map(|l| l.round() as i64)).hash(&mut h);
             h.finish()
         };
         let Some(layer) = &mut self.tips_layer else { return };
-        if key != self.tips_key {
+        let all = key != self.tips_key;
+        if all || readout_key != self.readout_key {
             self.tips_key = key;
+            self.readout_key = readout_key;
             let (w, h) = (layer.w, layer.h);
             let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
             if let Some(mut surf) = skia_safe::surfaces::wrap_pixels(&info, layer.pixels(), (w * 4) as usize, None) {
                 let cv = surf.canvas();
-                cv.clear(skia_safe::Color::TRANSPARENT);
-                render::tips_bar(cv, &tips, &layout, r, hover, s);
+                if all {
+                    cv.clear(skia_safe::Color::TRANSPARENT);
+                    render::tips_bar(cv, &tips, &layout, r, hover, s);
+                }
+                render::readout(cv, &right, pixel, length, r, s);
             }
-            layer.update(None);
+            let part = right.rect();
+            layer.update((!all).then(|| IRect::new((part[0] - r[0]).floor() as i32, 0, (part[2] - r[0]).ceil() as i32, h)));
         }
         if !layer.shown() {
             layer.show();
@@ -2572,6 +2670,7 @@ impl App {
                     match msg.message {
                         hooks::WM_INPUT_READY => input_ready = true,
                         targets::WM_TARGETS_DONE => targets_ready = true,
+                        pixel::WM_PIXEL => self.pixel_seen(),
                         guard::WM_AWAY => self.guard_changed(),
                         dialogs::WM_DIALOG_DONE => {
                             self.dialog_done();
@@ -2608,6 +2707,7 @@ impl App {
             self.sync_covers();
             self.tick();
             self.update_magnifier();
+            pixel::watch(self.tips_shown().then(|| self.pointer_at()));
             if self.editor.dirty && self.last_render.elapsed() >= RENDER_GAP {
                 self.render();
             }
@@ -2700,7 +2800,10 @@ fn tips_report(s: f64) -> String {
         ("the eyedropper", EYEDROPPER, &[], 0.3),
         ("F4's panel", DEFAULTS, &[], 0.2),
     ];
-    let rect = [0.0, 0.0, 1920.0 * s, 66.0 * s];
+    // Left of the readout at its widest as it comes (HSV and RGB, and a length).
+    let bar = [0.0, 0.0, 1920.0 * s, 44.0 * s];
+    let right = render::readout_layout(&drawdoo_edit::readout::Readout::default().shown(), Some(1000.0), bar, s);
+    let rect = [0.0, 0.0, right.left(), 66.0 * s];
     let mut out = String::from("context | tips | shown with 2 lines | with 3 lines | weight\n");
     let (mut more2, mut more3, mut all) = (0.0, 0.0, 0.0);
     for &(name, c, held, wgt) in cases {
@@ -2935,6 +3038,10 @@ fn replay(app: &mut App, script: &Path, shots: Option<&Path>) -> Result<(), Stri
             }
             "shot" => {
                 app.update_magnifier();
+                let at = app.pointer_at();
+                if let Some(c) = pixel::look(at) {
+                    app.set_pixel(at, c);
+                }
                 app.editor.dirty = true;
                 app.render();
                 if let Some(dir) = shots {

@@ -22,6 +22,7 @@
 use crate::geom::{self, GPt, Handles, Sample, V, v};
 use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt};
 use crate::ops::{self, History, Op};
+use crate::readout::ColorFormat;
 use crate::stored::{self, Make};
 use crate::tips;
 use serde_json::{Value, json};
@@ -149,6 +150,8 @@ pub enum Effect {
     /// A picture's menu, "Copy image": the host puts it on the clipboard, for other programs the image as it shows,
     /// for Drawdoo the object itself (`paste_objects`).
     CopyPicture(Id),
+    /// vkC0+C: the host puts the colour under the pointer on the clipboard as text, written as `readout.copy` says.
+    CopyColor,
     /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
     /// and calls `grabbed`.
     Grab(Id),
@@ -412,7 +415,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
     ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idex is a folder holding drawdoos and pictures: one is open at a time."),
-    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet."),
+    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet. At its right end: the length of the curve, in pixels, from the active point to the selected point of the same object farthest from it along the curve (a closed shape: the shorter way round), and the colour under the pointer (F6: how it is written)."),
     ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
     ("#", "Drawing"),
     ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
@@ -475,7 +478,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
     ("F4", "Settings of new objects: 1 the active object's as its kind's defaults, 2 as every kind's, 3 its kind copies the previous one of its kind (on/off), 4 every kind copies the previous object of any kind (on/off), the colour's variation, R reset"),
     ("F5", "The looks: D default (smooth strokes), G glitch pixels, S scribbles (a pencil sketch)"),
-    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording"),
+    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording. The tips bar's colour: R T Y RGB, HEX, HSL beside HSV; F G H J vkc0+C copies HSV, RGB, HEX, HSL"),
     ("#", "Selecting"),
     ("Ctrl+Lmouse", "On a point: add it to the selection, or take it out"),
     ("Shift+Lmouse", "On a point: add the points from the active one to it (the shorter way round); the others stay selected"),
@@ -501,6 +504,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
     ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idex folder merged into this idex, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
+    ("vkc0+C", "Copy the colour under the pointer as text (\"210, 45, 80\": its HSV, unless F6 chose RGB, HEX or HSL), whatever is under way"),
     ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
     ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
     ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
@@ -586,6 +590,9 @@ struct Item {
     level: u8,
     header: bool,
 }
+
+/// F6's keys for what vkC0+C copies.
+const COPY_KEYS: [(char, ColorFormat); 4] = [('f', ColorFormat::Hsv), ('g', ColorFormat::Rgb), ('h', ColorFormat::Hex), ('j', ColorFormat::Hsl)];
 
 fn item(key: char, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
     Item { key, label: label.into(), enabled, tip: tip.into(), level: 0, header: false }
@@ -764,7 +771,7 @@ pub enum MenuKind {
     Mirror,
     /// F5: the artistic look (smooth strokes, glitch pixels, scribbles).
     Art,
-    /// F6: what recordings, the magnifier and snips show (`capture`).
+    /// F6: what recordings, the magnifier and snips show (`capture`), how the tips bar writes colours (`readout`).
     Capture,
 }
 
@@ -1190,6 +1197,12 @@ pub struct Editor {
     pub capture: crate::capture::Capture,
     /// Mindoo, as the host last heard: None not running, else whether its widgets are in recordings.
     pub mindoo: Option<bool>,
+    /// F6: how the tips bar writes the colour under the pointer, and what vkC0+C copies.
+    pub readout: crate::readout::Readout,
+    /// The colour under the pointer (red, green, blue), as the host last looked (while the tips bar shows).
+    pub pixel: Option<[u8; 3]>,
+    /// The active object's `geom::edge_lengths`, for its `rev`.
+    lengths: Option<(Id, u64, Vec<f64>)>,
     /// 4 switched the corners during the gesture (for its note).
     even_used: bool,
     /// The colour panel's padlock (S, V and A locked), kept between panels.
@@ -1329,6 +1342,9 @@ impl Editor {
             loupe: None,
             mag: Magnifier::default(),
             capture: crate::capture::Capture::default(),
+            readout: crate::readout::Readout::default(),
+            pixel: None,
+            lengths: None,
             mindoo: None,
             even_used: false,
             color_locked: true,
@@ -1884,6 +1900,24 @@ impl Editor {
     pub fn tips_now(&self) -> Vec<tips::Tip> {
         let (c, held) = self.tip_context();
         tips::tips_for(c, &held)
+    }
+
+    /// The length of the curve, in pixels, from the active point to the selected point of the same object that is
+    /// farthest from it along the curve (on a closed one each point the shorter way round, as Shift+Lmouse goes).
+    /// None: no other point of that object is selected.
+    pub fn selected_length(&mut self) -> Option<f64> {
+        let (oi, i) = self.active.and_then(|a| self.doc.locate(a))?;
+        let o = &self.doc.objects[oi];
+        let others: Vec<usize> = o.points.iter().enumerate().filter(|(j, p)| *j != i && self.sel_set.contains(&p.id)).map(|(j, _)| j).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let (id, rev) = (o.id, self.rev(o.id));
+        if self.lengths.as_ref().is_none_or(|l| (l.0, l.1) != (id, rev)) {
+            self.lengths = Some((id, rev, geom::edge_lengths(&o.gpts(), o.closed)));
+        }
+        let edges = &self.lengths.as_ref()?.2;
+        others.iter().map(|&j| geom::length_between(edges, o.points.len(), i, j)).max_by(f64::total_cmp)
     }
 
     /// The screen an object's name and comments are kept on: the one nearest the middle of its points.
@@ -2669,6 +2703,11 @@ impl Editor {
                 let c = self.cursor;
                 self.gesture_move(c);
             }
+            return;
+        }
+        if k == vk::C && self.held.contains(&vk::OEM3) && !self.ctrl() && !self.alt() {
+            // vkC0+C: the colour under the pointer, whatever is under way or open (it changes nothing there).
+            self.effects.push(Effect::CopyColor);
             return;
         }
         self.main_down(Main::Key(k));
@@ -6817,8 +6856,9 @@ impl Editor {
     }
 
     /// F6's menu: what screen recordings (every recorder: Mindoo's, OBS...), F1's magnifier and the snips show,
-    /// in sections as the settings nest (2026-12-04, the user's list). Keys go by rows of the keyboard: 1 2 the
-    /// two programs, Q W E what is recorded, A S D what the magnifier shows, Z X C V what is snipped.
+    /// in sections as the settings nest (2026-12-04, the user's list), and how the tips bar writes the colour under
+    /// the pointer (2026-12-26). Keys go by rows of the keyboard: 1 2 the two programs, Q W E what is recorded,
+    /// A S D what the magnifier shows, Z X C V what is snipped; R T Y what shows beside HSV, F G H J what is copied.
     fn open_capture_menu(&mut self, p: V) {
         let c = self.capture;
         let mut labels: Vec<Item> = Vec::new();
@@ -6857,12 +6897,33 @@ impl Editor {
             Some(_) => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {}", on_off(c.snip_mindoo)), dd, "Mindoo's widgets under the snip.")),
             None => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {} (not running)", on_off(c.snip_mindoo)), false, "Mindoo's widgets under the snip: Mindoo isn't running.")),
         }
-        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips (F6)".into(), labels, None, p);
+        let r = self.readout;
+        labels.push(section(0, "Colour in the tips bar", true, "The colour under the pointer, at the right end of the tips bar (F3: the bar on / off). HSV always shows; these show beside it."));
+        for (key, f, what) in [
+            ('r', ColorFormat::Rgb, "Red, green and blue, 0 to 255."),
+            ('t', ColorFormat::Hex, "The same as #rrggbb."),
+            ('y', ColorFormat::Hsl, "Hue 0 to 360, saturation and lightness 0 to 100."),
+        ] {
+            labels.push(sub_item(1, key, format!("{}: {}", f.label(), on_off(r.shows(f))), true, what));
+        }
+        labels.push(section(0, "vkC0+C copies it as", true, "What vkC0+C (vkC0: the key left of 1) puts on the clipboard for the colour under the pointer, as text. It needn't show in the bar."));
+        for (key, f) in COPY_KEYS {
+            let on = if r.copy == f { " (on)" } else { "" };
+            labels.push(sub_item(1, key, format!("{}{on}", f.label()), true, format!("For example {}.", f.text([112, 160, 204]))));
+        }
+        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips, colour (F6)".into(), labels, None, p);
     }
 
     /// One of F6's switches (by its key).
     fn capture_action(&mut self, key: char) {
+        if let Some((_, f)) = COPY_KEYS.into_iter().find(|(k, _)| *k == key) {
+            self.readout.copy = f;
+            return;
+        }
         let bit = match key {
+            'r' => return self.readout.toggle(ColorFormat::Rgb),
+            't' => return self.readout.toggle(ColorFormat::Hex),
+            'y' => return self.readout.toggle(ColorFormat::Hsl),
             '1' => {
                 if let Some(r) = self.mindoo {
                     self.mindoo = Some(!r);

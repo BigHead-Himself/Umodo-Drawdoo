@@ -1180,6 +1180,37 @@ pub fn length(samples: &[Sample], closed: bool) -> f64 {
     l
 }
 
+/// How long the curve is along each edge (from point i to the next one; a rounded corner's arc belongs half to
+/// the edge before it, half to the one after it, as in `Sample::edge`).
+pub fn edge_lengths(pts: &[GPt], closed: bool) -> Vec<f64> {
+    let n = pts.len();
+    let mut out = vec![0.0; if closed && n >= 3 { n } else { n.saturating_sub(1) }];
+    for s in pieces(pts, closed) {
+        match s.piece {
+            Piece::Line(a, b) => out[s.edge[0]] += (b - a).len(),
+            Piece::Cubic(a, b, c, d) => out[s.edge[0]] += bez_len_to([a, b, c, d], 1.0),
+            Piece::Conic(..) => {
+                // 128 chords: off by less than 0.01 % on a half circle.
+                let mut prev = s.piece.at(0.0);
+                for k in 1..=128 {
+                    let q = s.piece.at(k as f64 / 128.0);
+                    out[s.edge[(k > 64) as usize]] += (q - prev).len();
+                    prev = q;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The length of the curve between points i and j, given its `edge_lengths`: on a closed one (`n` points, as many
+/// edges) the shorter way round.
+pub fn length_between(edges: &[f64], n: usize, i: usize, j: usize) -> f64 {
+    let (a, b) = (i.min(j), i.max(j));
+    let along: f64 = edges[a..b].iter().sum();
+    if edges.len() == n && n > 0 { along.min(edges.iter().sum::<f64>() - along) } else { along }
+}
+
 // ---------------------------------------------------------------- distances (hit testing)
 
 /// The distance from p to the segment ab, and where on it (0..1).

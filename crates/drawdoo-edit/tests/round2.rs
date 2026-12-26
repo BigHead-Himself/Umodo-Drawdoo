@@ -576,3 +576,162 @@ fn an_automatic_handle_dragged_at_a_smooth_point_turns_the_other_with_it() {
     assert!((hin2.dist(p) - hin.dist(p)).abs() < 1e-6, "the other keeps its length");
     assert!(drawdoo_edit::geom::in_line(p, hin2, hout2) && hin2.dist(hin) > 1.0, "and turns with it: {hin:?} -> {hin2:?}");
 }
+
+/// Ctrl+Lmouse on the points at these places: each added to the selection, the last one active.
+fn also_select(e: &mut Editor, at: &[(f64, f64)]) {
+    key(e, vk::CTRL, true);
+    for &(x, y) in at {
+        mv(e, x, y);
+        click(e, Btn::L);
+    }
+    key(e, vk::CTRL, false);
+}
+
+#[test]
+fn the_length_goes_from_the_active_point_to_the_farthest_selected_one_along_the_curve() {
+    let mut e = ed();
+    assert_eq!(e.selected_length(), None);
+    // A straight line 100,300 .. 500,300: one point selected, then both.
+    mv(&mut e, 100.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 500.0, 300.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    mv(&mut e, 100.0, 300.0);
+    click(&mut e, Btn::L);
+    assert_eq!(e.selected_length(), None);
+    also_select(&mut e, &[(500.0, 300.0)]);
+    assert!((e.selected_length().unwrap() - 400.0).abs() < 1e-6);
+    // The other point let go and the active one dragged away: selected again, the length has followed.
+    also_select(&mut e, &[(100.0, 300.0)]);
+    assert_eq!(e.selected_length(), None);
+    mv(&mut e, 500.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 600.0, 350.0);
+    btn(&mut e, Btn::L, false);
+    also_select(&mut e, &[(100.0, 300.0)]);
+    let far = v(500.0, 50.0).len();
+    assert!((e.selected_length().unwrap() - far).abs() < 1e-6, "{:?}", e.selected_length());
+    // Points selected in another object don't count.
+    mv(&mut e, 900.0, 700.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 1200.0, 700.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    select_all(&mut e);
+    also_select(&mut e, &[(100.0, 300.0), (100.0, 300.0)]);
+    assert_eq!(e.selected().len(), 4);
+    assert!((e.selected_length().unwrap() - far).abs() < 1e-6, "{:?}", e.selected_length());
+    also_select(&mut e, &[(600.0, 350.0)]);
+    assert_eq!(e.selected().len(), 3);
+    assert_eq!(e.selected_length(), None);
+}
+
+#[test]
+fn a_closed_shapes_length_goes_the_shorter_way_round_its_arcs_counted_as_drawn() {
+    // A rectangle 400..600 x 440..560, its corners a little rounded: every corner selected, so the farthest is the
+    // opposite one, half the way round.
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    select_all(&mut e);
+    let round = drawdoo_edit::geom::length(&drawdoo_edit::geom::samples(&e.doc.objects[0].gpts(), true, 0.005), true);
+    let half = e.selected_length().unwrap();
+    assert!((half - round / 2.0).abs() < 0.1 && half < 320.0, "{half} of {round}");
+    // Two neighbours only: the side between them (from arc's middle to arc's middle), not the way round the others.
+    mv(&mut e, 400.0, 440.0);
+    key(&mut e, vk::LALT, true);
+    click(&mut e, Btn::L);
+    key(&mut e, vk::LALT, false);
+    also_select(&mut e, &[(600.0, 440.0)]);
+    let side = e.selected_length().unwrap();
+    assert!(side < 200.0 && side > 190.0, "{side}");
+    // Sharp corners: the sides themselves.
+    let sharp: Vec<_> = e.doc.objects[0].gpts().into_iter().map(|q| drawdoo_edit::geom::GPt { round: [0.0; 2], ..q }).collect();
+    let sides: Vec<f64> = drawdoo_edit::geom::edge_lengths(&sharp, true).iter().map(|l| l.round()).collect();
+    assert_eq!(sides, [200.0, 120.0, 200.0, 120.0]);
+    // A square rounded all the way (a circle of diameter 200): half its circumference.
+    let mut g = Vec::new();
+    for (x, y) in [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)] {
+        g.push(drawdoo_edit::geom::GPt { p: v(x, y), round: [100.0, 100.0], ..Default::default() });
+    }
+    let edges = drawdoo_edit::geom::edge_lengths(&g, true);
+    let half = drawdoo_edit::geom::length_between(&edges, 4, 0, 2);
+    assert!((half - 100.0 * std::f64::consts::PI).abs() < 0.05, "{half}");
+    assert!((drawdoo_edit::geom::length_between(&edges, 4, 3, 0) - 50.0 * std::f64::consts::PI).abs() < 0.05);
+    // As long as the curve drawn.
+    let drawn = drawdoo_edit::geom::length(&drawdoo_edit::geom::samples(&g, true, 0.01), true);
+    assert!((edges.iter().sum::<f64>() - drawn).abs() < 0.2, "{drawn}");
+}
+
+#[test]
+fn a_bent_lines_length_is_the_curves_not_the_chords() {
+    let mut e = ed();
+    bent_line(&mut e);
+    select_all(&mut e);
+    // The last point is active, the first one the farthest: the whole curve, longer than the 400 px between them.
+    assert_eq!(e.doc.objects[0].points.len(), 3);
+    let (l, g) = (e.selected_length().unwrap(), e.doc.objects[0].gpts());
+    let drawn = drawdoo_edit::geom::length(&drawdoo_edit::geom::samples(&g, false, 0.005), false);
+    assert!(l > 405.0 && (l - drawn).abs() < 0.2, "{l} {drawn}");
+}
+
+#[test]
+fn vkc0_c_copies_the_colour_and_f6_says_how_it_is_written() {
+    use drawdoo_edit::editor::Effect;
+    use drawdoo_edit::readout::{ColorFormat, Readout};
+    let mut e = ed();
+    mv(&mut e, 500.0, 500.0);
+    let combo = |e: &mut Editor| {
+        e.effects.clear();
+        key(e, vk::OEM3, true);
+        tap(e, vk::C);
+        key(e, vk::OEM3, false);
+        e.effects.iter().filter(|x| matches!(x, Effect::CopyColor)).count()
+    };
+    assert_eq!(combo(&mut e), 1);
+    // Neither batch mode (C) nor the align menu (vkC0 alone) came of it.
+    assert!(e.batch.is_none() && matches!(e.ui, Ui::None));
+    // While drawing too, which goes on.
+    key(&mut e, vk::D, true);
+    mv(&mut e, 600.0, 560.0);
+    key(&mut e, vk::D, false);
+    assert!(e.creating());
+    assert_eq!(combo(&mut e), 1);
+    assert!(e.creating());
+    click(&mut e, Btn::L);
+    // Ctrl+C with vkC0 held still copies the points.
+    key(&mut e, vk::OEM3, true);
+    key(&mut e, vk::CTRL, true);
+    e.effects.clear();
+    tap(&mut e, vk::C);
+    assert!(e.effects.contains(&Effect::Copied) && !e.effects.contains(&Effect::CopyColor));
+    key(&mut e, vk::CTRL, false);
+    key(&mut e, vk::OEM3, false);
+    // vkC0 held: the bar says so.
+    key(&mut e, vk::OEM3, true);
+    assert!(e.tips_now().iter().any(|t| t.text.starts_with("Copy the colour under the pointer")));
+    key(&mut e, vk::OEM3, false);
+    // F6: T shows HEX too, R takes RGB out, J: HSL is copied; the menu stays, recordings are left as they were.
+    if !matches!(e.ui, Ui::None) {
+        tap(&mut e, vk::ESC);
+    }
+    assert_eq!(e.readout, Readout::default());
+    let was = e.capture;
+    tap(&mut e, vk::F6);
+    e.effects.clear();
+    for k in [b'T', b'R', b'J'] {
+        tap(&mut e, k as u16);
+    }
+    assert_eq!(e.readout.shown(), [ColorFormat::Hsv, ColorFormat::Hex]);
+    assert_eq!(e.readout.copy, ColorFormat::Hsl);
+    assert!(e.menu_open() && e.capture == was && !e.effects.contains(&Effect::CaptureChanged));
+    let Ui::Context(cm) = &e.ui else { panic!() };
+    let label = |k: char| cm.menu.items.iter().find(|i| i.key == k && !i.header).unwrap().label.clone();
+    assert_eq!(['r', 't', 'y', 'f', 'j'].map(label), ["RGB: Off", "HEX: On", "HSL: Off", "HSV", "HSL (on)"]);
+    // Every key of the menu is another one.
+    let mut keys: Vec<char> = cm.menu.items.iter().filter(|i| !i.header).map(|i| i.key).collect();
+    let n = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), n);
+}

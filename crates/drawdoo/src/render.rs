@@ -12,6 +12,7 @@ use drawdoo_edit::geom::{self, Sample, V};
 use drawdoo_edit::glitch::{self, Pix};
 use drawdoo_edit::model::{Id, Object, PointExt};
 use drawdoo_edit::scribble;
+use drawdoo_edit::readout::ColorFormat;
 use drawdoo_edit::tips::{How, MouseKey, Tip, TipKey};
 use skia_safe::{BlendMode, Canvas, Color, Color4f, Data, Font, FontMgr, FontStyle, Image, ImageInfo, Paint, PaintJoin, PaintStyle, Path, PathBuilder, Point, RRect, Rect, SamplingOptions, TileMode, Typeface, font::Edging, gradient, images, shaders};
 use std::collections::HashMap;
@@ -982,7 +983,8 @@ pub fn menu(c: &Canvas, m: &Menu, cursor: V, screen: [f64; 4], s: f64) {
         // Sections (F6's menu): each level indented; a section's title small and dim, with a rule after it.
         let indent = (drawdoo_edit::editor::MENU_INDENT * it.level as f64) as f32 * s32;
         if it.header {
-            let x = row.left + 8.0 * s32 + indent.max(0.0) - drawdoo_edit::editor::MENU_INDENT as f32 * s32 * 0.5;
+            // (A section at the top level: no further left than the menu's title.)
+            let x = (row.left + 8.0 * s32 + indent - drawdoo_edit::editor::MENU_INDENT as f32 * s32 * 0.5).max(row.left + 10.0 * s32);
             let col = if it.enabled { ACCENT } else { DIM };
             text(c, &it.label, x, row.bottom - 6.5 * s32, 12.0 * s32, col, true);
             let tw = text_w(&it.label, 12.0 * s32, true);
@@ -1714,6 +1716,105 @@ fn mouse_icon(c: &Canvas, x: f64, cy: f64, which: MouseKey, s: f64) {
     }
 }
 
+fn tips_band(c: &Canvas, rect: [f64; 4], s32: f32) {
+    let band = Rect::from_ltrb(rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32);
+    c.draw_rect(band, &paint(rgba(0.105, 0.108, 0.118, 0.98)));
+    c.draw_line((band.left, band.top + 0.5 * s32), (band.right, band.top + 0.5 * s32), &paint(BORDER));
+}
+
+/// The readout at the tips bar's right end (`drawdoo_edit::readout`): where its two boxes go (left, top, right,
+/// bottom), as high as the bar: the length (when there is one) and the colour. The tips keep left of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadoutLayout {
+    length: Option<[f64; 4]>,
+    color: [f64; 4],
+    /// Each way of writing the colour: where its label and its value start, and its line (0, 1; 0.5: the middle).
+    cells: Vec<(ColorFormat, f64, f64, f64)>,
+}
+
+/// The colour's square in the readout.
+const READOUT_SWATCH: f64 = 26.0;
+
+impl ReadoutLayout {
+    pub fn left(&self) -> f64 {
+        self.length.unwrap_or(self.color)[0]
+    }
+    /// What of the bar it covers.
+    pub fn rect(&self) -> [f64; 4] {
+        [self.left(), self.color[1], self.color[2], self.color[3]]
+    }
+}
+
+fn length_text(l: f64) -> String {
+    format!("{l:.0} px")
+}
+
+/// Fixed places: they hold whatever the colour is, and any length below 100000 px, so nothing moves as those change.
+/// The ways of writing the colour go two under each other, then beside.
+pub fn readout_layout(formats: &[ColorFormat], length: Option<f64>, rect: [f64; 4], s: f64) -> ReadoutLayout {
+    let s32 = s as f32;
+    let (top, bottom) = (rect[1] + 2.0 * s, rect[3] - 2.0 * s);
+    let (pad, gap) = (6.0 * s, 4.0 * s);
+    let mut x = pad + READOUT_SWATCH * s + 7.0 * s;
+    let mut cells = Vec::new();
+    for (k, col) in formats.chunks(2).enumerate() {
+        x += if k > 0 { 12.0 * s } else { 0.0 };
+        let lw = col.iter().map(|f| text_w(f.label(), TIP_KEY * s32, true) as f64).fold(0.0, f64::max) + 5.0 * s;
+        for (i, f) in col.iter().enumerate() {
+            cells.push((*f, x, x + lw, if formats.len() == 1 { 0.5 } else { i as f64 }));
+        }
+        x += lw + col.iter().map(|f| text_w(f.widest(), TIP_TEXT * s32, false) as f64).fold(0.0, f64::max);
+    }
+    let right = rect[2] - 5.0 * s;
+    let left = right - x - pad;
+    for c in &mut cells {
+        c.1 += left;
+        c.2 += left;
+    }
+    let length = length.map(|l| {
+        let w = text_w("88888 px", TIP_TEXT * s32, false).max(text_w(&length_text(l), TIP_TEXT * s32, false)).max(text_w("LENGTH", TIP_KEY * s32, true)) as f64 + 2.0 * pad;
+        [left - gap - w, top, left - gap, bottom]
+    });
+    ReadoutLayout { length, color: [left, top, right, bottom], cells }
+}
+
+/// The readout, over the bar's band (drawn again under it: it changes by itself), in the bar's own pixels.
+pub fn readout(c: &Canvas, l: &ReadoutLayout, pixel: Option<[u8; 3]>, length: Option<f64>, rect: [f64; 4], s: f64) {
+    let s32 = s as f32;
+    let ltrb = |r: [f64; 4]| Rect::from_ltrb(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
+    c.save();
+    c.translate((-rect[0] as f32, -rect[1] as f32));
+    c.clip_rect(Rect::from_ltrb(l.left() as f32, rect[1] as f32, l.color[2] as f32, rect[3] as f32), None, false);
+    c.clear(Color::TRANSPARENT);
+    tips_band(c, rect, s32);
+    let back = paint(rgba(0.062, 0.064, 0.072, 1.0));
+    // The text's baseline on line 0 or 1.
+    let line = |k: f64| (rect[1] + (11.0 + 22.0 * k) * s) as f32 + 4.2 * s32;
+    if let (Some(r), Some(len)) = (l.length, length) {
+        c.draw_round_rect(ltrb(r), 5.0 * s32, 5.0 * s32, &back);
+        let x = (r[0] + 6.0 * s) as f32;
+        text(c, "LENGTH", x, line(0.0), TIP_KEY * s32, DIM, true);
+        text(c, &length_text(len), x, line(1.0), TIP_TEXT * s32, TEXT, false);
+    }
+    c.draw_round_rect(ltrb(l.color), 5.0 * s32, 5.0 * s32, &back);
+    let side = READOUT_SWATCH * s;
+    let sw = Rect::from_xywh((l.color[0] + 6.0 * s) as f32, ((l.color[1] + l.color[3] - side) / 2.0) as f32, side as f32, side as f32);
+    if let Some(p) = pixel {
+        c.draw_round_rect(sw, 3.0 * s32, 3.0 * s32, &paint(Color4f::new(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, 1.0)));
+    }
+    let mut edge = paint(rgba(0.40, 0.41, 0.44, 1.0));
+    edge.set_style(PaintStyle::Stroke);
+    edge.set_stroke_width(s32);
+    c.draw_round_rect(sw, 3.0 * s32, 3.0 * s32, &edge);
+    for &(f, x, vx, k) in &l.cells {
+        text(c, f.label(), x as f32, line(k), TIP_KEY * s32, DIM, true);
+        if let Some(p) = pixel {
+            text(c, &f.text(p), vx as f32, line(k), TIP_TEXT * s32, TEXT, false);
+        }
+    }
+    c.restore();
+}
+
 /// The tips bar over the bottom of the screen (`rect`), drawn in the canvas's own pixels from `rect`'s
 /// top left: a dark band, each tip in a slightly darker rounded section: its keys as keycaps (mouse
 /// buttons and the wheel as a small mouse), how they are used as a dark circle with a letter, its text.
@@ -1721,9 +1822,7 @@ pub fn tips_bar(c: &Canvas, tips: &[Tip], l: &TipsLayout, rect: [f64; 4], hover_
     let s32 = s as f32;
     c.save();
     c.translate((-rect[0] as f32, -rect[1] as f32));
-    let band = Rect::from_ltrb(rect[0] as f32, rect[1] as f32, rect[2] as f32, rect[3] as f32);
-    c.draw_rect(band, &paint(rgba(0.105, 0.108, 0.118, 0.98)));
-    c.draw_line((band.left, band.top + 0.5 * s32), (band.right, band.top + 0.5 * s32), &paint(BORDER));
+    tips_band(c, rect, s32);
     for &(i, r) in &l.sections {
         let row = Rect::from_ltrb(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32);
         let cy = (r[1] + r[3]) / 2.0;

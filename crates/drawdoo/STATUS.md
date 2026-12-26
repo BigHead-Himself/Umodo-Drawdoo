@@ -698,3 +698,22 @@ Decisions (mine):
 
 Fixed on the way: Mirror / Edge to Clip read the image from the drawdoos folder instead of the open idex (a missing
 image was baked in).
+
+## Seventeenth round (2026-12-26, gh-i, branch tips-bar-readout): the tips bar's right end; issues #14, #15
+
+The request: the tips bar shows the HSV and RGB colour under the pointer, vkC0+C copies it, F6 has options to show HEX and
+HSL instead of RGB and to copy RGB, HEX or HSL instead of HSV; and the length of the curve, in pixels, between the active
+point and the selected point farthest from it in the same object.
+
+Done (README "The tips bar"; `drawdoo_edit::readout`, `Editor::selected_length`, `geom::edge_lengths`, `pixel.rs`,
+`render::readout`, prefs.json `readout`).
+
+Decisions (mine):
+- RGB, HEX and HSL are three switches beside HSV, which always shows (so HEX and HSL together, or all four, are possible
+  too); what vkC0+C copies is one of the four, whether it shows or not.
+- Copied without brackets: "210, 45, 80"; HEX as the eyedropper writes it, "#70a0cc".
+- "Farthest" is along the curve, not in a straight line; on a closed object the shorter way round, as Shift+LButton.
+- The bar's own thread looks at the screen: a copy of one pixel takes 13 ms (it waits for Windows' next frame).
+
+Fixed on the way: the eyedropper read colours through Drawdoo's own veil (white came out as 254, 254, 254), and did not see
+the drawing while F6 leaves it out of recordings. Both now read what shows (`as_shown`).

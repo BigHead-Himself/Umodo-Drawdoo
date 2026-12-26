@@ -203,7 +203,20 @@ F1, F2): only its combinations. When they do not all fit, the last section is "M
 the cheat sheet); clicks elsewhere on the bar do nothing. Menus, bars, text fields and the cheat sheet keep above it.
 F3's menu (T) turns it on or off (remembered; on by default). Two lines, not three: laid out on a full-HD screen,
 every context that needs "More" with two lines (the idle ones) needs it with three too, and every other context fits
-in two (`tipsreport` in a replay script writes the numbers).
+in two, the readout below at its usual width (`tipsreport` in a replay script writes the numbers).
+
+At the bar's right end (2026-12-26; the tips keep left of it):
+- **The length of the curve**, in pixels, from the active point to the selected point of the same object farthest from
+  it along the curve; nothing when no other point of that object is selected. The curve is the one drawn: rounded
+  corners as their arcs (a rounded corner's point counts at the middle of its arc), an arrow to its tip. On a closed
+  object each point is as far as the shorter way round, as Shift+LButton goes.
+- **The colour under the pointer**: a square of it, its HSV ("210, 45, 80": hue 0 to 360, saturation and value 0 to
+  100) and its RGB. F6's menu says what shows beside HSV (R RGB, T HEX, Y HSL, each on or off) and what **vkC0+C**
+  copies as text (F HSV, G RGB, H HEX, J HSL); vkC0+C works whatever is under way and with the bar off too, and a note
+  says what was copied. It is the colour programs and the drawing show there (`pixel.rs`): Drawdoo's points, menus and
+  the bar itself are not in it (unless F6 puts the widgets in recordings), nor its veil, which makes white 254. Looked
+  at as the pointer moves and ten times a second, on a thread of its own, since a copy of the screen waits for
+  Windows' next frame (13 ms).
 
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
@@ -239,6 +252,7 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | 3 | The colour panel, for the objects with a selected point (changes at once): a Line column (H, S, V, A sliders and fields, an eyedropper, DEFAULT: the kind's default colour) and, when one of them is a closed shape, an Inside column to its right (the same for the colour inside closed shapes; it starts see-through, alpha 0; alpha 0 again: nothing). S, V and A locked at 80, 80, 100 until the padlock is clicked (the inside's alpha is never locked; a new inside hue from see-through makes it opaque); the padlock stays as you leave it. The inside is drawn under the line, in every look (F5, F6 too) |
 | Eyedropper (the pipette in a column) | The panel hides; a loupe beside the pointer shows the 15 x 15 pixels round it, the middle one framed, its colour written; a click takes that pixel's colour (the screen as you see it, drawings included); the arrow keys move the pointer one pixel; Esc or RButton: back to the panel |
 | vkC0+3 | The active object's colour to the objects with a selected point |
+| vkC0+C | The colour under the pointer copied as text (its HSV unless F6 says RGB, HEX or HSL; see the tips bar above) |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
@@ -249,7 +263,7 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | The looks, a menu (2026-12-04; F5 again closes it): D default (smooth strokes), G glitch pixels, S scribbles. Glitch pixels: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
-| F6 | What screen recordings, the magnifier and snips show, a menu in sections (2026-12-04; F6 again closes it; see "Recordings, the magnifier and snips"): 1 Record Mindoo, 2 Record Drawdoo; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo's widgets; Z X C V snips hold objects, widgets, magnifier, Mindoo's widgets. A switch keeps the menu open. Scribbles (F5's S): the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
+| F6 | What screen recordings, the magnifier and snips show, a menu in sections (2026-12-04; F6 again closes it; see "Recordings, the magnifier and snips"): 1 Record Mindoo, 2 Record Drawdoo; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo's widgets; Z X C V snips hold objects, widgets, magnifier, Mindoo's widgets; and the tips bar's colour (2026-12-26): R T Y RGB, HEX, HSL shown beside HSV, F G H J what vkC0+C copies (HSV, RGB, HEX, HSL). A switch keeps the menu open. Scribbles (F5's S): the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
 **Selecting**: LButton a point (only it, unless it was selected already), Ctrl+LButton (in or out of the selection),
 Shift+LButton (the points from the active one to it, the short way round, added), Ctrl+A (all), Alt+A or Alt+LButton
@@ -373,7 +387,8 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
 `state.json` (on, shown, the file, the folder, art, names, recording, vary, `covers`: the pictures that show now, each
 with its object, what it is ("screen": CapsLock & d's, only while Drawdoo is on, "snip", "picture"), its place on the
 screen and its image file; Mindoo's recodoo looks at the programs behind them), `prefs.json` (names, the artistic look,
-the padlock, and F4's `defaults`: per kind colour, fill, thickness, curvature, even, plus `vary`), `drawdoo.log`.
+the padlock, F6's `capture` and `readout` (the tips bar's colour), and F4's `defaults`: per kind colour, fill,
+thickness, curvature, even, plus `vary`), `drawdoo.log`.
 `events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
 change.
 

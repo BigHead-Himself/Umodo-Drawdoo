@@ -79,6 +79,20 @@ pub fn set_image(owner: F::HWND, w: u32, h: u32, rgba: &[u8], png: &[u8], object
     }
 }
 
+/// Text on the clipboard (a colour: vkC0+C).
+pub fn set_text(owner: F::HWND, s: &str) -> bool {
+    let b: Vec<u8> = crate::sys::wide(s).iter().flat_map(|u| u.to_le_bytes()).collect();
+    if !open(owner) {
+        return false;
+    }
+    unsafe {
+        D::EmptyClipboard();
+        let ok = put(CF_UNICODETEXT, &b);
+        D::CloseClipboard();
+        ok
+    }
+}
+
 /// RGBA rows (top first) as a CF_DIB: 24 bits a pixel, bottom first, see-through pixels over white.
 fn rgba_to_dib(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let (wu, hu) = (w as usize, h as usize);
@@ -115,6 +129,7 @@ pub fn clear(owner: F::HWND) {
 }
 
 const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 
