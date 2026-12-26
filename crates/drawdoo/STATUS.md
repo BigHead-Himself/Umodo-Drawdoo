@@ -698,3 +698,21 @@ Decisions (mine):
 
 Fixed on the way: Mirror / Edge to Clip read the image from the drawdoos folder instead of the open idex (a missing
 image was baked in).
+
+## Seventeenth round (2026-12-26, persist-m, branch file-formats): Umodo's file formats
+
+All of Drawdoo's files are in the formats of Umodo-Core's `formats/` now; README "Files" lists them. The old ones are not
+read any more (as the user wanted: no backward compatibility) and stay untouched. Not installed, not in main.
+
+- `drawdoo-#####.draw` + `.draw.tcore` instead of `.json` + `.ops.jsonl`; `_idek\id.json` instead of `idek.json`;
+  `settings.json` instead of `config.yaml` + `prefs.json`; the tracks `draw.view` and `draw.selection` instead of
+  `state.json` + `events.jsonl`. In texts, "idex" became "idek".
+- draw-core 0.3.0 reads and writes the files. Steps hold only what changed. A drawdoo can be changed by several programs,
+  and by hand, while it is open here: tested with thousands of random rounds of three programs and hand edits, and with a
+  script that changed the file of a running Drawdoo (Ctrl+Z took back Drawdoo's own line, and left what the script did).
+- Saving has a thread of its own: the first save to a USB disk that was asleep took 7.8 s.
+- The copy on the clipboard is a drawdoo as text (`draw/1`), so an AI or a text editor can take it too.
+- Tests: 154 in the workspace, `tools\clipboard_test.py`, replays with screenshots.
+
+Decided without asking: the tracks lie in Drawdoo's own folder until trakore exists; settings hold only what differs from
+how Drawdoo comes; a change by hand is taken back after one's own steps.

@@ -30,7 +30,7 @@ decisions in `Drawdoo - evaluation.md` beside it. A main app of Umodo (its own p
 ### Never locked out (2026-12-04)
 
 - While Task Manager is the window in front (Ctrl+Shift+Esc opens it, also while Drawdoo is on), Drawdoo is hidden
-  and off; it shows again when another window is in front. More programs: `hide_for` in config.yaml.
+  and off; it shows again when another window is in front. More programs: `hide-for` in the settings.
 - Drawdoo stays on its own virtual desktop: on another one it is hidden and off. CapsLock & d / f / g / h and the snip
   bring it to the desktop shown (CapsLock & h shows it there).
 - If Drawdoo stops answering for 3 seconds, its windows are hidden (the mouse reaches the programs under them) and its
@@ -245,7 +245,7 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
 | n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included). F2 waits while the magnifier is on (N renames) |
-| F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered (prefs.json `magnifier`); it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
+| F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered; it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | The looks, a menu (2026-12-04; F5 again closes it): D default (smooth strokes), G glitch pixels, S scribbles. Glitch pixels: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
@@ -298,9 +298,8 @@ rectangle-4, ellipse-5, square-6, circle-7, free-8. An ellipse made smaller stay
 
 Naming: Drawdoo is the app; a drawdoo is a file of drawings.
 
-**Ideks.** An idek is a folder in the drawdoos folder (`O:\Mindoos\Drawdoos\<idek>\`) holding drawdoos (`<name>.json` +
-`.ops.jsonl`) and pictures (`pictures\`), with `idek.json` naming the drawdoo open in it. Drawdoos saved directly in the
-drawdoos folder by earlier versions moved into ideks named after them (at start). New ideks are `idek-#####`
+**Ideks.** An idek is a folder in the drawdoos folder (`O:\Mindoos\Drawdoos\<idek>\`) holding drawdoos (`<name>.draw` +
+`.draw.tcore`) and pictures (`pictures\`), with `_idek\id.json` naming the drawdoo that opens with it. New ideks are `idek-#####`
 (`.last-idek-number`); a new one's folder appears with its first save, and an idek left with nothing goes. Space+N or
 Insert: rename the drawdoo (D) or the idek (I). Import (F3): another idek's drawdoos' objects and pictures, drawdoo
 files' objects (their pictures copied), picture files; imported objects get new numbers, their parent links kept. No
@@ -350,38 +349,74 @@ Recodoos: Mindoo looks for drawdoos in idek folders too, logs the active window'
 
 ## Files
 
-In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`):
+All of them are in Umodo's file formats: JSON, with one object per line in files that only grow. Umodo-Core's folder
+`formats/` has a page for each, with examples and schemas: `draw.md` (drawdoos), `track.md` (histories and records),
+`kinds.md` (what Drawdoo notes down), `settings.md`, `idek.md`. Files of versions before that (`drawdoo-#####.json`,
+`.ops.jsonl`, `events.jsonl`, `state.json`, `config.yaml`, `prefs.json`, `idek.json`) are not read any more, and stay as
+they are.
 
-- `drawdoo-#####.json`: the drawing now. Objects in layer order, each an ordered list of points (x, y, thickness,
-  curvature, created, modified, `even_corners` when true) with closed, arrow, colour (HSVA), fill (the inside, HSVA, or
-  null), and `derived`: looks_like ("a circle 120 across", "a stadium 400 x 160 (a rectangle with fully rounded
-  ends)", ", filled",
-  centred at (812, 440)"), bbox, center, size, length, and `targets`: the window and UI Automation element under a
-  closed shape's centre, an arrow's head, a line's ends and middle (looked up right after it was drawn or moved).
-- `drawdoo-#####.ops.jsonl`: every operation, appended: what was done (drew, moved, deleted-points, colour, undo...),
-  when (Unix ms), each object it touched before and after, the layer order when it changed, the pointer's path for
-  drags and free-hand lines. Undo and redo are operations too. "targets" lines say what an object points at.
-- `events.jsonl`: activated, deactivated, hidden, shown, peek, file (created, opened, renamed), recording (a
-  recodoo began or stopped recording), and `selection`
-  whenever it changes while Drawdoo is on (at most every 150 ms): which object has the active point (id, name, the
-  point and its index) and how many points of each object are selected. Mindoo uses it for "this shape".
-- Numbers: one more than the highest ever given (`.last-drawdoo-number`). A new file gets its number and file when
-  its first operation is saved; leaving a file with nothing on it deletes it, or moves it to `.deleted\` if it has a
-  history.
+In an idek's folder, `O:\Mindoos\Drawdoos\<idek>\` (another drawdoos folder: `folder` in the settings):
 
-`%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `config.yaml` (zone sizes, factory defaults; read at start),
-`state.json` (on, shown, the file, the folder, art, names, recording, vary, `covers`: the pictures that show now, each
-with its object, what it is ("screen": CapsLock & d's, only while Drawdoo is on, "snip", "picture"), its place on the
-screen and its image file; Mindoo's recodoo looks at the programs behind them), `prefs.json` (names, the artistic look,
-the padlock, and F4's `defaults`: per kind colour, fill, thickness, curvature, even, plus `vary`), `drawdoo.log`.
-`events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
-change.
+- `drawdoo-#####.draw`: the drawing now. Objects in layer order, each with its `id`, `name`, `points` (`[x, y]`, or an
+  object if a point has more to say: width, curve, handles, even corners), color and fill (`#rrggbb`, `#rrggbbaa`), and
+  `looks`: what it looks like ("a circle 120 across", "a stadium 400 x 160 (a rectangle with fully rounded ends)",
+  ", filled", "centred at (812, 440)"), its area, center, size and length. `points-at`: the window and the UI Automation
+  element under a closed shape's centre, an arrow's head, a line's ends and middle (looked up right after it was drawn
+  or moved).
+- `drawdoo-#####.draw.tcore`: its history, one line per step: when, who, what was done (drew, moved, deleted-points,
+  colour ...), only what it changed, and the pointer's path for drags and free-hand lines. Undo and redo are steps too;
+  "targets" steps (by `app:drawdoo`) say what an object points at.
+- `pictures\`: the images of its pictures.
+- `_idek\id.json`: which idek it is, and which drawdoo opens with it.
+
+Another program, or an AI by hand, may change a drawdoo while it is open here. What it did is joined when Drawdoo saves
+or opens the file, and becomes a step of the history ("unknown" if the other left none). Ctrl+Z takes back your own steps
+first, and only what they changed. An object without an id or a name gets one. Drawdoo saves in the background, since a
+disk that was asleep needs seconds to wake up.
+
+Numbers: one more than the highest ever given (`.last-drawdoo-number`). A new file gets its number and file when its first
+operation is saved; leaving a file with nothing on it deletes it, or moves it to `.deleted\` if it has a history.
+
+`%LOCALAPPDATA%\Umodo\Drawdoo\`: `drawdoo.exe`, `drawdoo.log`, and
+
+- `settings.json`: the settings that are different from how Drawdoo comes (below).
+- `tracks\<device>\drawdoo\draw.view\<month>.jsonl`: what Drawdoo shows, a line whenever it changes: on, shown, the
+  drawdoo, the folder, names, the look, a recording, and `covers`: the pictures that show now, each with its object, what
+  it is ("screen": CapsLock & d's, only while Drawdoo is on, "snip", "picture"), its place on the screen and its image
+  file; Mindoo's recodoo looks at the programs behind them. The last line is how it is now.
+- `tracks\<device>\drawdoo\draw.selection\<month>.jsonl`: whenever the selection changes while Drawdoo is on (at most
+  every 150 ms), which object has the active point (id, name, the point, counted from 0) and how many points of each
+  object are selected. Mindoo uses it for "this shape".
+
+### Settings
+
+`settings.json` holds them under `set`: `{"umodo": "settings/1", "of": "drawdoo", "set": {"names": true, "zones/select": 18}}`.
+It is read when Drawdoo starts, and written when F4, F5, F6 or a key changes something. A setting that can't be read is
+named in `drawdoo.log`, and stays as it is in the file.
+
+| Setting | What it is |
+|---|---|
+| `folder` | Where the ideks with drawdoos lie |
+| `hide-for` | Programs that hide Drawdoo and turn it off while they are in front: `["Taskmgr.exe"]` |
+| `look-up-targets` | Look up what shapes point at |
+| `rehook-seconds` | How often the hooks are set again while Drawdoo is on: 5 |
+| `names`, `parent-lines`, `tips` | Whether they are shown |
+| `look` | "none", "glitch", "scribbles" |
+| `color/locked` | The padlock of the color panel |
+| `zones/select`, `zones/select-end`, `zones/extend`, `zones/curve`, `zones/show`, `zones/circle` | How near the pointer has to be, in pixels, to select a point, one at an open end, to extend, to insert on a curve, to show points; and the circle of the batch keys |
+| `bar-height`, `handle-step` | The bars of the popups; how far one notch of the wheel moves a handle |
+| `free/tolerance`, `free/smoothing` | Free-hand lines |
+| `magnifier/size`, `magnifier/zoom` | F1 |
+| `record/…`, `magnifier/…`, `snip/…` | F6: `drawdoo`, `objects`, `widgets`, `magnifier`, `mindoo` |
+| `new/<kind>` | F4, per kind: `color`, `fill`, `width`, `width-ends`, `width-start`, `width-head`, `curve`, `curve-start`, `curve-head`, `roundness`, `even` |
+| `new/vary`, `copies/any`, `copies/<kind>` | F4: vary the colors; whether the "copy" keys also set how new objects are |
+| `keys/lmouse`, `keys/s-from-corner`, `keys/d-from-corner` | What an LButton drag draws; from where S and D draw |
 
 ## Recordings, the magnifier and snips (F6, 2026-12-04)
 
 Every screen recorder (Mindoo's ffmpeg, OBS, Windows' own) copies the screen as Windows composes it: a window is in
 all of them or in none (`SetWindowDisplayAffinity`, WDA_EXCLUDEFROMCAPTURE). So Drawdoo keeps what it shows in
-windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capture`, prefs.json `capture`):
+windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capture`):
 
 - **Objects**: the drawing window. **Widgets**: the editing window (points, handles, menus, toasts, the cheat sheet,
   parenting lines, and since this round the names and comments, which stay on it while Drawdoo is off) and the tips
@@ -462,7 +497,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
   reply; plain strokes for 2.5 s), 21 the recording ended, 22 a recodoo's recording changed, 23 the screen as a picture
   under everything (CapsLock & d), 24 the snip, the RButton down (LWin & RButton), 25 its RButton let go); the state
   goes to AutoHotkey as 0x8542 (bits: 1 on, 2 shown, 4 peeking, 8 has objects, 16 glitch, 32 names, 64 scribbles, 128
-  plain strokes shown for a recording, 256 pictures cover something: `covers` in state.json). 30 what recordings, the magnifier and snips show (lParam mask << 16 | values;
+  plain strokes shown for a recording, 256 pictures cover something: `covers` in `draw.view`). 30 what recordings, the magnifier and snips show (lParam mask << 16 | values;
   answered at once: see "Recordings, the magnifier and snips"). 90 (`--test` only): the main thread stops for lparam ms (the guard's test);
   91 / 92 (`--test` only): the hooks go as if Windows had removed them (92: and can't be set again).
   `drawdoo.exe --cmd N [--ahk L]` hands N (and lparam L) to the running one.
@@ -474,7 +509,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (152 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (154 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```
@@ -488,7 +523,7 @@ four backgrounds. `--test` makes the hooks take only input marked 0x0D0DD00D (th
 Testing the installed one live with marked input (`SendInput` with `dwExtraInfo` 0x0D0DD00D): `SetCursorPos` moves
 reach no low-level hook (move with `SendInput`, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, or Drawdoo learns the place
 only from the next button); the editing and pins layers are left out of screen captures (menus, points, the veil
-never show in a screenshot: check the log, state.json and the drawdoo file instead); `--replay` with `down ctrl`,
+never show in a screenshot: check the log, the tracks and the drawdoo file instead); `--replay` with `down ctrl`,
 `key v`, `up ctrl` pastes what is on the clipboard (put it back afterwards). The eyedropper copies the screen with
 BitBlt without CAPTUREBLT (layered windows come along on a composed desktop; CAPTUREBLT can make the pointer
 flicker); `DRAWDOO_CAPTUREBLT=1` adds it. Replay keys also take `up`, `down`, `left`, `right` and `4`.

@@ -127,6 +127,7 @@ dependencies = [
 [[package]]
 name = "draw-core"
 version = "0.3.0"
+source = "git+https://github.com/BigHead-Himself/Umodo-Core?rev=abef98efc571d6098524b5ca21aff788f58d08e7#abef98efc571d6098524b5ca21aff788f58d08e7"
 dependencies = [
  "blake3",
  "serde",
@@ -689,6 +690,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "umodo-formats"
 version = "0.1.0"
+source = "git+https://github.com/BigHead-Himself/Umodo-Core?rev=abef98efc571d6098524b5ca21aff788f58d08e7#abef98efc571d6098524b5ca21aff788f58d08e7"
 dependencies = [
  "jiff",
  "memchr",

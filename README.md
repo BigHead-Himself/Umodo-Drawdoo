@@ -12,11 +12,17 @@ drawdoos an AI can read (Mindoo's recodoos use them).
 | `install.ps1` | Release build, installed as `%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe` (AutoHotkey starts it there). |
 
 The drawdoo data, its log and its files are **draw-core**, a core service in Umodo-Core (`crates/draw-core`), which
-other apps use to read and write drawdoos too. Drawdoo pins a release of it in `Cargo.toml`
-(`tag = "draw-core-v<version>"`); to work on both at once, point `draw-core` at a local checkout of Umodo-Core for a
-while (`path = "C:/WORKSPACE/UMOD/crates/draw-core"`), then pin the new tag.
-To move the pin, change the tag in `Cargo.toml` and draw-core's commit in `Cargo.lock` by hand, then build
-with `--locked`: `cargo update -p draw-core` also re-resolved `syn` here once (2026-12-03) and broke Skia's build.
+other apps use to read and write drawdoos too. The file formats themselves, shared by all of Umodo, are its crate
+`umodo-formats`, described in its folder `formats/`. Drawdoo pins one commit for both in `Cargo.toml` (`rev`). To work on
+both repositories at once, without changing any file:
+
+```
+cargo --config 'patch."https://github.com/BigHead-Himself/Umodo-Core".draw-core.path="<Umodo-Core>/crates/draw-core"' --config 'patch."https://github.com/BigHead-Himself/Umodo-Core".umodo-formats.path="<Umodo-Core>/crates/umodo-formats"' build
+```
+
+To move the pin, change the commit in `Cargo.toml` and at both crates in `Cargo.lock` by hand, then build with
+`--locked`: `cargo update -p draw-core` also re-resolved `syn` here (2026-12-03, and again 2026-12-26) and broke Skia's
+build, which needs `bindgen` with `syn 3`.
 
 ```
 cargo test --workspace

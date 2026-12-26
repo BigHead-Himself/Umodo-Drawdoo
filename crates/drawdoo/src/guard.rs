@@ -9,7 +9,7 @@
 //!   Drawdoo turns off (2026-12-04: a CapsLock+G left the screen covered while keys and clicks went by Drawdoo).
 //! - Drawdoo's windows (`register`) are cloaked (DWM: not drawn, and the mouse goes through them to the windows
 //!   below; it works while their thread is stuck) while
-//!   - Task Manager (or another program of `hide_for` in config.yaml) is the window in front;
+//!   - Task Manager (or another program of `hide-for` in the settings) is the window in front;
 //!   - another virtual desktop is shown than Drawdoo's own: its windows are tool windows, which Windows shows on
 //!     every desktop, so Drawdoo keeps a desktop itself (the one shown when it started, or when a command last showed
 //!     it or turned it on: `claim_desktop`). The current desktop is in the registry (Explorer keeps it there), which
