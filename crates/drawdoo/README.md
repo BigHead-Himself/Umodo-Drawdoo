@@ -130,7 +130,8 @@ object: no point marks, handles, ticks or insert dot, and no room round points i
 hides them again, before or while drawing; it is remembered (prefs.json `draw_points`, off at first). They are not drawn
 at all then, so they are neither in the magnifier nor in recordings, whatever F6 says; everything else stays as it is
 (the magnifier, names, comments, parent links, notes). Editing is not drawing: while points are dragged or inserted they
-show as ever. H is Drawdoo's only while Tab is held; alone it goes on to the program in front.
+show as ever. H is Drawdoo's only while Tab is held, M only while Space is (Space+M, the mirror menu); alone they go on
+to the program in front.
 
 **Since 2026-12-01 (branch drawdoo-point-on-curve)**, where the rows below say otherwise, this holds:
 

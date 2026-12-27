@@ -331,15 +331,16 @@ pub fn set_text(on: bool) {
 
 /// The keys Drawdoo has a use for (`editor::vk`): Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space,
 /// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F K N O P Q R S T U V W X Y Z (the menus take
-/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0. (H only with Tab held:
-/// `with_tab`.)
+/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0. (H only with Tab
+/// held, M only with Space: `with_leading`.)
 pub fn used(vk: u16) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x49 | 0x4B | 0x47 | 0x4E..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
 }
 
-/// H is Drawdoo's only while it holds Tab (Tab+H); alone it goes on to the program in front.
-fn with_tab(s: &State, vk: u16) -> bool {
-    vk == 0x48 && s.swallowed.contains(&0x09)
+/// H is Drawdoo's only while it holds Tab (Tab+H), M while it holds Space (Space+M, the mirror menu); alone they go
+/// on to the program in front.
+fn with_leading(s: &State, vk: u16) -> bool {
+    (vk == 0x48 && s.swallowed.contains(&0x09)) || (vk == 0x4D && s.swallowed.contains(&0x20))
 }
 
 /// While on (and active), pointer moves are swallowed and handed over as distances.
@@ -498,7 +499,7 @@ fn key(vk: u16, down: bool) -> bool {
             // A key taken as it went down stays taken while it repeats, whatever was let go meanwhile (Tab of Tab+H, a
             // menu closed by its letter): its going up will be taken, so a repeat that passed would leave it down for
             // Windows.
-            let mine = s.swallowed.contains(&vk) || used(vk) || with_tab(&s, vk) || TEXT.load(SeqCst);
+            let mine = s.swallowed.contains(&vk) || used(vk) || with_leading(&s, vk) || TEXT.load(SeqCst);
             if !ACTIVE.load(SeqCst) || s.caps || s.win || !mine || !takes_keys() {
                 false
             } else if stale() {
@@ -773,6 +774,50 @@ mod tests {
         // A key never seen (it went down before the hooks were set) is the user's: never let go of.
         let s = State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), shared: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false };
         assert!(stuck_keys(&s).iter().all(|vk| s.phys.get(vk) == Some(&false)));
+    }
+
+    #[test]
+    fn m_is_taken_only_while_space_is_held() {
+        const SPACE: u16 = 0x20;
+        const M: u16 = 0x4D;
+        ACTIVE.store(true, SeqCst);
+        alive();
+        assert!(!key(M, true) && !key(M, false), "alone it goes to the program in front");
+        assert!(key(SPACE, true) && key(M, true) && key(M, false) && key(SPACE, false));
+        assert!(!key(M, true) && !key(M, false));
+        ACTIVE.store(false, SeqCst);
+        take();
+    }
+
+    /// Space+M did nothing for weeks: the editor had it, the hooks let M pass (replays go past the hooks).
+    #[test]
+    fn every_key_in_the_tips_is_taken() {
+        ACTIVE.store(true, SeqCst);
+        alive();
+        let mut seen = 0;
+        for (_, t) in drawdoo_edit::tips::all() {
+            let names: Vec<&str> = t.keys.iter().filter_map(|k| if let drawdoo_edit::tips::TipKey::Key(n) = k { Some(*n) } else { None }).collect();
+            // CapsLock's go to AutoHotkey; LWin has a way of its own (`key`).
+            if names.is_empty() || names.contains(&"Caps") || names.contains(&"LWin") {
+                continue;
+            }
+            let (last, leading) = names.split_last().unwrap();
+            let leading: Vec<u16> = leading.iter().map(|n| crate::key_code(n).unwrap_or_else(|| panic!("{n}"))).collect();
+            for n in last.split('/').flat_map(|n| if n == "Arrows" { vec!["up", "down", "left", "right"] } else { vec![n] }) {
+                let vk = crate::key_code(n).unwrap_or_else(|| panic!("{n}"));
+                for l in &leading {
+                    assert!(key(*l, true), "{names:?}: {l:#04X}");
+                }
+                assert!(key(vk, true) && key(vk, false), "{names:?} ({}): {n} goes to the program in front", t.text);
+                for l in &leading {
+                    key(*l, false);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 80, "{seen}");
+        ACTIVE.store(false, SeqCst);
+        take();
     }
 
     #[test]

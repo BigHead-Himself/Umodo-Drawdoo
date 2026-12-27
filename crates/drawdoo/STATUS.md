@@ -745,3 +745,16 @@ Decisions (mine):
 Tests: both crates' (45 + 87 + 25 + 9), and replay screenshots: a rectangle, a line extended, a free-hand line in glitch
 pixels, a snip, and the magnifier with the widgets in it, each hidden and (but the snip) shown. Not tried with real keys
 or in a real recording: the points are left out of the window that recorders copy, as the screenshots of it show.
+
+Mended the same night: with Tab let go before H, H's repeats went to the program in front but its going up did not, so
+Windows would have kept H down. A key taken as it went down is now taken until it goes up.
+
+## Nineteenth round (2026-12-27, gh-i, branch space-m-mirror-menu, on points-while-drawing): Space+M; issue #17
+
+Space+M (the mirror menu) never opened with the real keyboard: the editor had it, but M was not among the keys the hooks
+take, so it went to the program in front (replays go past the hooks, so the tests did not see it). The hooks now take M
+while they hold Space; M alone still goes on to the program in front, as H does without Tab.
+
+It was the only such key: `every_key_in_the_tips_is_taken` presses every key and combination of the tips bar (CapsLock's
+and LWin's apart) and checks that the hooks take it; without the mend it fails at Space+M. Tests: both crates'
+(45 + 87 + 25 + 11).
