@@ -152,6 +152,10 @@ const MASK: u16 = 0xE8;
 /// Windows holds the key down (in a hook: before the event being decided, which is not counted yet).
 fn windows_holds(vk: u16) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    if cfg!(test) {
+        // The tests decide without the real keyboard (someone may be typing).
+        return false;
+    }
     unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
 
@@ -197,8 +201,7 @@ const ALT: [u16; 3] = [0x12, 0xA4, 0xA5];
 
 /// One of the keys is down: swallowed by these hooks (Windows doesn't know), or as Windows knows it.
 fn held(s: &State, vks: &[u16]) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    vks.iter().any(|v| s.swallowed.contains(v) || unsafe { GetAsyncKeyState(*v as i32) } < 0)
+    vks.iter().any(|v| s.swallowed.contains(v) || windows_holds(*v))
 }
 
 /// Ctrl, Shift and Alt are down (the emergency key's, with PrintScreen).
