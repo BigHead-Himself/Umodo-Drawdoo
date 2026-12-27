@@ -24,6 +24,7 @@
 pub mod capture;
 pub mod describe;
 pub mod editor;
+pub mod freehand;
 pub mod geom;
 pub mod glitch;
 pub mod model;

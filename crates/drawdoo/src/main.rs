@@ -2300,6 +2300,8 @@ impl App {
                     dyn_rect = rect_union(dyn_rect, [p.x - r, p.y - r, p.x + r, p.y + r]);
                 }
             }
+            // The free-hand line being drawn.
+            let preview = if strokes { e.preview() } else { None };
             if strokes {
                 let m = match art {
                     Art::Glitch => render::art_margin(s),
@@ -2311,11 +2313,8 @@ impl App {
                         dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
                     }
                 }
-                if let Some((raw, w)) = e.preview() {
-                    for p in raw {
-                        let r = w / 2.0 + m;
-                        dyn_rect = rect_union(dyn_rect, [p.x - r, p.y - r, p.x + r, p.y + r]);
-                    }
+                if let Some((_, g)) = &preview {
+                    dyn_rect = rect_union(dyn_rect, [g.bbox[0] - m, g.bbox[1] - m, g.bbox[2] + m, g.bbox[3] + m]);
                 }
             }
             let base_dir = self.renderer.base.clone();
@@ -2361,7 +2360,6 @@ impl App {
                         }
                     }
                 }
-                let preview = if strokes { e.preview() } else { None };
                 let mut cache2 = render::Renderer::with_base(base_dir.clone());
                 let draw_dyn = |c: &Canvas| {
                     c.save();
@@ -2375,11 +2373,11 @@ impl App {
                             }
                         }
                     }
-                    if let Some((raw, w)) = preview {
+                    if let Some((o, g)) = &preview {
                         match art {
-                            Art::Glitch => render::Renderer::default().preview_art(c, raw, w, e.preview_color(), s),
-                            Art::Scribbles => render::Renderer::default().preview_scribbles(c, raw, w, e.preview_color(), s),
-                            Art::None => render::Renderer::default().preview(c, raw, w, e.preview_color(), s),
+                            Art::Glitch => cache2.preview_art(c, o, g, s),
+                            Art::Scribbles => cache2.preview_scribbles(c, o, g, s),
+                            Art::None => cache2.preview(c, o, g, s),
                         }
                     }
                     if room {

@@ -434,15 +434,9 @@ impl Renderer {
         draw_scribbles(c, &e.2, o.color, scale);
     }
 
-    /// A free-hand stroke while it is drawn, in pencil.
-    pub fn preview_scribbles(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
-        let mut o = Object::new(0, drawdoo_edit::model::Kind::Free, 0);
-        o.points = raw.iter().map(|p| drawdoo_edit::model::Point::at(0, *p, w, 1.0, 0)).collect();
-        o.color = color;
-        let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
-        let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
-        let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
-        draw_scribbles(c, &scribble_paths(&o, &g, scale), color, scale);
+    /// A free-hand line while it is drawn (`Editor::preview`), in pencil.
+    pub fn preview_scribbles(&self, c: &Canvas, o: &Object, g: &Geo, scale: f64) {
+        draw_scribbles(c, &scribble_paths(o, g, scale), o.color, scale);
     }
 
     /// The object in the glitch look (F5): glitchy flat-colour pixels.
@@ -456,15 +450,9 @@ impl Renderer {
         draw_pixels(c, &e.2);
     }
 
-    /// A free-hand stroke while it is drawn, as pixels.
-    pub fn preview_art(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
-        let mut o = Object::new(0, drawdoo_edit::model::Kind::Free, 0);
-        o.color = color;
-        o.points = raw.iter().map(|p| drawdoo_edit::model::Point::at(0, *p, w, 1.0, 0)).collect();
-        let samples: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
-        let bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
-        let g = Geo { shaft: samples.clone(), samples, head: None, bbox };
-        draw_pixels(c, &glitch::pixels(&o, &g, scale));
+    /// A free-hand line while it is drawn, as pixels.
+    pub fn preview_art(&self, c: &Canvas, o: &Object, g: &Geo, scale: f64) {
+        draw_pixels(c, &glitch::pixels(o, g, scale));
     }
 
     pub fn object(&mut self, c: &Canvas, o: &Object, g: &Geo, rev: u64, scale: f64) {
@@ -507,12 +495,11 @@ impl Renderer {
         }
     }
 
-    /// A free-hand stroke while it is drawn, in the colour it will get.
-    pub fn preview(&self, c: &Canvas, raw: &[V], w: f64, color: [f64; 4], scale: f64) {
-        let s: Vec<Sample> = raw.iter().map(|&p| Sample { p, w, edge: 0 }).collect();
-        let e = edge_of(color);
-        c.draw_path(&stroke_path(&s, false, scale), &paint(hsv(e[0], e[1], e[2], 100.0)));
-        c.draw_path(&stroke_path(&s, false, 0.0), &paint(hsv(color[0], color[1], color[2], 100.0)));
+    /// A free-hand line while it is drawn, in the colour it will get.
+    pub fn preview(&self, c: &Canvas, o: &Object, g: &Geo, scale: f64) {
+        let e = edge_of(o.color);
+        c.draw_path(&stroke_path(&g.samples, false, scale), &paint(hsv(e[0], e[1], e[2], 100.0)));
+        c.draw_path(&stroke_path(&g.samples, false, 0.0), &paint(hsv(o.color[0], o.color[1], o.color[2], 100.0)));
     }
 }
 

@@ -19,6 +19,7 @@
 //! (`Effect::Warp`): on the dragged point's centre, or on the bar, held at
 //! its end while the values go on moving.
 
+use crate::freehand::Freehand;
 use crate::geom::{self, GPt, Handles, Sample, V, v};
 use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt};
 use crate::ops::{self, History, Op};
@@ -972,7 +973,7 @@ enum Gesture {
     /// `sides`: how many points (V and the wheel: 3 a triangle, 4, 5 a pentagon...).
     /// `grab`: made with G: picture settings, and the screen under it becomes its picture when it ends.
     Rect { main: Main, square: bool, from_centre: bool, start: V, round: [f64; 2], curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize, grab: bool },
-    Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
+    Free { main: Main, line: Box<Freehand>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
     Batch { main: Main, act: BatchAct, pts: HashSet<Id>, edges: HashSet<(Id, usize)> },
@@ -1703,12 +1704,17 @@ impl Editor {
         self.new_color_of(&st, id)
     }
 
-    /// The free-hand stroke being drawn (Q), as the pointer went.
-    pub fn preview(&self) -> Option<(&[V], f64)> {
-        match &self.gesture {
-            Gesture::Free { raw, .. } => Some((raw.as_slice(), self.settings_for(Group::Free, self.doc.ids.next_object).thick_mid.unwrap_or(self.cfg.free_thickness) * self.scale)),
-            _ => None,
-        }
+    /// The free-hand line being drawn (Q), as it stands: an object with the id and the colour it will get (the
+    /// looks go by the id), and its curve. Its points here only carry its thickness.
+    pub fn preview(&self) -> Option<(Object, Geo)> {
+        let Gesture::Free { line, .. } = &self.gesture else { return None };
+        let samples = line.samples();
+        let (a, b) = (samples.first()?.p, samples.last()?.p);
+        let mut o = Object::new(self.doc.ids.next_object, Kind::Free, self.now);
+        o.color = self.preview_color();
+        o.points = [(a, line.ends()), (a.lerp(b, 0.5), line.thick()), (b, line.thick())].map(|(p, t)| Point::at(0, p, t, 1.0, 0)).to_vec();
+        let bbox = geom::bounds(&samples);
+        Some((o, Geo { shaft: samples.clone(), samples, head: None, bbox }))
     }
 
     /// A value on the bar (0 bottom, 1 top): curvature -1 to 1, thickness 1 to 30.
@@ -4179,7 +4185,12 @@ impl Editor {
     fn begin_free(&mut self, m: Main) {
         self.begin_edit();
         let p = self.cursor;
-        self.gesture = Gesture::Free { main: m, raw: vec![p], t0: self.now, path: vec![[p.x, p.y, 0.0]] };
+        let st = self.settings_for(Group::Free, self.doc.ids.next_object);
+        let thick = self.sz(st.thick_mid.unwrap_or(self.cfg.free_thickness));
+        let ends = self.sz(st.thick_ends.unwrap_or(self.cfg.free_end_thickness));
+        let mut line = Box::new(Freehand::new(self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, thick, ends, self.sz(self.cfg.free_smoothing)));
+        line.push(p);
+        self.gesture = Gesture::Free { main: m, line, t0: self.now, path: vec![[p.x, p.y, 0.0]] };
         self.dirty = true;
     }
 
@@ -4427,9 +4438,9 @@ impl Editor {
         }
         // The gestures that keep growing lists are handled in place (no copies at the mouse's rate).
         match &mut self.gesture {
-            Gesture::Free { raw, path, t0, .. } => {
-                if raw.last().is_none_or(|l| l.dist(p) >= 0.5) {
-                    raw.push(p);
+            Gesture::Free { line, path, t0, .. } => {
+                if line.last().is_none_or(|l| l.dist(p) >= 0.5) {
+                    line.push(p);
                     path.push([p.x, p.y, (now - *t0) as f64]);
                 }
                 self.dirty = true;
@@ -4772,10 +4783,8 @@ impl Editor {
                 *start = *start + d;
                 *obj
             }
-            Gesture::Free { raw, .. } => {
-                for q in raw.iter_mut() {
-                    *q = *q + d;
-                }
+            Gesture::Free { line, .. } => {
+                line.shift(d);
                 self.dirty = true;
                 None
             }
@@ -4885,15 +4894,13 @@ impl Editor {
                     self.snap = None;
                 }
             },
-            Gesture::Free { raw, path, .. } => {
-                let len: f64 = raw.windows(2).map(|w| w[0].dist(w[1])).sum();
-                if len < self.sz(3.0) {
+            Gesture::Free { line, path, .. } => {
+                if line.len() < self.sz(3.0) {
                     self.snap = None;
                 } else {
                     let st = self.settings_for(Group::Free, self.doc.ids.next_object);
-                    let mid_t = self.sz(st.thick_mid.unwrap_or(self.cfg.free_thickness));
-                    let end_t = self.sz(st.thick_ends.unwrap_or(self.cfg.free_end_thickness));
-                    let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, mid_t, self.sz(self.cfg.free_smoothing));
+                    let (mid_t, end_t) = (line.thick(), line.ends());
+                    let mut pts = line.finish();
                     if pts.len() == 2 {
                         // A short stroke still gets a middle point (thick), not a thin straight line.
                         let mid = geom::GPt { p: (pts[0].p + pts[1].p) * 0.5, thick: mid_t, curv: 1.0, ..geom::GPt::default() };

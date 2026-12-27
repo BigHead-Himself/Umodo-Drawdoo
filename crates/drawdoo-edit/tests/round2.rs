@@ -846,3 +846,35 @@ fn a_snip_hides_its_points_too_and_tab_h_shows_them() {
     tap(&mut e, vk::ESC);
     assert!(!e.snipping());
 }
+
+#[test]
+fn a_free_line_is_fitted_and_thin_at_its_start_while_it_is_drawn() {
+    let mut e = ed();
+    let at = |k: usize| (300.0 + 2.0 * k as f64, 400.0 + 90.0 * (k as f64 * 0.03).sin() + (k % 2) as f64 * 0.8);
+    mv(&mut e, at(0).0, at(0).1);
+    key(&mut e, vk::Q, true);
+    for k in 1..=400 {
+        mv(&mut e, at(k).0, at(k).1);
+    }
+    let (o, g) = e.preview().expect("the line being drawn");
+    let (first, last) = (g.samples[0], g.samples[g.samples.len() - 1]);
+    // Thin at its first point already, as thick as the line at the pointer, where it ends.
+    assert_eq!((first.w, last.w), (1.0, 4.0));
+    assert!(last.p.dist(v(at(400).0, at(400).1)) < 1e-9);
+    // Its tremor is gone well behind the pointer: the curve needs few samples there.
+    assert!(g.samples.iter().filter(|s| s.p.x < 700.0).count() < 90, "{}", g.samples.iter().filter(|s| s.p.x < 700.0).count());
+    key(&mut e, vk::Q, false);
+    if e.creating() {
+        click(&mut e, Btn::L);
+    }
+    assert!(e.preview().is_none());
+    // The finished line: the same object (so its look keeps its strokes), its first half exactly as it was shown.
+    e.prepare();
+    let done = e.doc.objects[0].clone();
+    assert_eq!((done.id, done.color), (o.id, o.color));
+    assert_eq!((done.points[0].thickness, done.points[1].thickness, done.points.last().unwrap().thickness), (1.0, 4.0, 1.0));
+    let s = &e.geo(done.id).unwrap().samples;
+    assert!(g.samples.iter().zip(s).take_while(|(a, _)| a.p.x < 700.0).all(|(a, b)| a.p == b.p && a.w == b.w));
+    // The pointer's own way stays in the history.
+    assert_eq!(e.history.ops[0].path.len(), 401);
+}
