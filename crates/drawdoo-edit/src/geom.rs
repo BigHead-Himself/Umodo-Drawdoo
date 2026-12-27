@@ -938,6 +938,27 @@ pub fn fraction_of(pts: &[GPt], closed: bool, i: usize, side: usize) -> f64 {
     if one[side] <= 1e-9 { 0.0 } else { pts[i].round[side] / one[side] }
 }
 
+/// The corners' reaches after an object was scaled from `old` to `new` (the same points in the same order): each
+/// corner keeps its roundness as the bar shows it, a share of its sides. Scaled alike in both directions, they
+/// all grow by the scale; held to one axis, a free corner's sides each by their own stretch, an even corner's
+/// both by the shorter one's, so it stays even.
+pub fn scaled_rounds(old: &[GPt], new: &[GPt], closed: bool) -> Vec<[f64; 2]> {
+    (0..old.len().min(new.len()))
+        .map(|i| {
+            let r = old[i].round;
+            if r == [0.0; 2] {
+                return r;
+            }
+            let (a, b) = (reach_of(old, closed, i, 1.0), reach_of(new, closed, i, 1.0));
+            [0, 1].map(|side| {
+                let k = if a[side] > 1e-9 { b[side] / a[side] } else { 1.0 };
+                // (Only moved or turned: as it was, to the last digit.)
+                if (k - 1.0).abs() < 1e-9 { r[side] } else { r[side] * k }
+            })
+        })
+        .collect()
+}
+
 /// A point of the flattened curve, the width there, and the edge of the
 /// polyline segment that ends at it (the first sample: of the one it starts).
 #[derive(Clone, Copy, Debug, PartialEq)]

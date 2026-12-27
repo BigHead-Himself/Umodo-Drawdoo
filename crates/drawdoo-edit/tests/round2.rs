@@ -2,7 +2,7 @@
 //! paste in place, comments (`crates/drawdoo/POINT_ON_CURVE.md`).
 
 use drawdoo_edit::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
-use drawdoo_edit::geom::v;
+use drawdoo_edit::geom::{self, v};
 use drawdoo_edit::model::{Doc, ObjectExt, PointExt, Space};
 
 fn ed() -> Editor {
@@ -877,4 +877,374 @@ fn a_free_line_is_fitted_and_thin_at_its_start_while_it_is_drawn() {
     assert!(g.samples.iter().zip(s).take_while(|(a, _)| a.p.x < 700.0).all(|(a, b)| a.p == b.p && a.w == b.w));
     // The pointer's own way stays in the history.
     assert_eq!(e.history.ops[0].path.len(), 401);
+}
+
+// ------------------------------------------------------------------ scaling keeps an object what it is (#21)
+
+/// The object's curve now is the curve of `was`, moved, turned and scaled (by its first side); the scale.
+fn same_shape(was: &drawdoo_edit::model::Object, o: &drawdoo_edit::model::Object) -> f64 {
+    let (a, b) = (was.gpts(), o.gpts());
+    let (u, w) = (a[1].p - a[0].p, b[1].p - b[0].p);
+    let (k, turn) = (w.len() / u.len(), u.cross(w).atan2(u.dot(w)));
+    let (pa, pb) = (geom::pieces(&a, was.is_closed_shape()), geom::pieces(&b, o.is_closed_shape()));
+    assert_eq!(pa.len(), pb.len(), "as many pieces");
+    for (x, y) in pa.iter().zip(&pb) {
+        for t in [0.0, 0.3, 0.7, 1.0] {
+            let want = b[0].p + (x.piece.at(t) - a[0].p).rotate(turn) * k;
+            assert!(want.dist(y.piece.at(t)) < 1e-6, "{want:?} is at {:?} (scale {k})", y.piece.at(t));
+        }
+    }
+    k
+}
+
+/// E held, the pointer moved up by `up` px, E let go.
+fn scale_by_e(e: &mut Editor, up: f64) {
+    mv(e, 900.0, 600.0);
+    key(e, vk::E, true);
+    e.input(Input::Delta { dx: 0.0, dy: -up });
+    e.now += 300;
+    key(e, vk::E, false);
+}
+
+#[test]
+fn a_scaled_object_stays_the_same_object_its_roundness_scaling_with_it() {
+    // Even corners, a stadium, free corners, an ellipse, one side of a corner alone, five corners.
+    for shape in 0..6 {
+        let mut e = ed();
+        rect(&mut e, [4.0, 40.0, 4.0, 40.0, 4.0, 4.0][shape]);
+        {
+            let o = &mut e.doc.objects[0];
+            let g = o.gpts();
+            for (i, p) in o.points.iter_mut().enumerate() {
+                if matches!(shape, 2 | 3) {
+                    p.even = false;
+                    let mut free = g.clone();
+                    free[i].even = false;
+                    p.round = geom::reach_of(&free, true, i, if shape == 3 { 1.0 } else { 0.4 });
+                }
+            }
+            if shape == 4 {
+                o.points[1].even = false;
+                o.points[1].round[0] = 0.0;
+            }
+            if shape == 5 {
+                let mut p = o.points[0].clone();
+                p.id = 99;
+                p.set(v(380.0, 505.0));
+                o.points.push(p);
+            }
+        }
+        // (Changed behind the editor's back: selected anew.)
+        select_all(&mut e);
+        let was = e.doc.objects[0].clone();
+        assert!(was.points.iter().any(|p| p.round != [0.0; 2]));
+        scale_by_e(&mut e, 40.0);
+        let bigger = e.doc.objects[0].clone();
+        let k = same_shape(&was, &bigger);
+        assert!(k > 1.2, "shape {shape}: {k}");
+        scale_by_e(&mut e, -90.0);
+        let smaller = e.doc.objects[0].clone();
+        let k = same_shape(&was, &smaller);
+        assert!(k < 0.8, "shape {shape}: {k}");
+        // One step each to undo.
+        key(&mut e, vk::CTRL, true);
+        tap(&mut e, vk::Z);
+        assert_eq!(e.doc.objects[0], bigger);
+        tap(&mut e, vk::Z);
+        key(&mut e, vk::CTRL, false);
+        assert_eq!(e.doc.objects[0], was);
+    }
+}
+
+#[test]
+fn e_there_and_back_changes_nothing() {
+    let mut e = ed();
+    rect(&mut e, 4.0);
+    select_all(&mut e);
+    let was = e.doc.objects[0].clone();
+    let ops = e.history.ops.len();
+    mv(&mut e, 900.0, 600.0);
+    key(&mut e, vk::E, true);
+    e.input(Input::Delta { dx: 0.0, dy: -40.0 });
+    same_shape(&was, &e.doc.objects[0]);
+    assert!(e.doc.objects[0].points[0].round[0] > was.points[0].round[0] * 1.2, "while it is held too");
+    tap(&mut e, vk::ESC);
+    key(&mut e, vk::E, false);
+    assert_eq!(e.doc.objects[0], was);
+    assert_eq!(e.history.ops.len(), ops);
+}
+
+#[test]
+fn e_held_to_an_axis_keeps_the_roundness_the_bar_shows() {
+    for even in [true, false] {
+        let mut e = ed();
+        rect(&mut e, 4.0);
+        for p in &mut e.doc.objects[0].points {
+            p.even = even;
+        }
+        select_all(&mut e);
+        let part = |e: &Editor| -> Vec<[f64; 2]> { (0..4).map(|i| [0, 1].map(|s| geom::fraction_of(&e.doc.objects[0].gpts(), true, i, s))).collect() };
+        let was = part(&e);
+        for up in [-60.0, 60.0] {
+            mv(&mut e, 900.0, 600.0);
+            tap(&mut e, vk::E);
+            tap(&mut e, vk::E);
+            let w = e.doc.objects[0].points[1].x - e.doc.objects[0].points[0].x;
+            e.input(Input::Delta { dx: up, dy: 0.0 });
+            click(&mut e, Btn::L);
+            assert!((e.doc.objects[0].points[1].x - e.doc.objects[0].points[0].x - w).abs() > 20.0);
+            for (a, b) in was.iter().flatten().zip(part(&e).iter().flatten()) {
+                assert!((a - b).abs() < 1e-9, "even {even}: {a} became {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_wheels_size_a_locked_corner_a_parent_and_the_size_as_made_scale_the_roundness_too() {
+    let mut e = ed();
+    rect(&mut e, 4.0);
+    let was = e.doc.objects[0].clone();
+    // Dragged whole (pressed inside, all selected) with E and the wheel; then its roundness with 2 and the wheel.
+    mv(&mut e, 500.0, 500.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 520.0, 510.0);
+    tap(&mut e, vk::E);
+    wheel(&mut e, 5.0);
+    mv(&mut e, 560.0, 530.0);
+    let k = same_shape(&was, &e.doc.objects[0]);
+    assert!((k - 1.06f64.powi(5)).abs() < 1e-9, "{k}");
+    tap(&mut e, vk::K2);
+    wheel(&mut e, 3.0);
+    let rounder = e.doc.objects[0].clone();
+    assert!(rounder.points[0].round[0] > was.points[0].round[0] * k * 1.05, "rounder than scaled");
+    tap(&mut e, vk::E);
+    wheel(&mut e, -8.0);
+    let k = same_shape(&rounder, &e.doc.objects[0]);
+    assert!((k - 1.06f64.powi(-8)).abs() < 1e-9, "{k}");
+    btn(&mut e, Btn::L, false);
+    // LAlt+E: its size as made, as round as it is now; LAlt+2: its roundness as made too.
+    let small = e.doc.objects[0].clone();
+    for (key_, like) in [(vk::E, &small), (vk::K2, &was)] {
+        key(&mut e, vk::ALT, true);
+        tap(&mut e, key_);
+        key(&mut e, vk::ALT, false);
+        same_shape(like, &e.doc.objects[0]);
+    }
+    // LAlt+2 at another size: as round as made, for that size.
+    scale_by_e(&mut e, 40.0);
+    key(&mut e, vk::K2, true);
+    e.input(Input::Delta { dx: 0.0, dy: -30.0 });
+    e.now += 300;
+    key(&mut e, vk::K2, false);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::K2);
+    key(&mut e, vk::ALT, false);
+    assert!(same_shape(&was, &e.doc.objects[0]) > 1.2);
+    // A corner dragged with the aspect ratio locked, and a child going with it.
+    let mut e = ed();
+    rect(&mut e, 4.0);
+    let mut kid = e.doc.objects[0].clone();
+    kid.id = 50;
+    kid.parent = Some(e.doc.objects[0].id);
+    for (i, p) in kid.points.iter_mut().enumerate() {
+        p.id = 60 + i as u64;
+        p.x += 300.0;
+    }
+    e.doc.objects[0].lock_aspect = true;
+    e.doc.objects.push(kid);
+    let was = e.doc.objects.clone();
+    mv(&mut e, 600.0, 560.0);
+    key(&mut e, vk::ALT, true);
+    click(&mut e, Btn::L);
+    key(&mut e, vk::ALT, false);
+    btn(&mut e, Btn::L, true);
+    for _ in 0..6 {
+        e.input(Input::Delta { dx: 10.0, dy: 6.0 });
+    }
+    btn(&mut e, Btn::L, false);
+    for (a, b) in was.iter().zip(&e.doc.objects) {
+        assert!((same_shape(a, b) - 1.3).abs() < 1e-6, "{}", b.name);
+    }
+    // Free again: a corner dragged alone is no scaling, the roundness stays as many pixels.
+    e.doc.objects[0].lock_aspect = false;
+    let was = e.doc.objects[0].clone();
+    let c = was.points[2].p();
+    mv(&mut e, c.x, c.y);
+    btn(&mut e, Btn::L, true);
+    e.input(Input::Delta { dx: 30.0, dy: 0.0 });
+    btn(&mut e, Btn::L, false);
+    assert!(e.doc.objects[0].points[2].x > c.x + 20.0);
+    assert!(was.points.iter().zip(&e.doc.objects[0].points).all(|(a, b)| a.round == b.round));
+}
+
+// ------------------------------------------------------------------ vkC0+H: hidden points (#22)
+
+fn hide(e: &mut Editor) {
+    key(e, vk::OEM3, true);
+    tap(e, vk::H);
+    key(e, vk::OEM3, false);
+}
+
+#[test]
+fn vkc0_h_hides_the_selected_points_and_nothing_selects_them_until_it_brings_them_back() {
+    let mut e = ed();
+    rect(&mut e, 4.0);
+    let id = e.doc.objects[0].id;
+    let was = e.doc.objects[0].clone();
+    select_all(&mut e);
+    hide(&mut e);
+    assert!(matches!(e.ui, Ui::None), "not the align menu");
+    assert_eq!((e.hidden_count(), e.selected().len(), e.active()), (4, 0, None));
+    assert_eq!(e.doc.objects[0], was, "the drawing is the same");
+    // No mark, tick, hint or hover on its corner or its curve.
+    let c = was.points[2].p();
+    mv(&mut e, c.x, c.y);
+    assert_eq!(e.mark_size(&was, 2), 0.0);
+    assert!(e.near_points().is_empty() && e.grips().ticks.is_empty() && e.hint.is_none());
+    assert_eq!(e.cursor_shape(), CursorShape::Cross);
+    // Ctrl+A, Tab+A and a circle of batch mode find nothing.
+    select_all(&mut e);
+    assert!(e.selected().is_empty());
+    key(&mut e, vk::TAB, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::TAB, false);
+    assert!(e.selected().is_empty());
+    tap(&mut e, vk::C);
+    for k in [vk::A, vk::X, vk::S] {
+        tap(&mut e, k);
+    }
+    tap(&mut e, vk::C);
+    // X, Space+X and Space-drag there leave it alone.
+    tap(&mut e, vk::X);
+    key(&mut e, vk::SPACE, true);
+    tap(&mut e, vk::X);
+    key(&mut e, vk::SPACE, false);
+    key(&mut e, vk::SPACE, true);
+    mv(&mut e, c.x + 60.0, c.y);
+    key(&mut e, vk::SPACE, false);
+    assert_eq!(e.doc.objects, vec![was.clone()]);
+    // A line drawn from its corner is a new line.
+    mv(&mut e, c.x, c.y);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, c.x + 100.0, c.y + 50.0);
+    mv(&mut e, c.x + 200.0, c.y + 100.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    assert_eq!(e.doc.objects.len(), 2);
+    assert_eq!(e.doc.objects[0], was);
+    // Read back from its log: still hidden. (The line's end is selected: with nothing selected, all come back.)
+    let mut again = Editor::new(e.doc.clone(), e.history.ops.clone(), Config::default());
+    assert_eq!(again.hidden_count(), 4);
+    let ops = e.history.ops.len();
+    for e in [&mut e, &mut again] {
+        key(e, vk::ALT, true);
+        tap(e, vk::A);
+        key(e, vk::ALT, false);
+        mv(e, 1500.0, 900.0);
+        key(e, vk::ALT, true);
+        tap(e, vk::A);
+        key(e, vk::ALT, false);
+        hide(e);
+        assert_eq!(e.hidden_count(), 0);
+    }
+    assert_eq!(e.history.ops.len(), ops + 1);
+    assert_eq!(Editor::new(e.doc.clone(), e.history.ops.clone(), Config::default()).hidden_count(), 0);
+    mv(&mut e, c.x, c.y);
+    click(&mut e, Btn::L);
+    assert!(was.points.iter().any(|p| e.selected().contains(&p.id)) || e.doc.objects[1].points.iter().any(|p| e.selected().contains(&p.id)));
+    // Undo takes back the line, not the hiding.
+    key(&mut e, vk::CTRL, true);
+    tap(&mut e, vk::Z);
+    key(&mut e, vk::CTRL, false);
+    assert_eq!(e.doc.objects.iter().map(|o| o.id).collect::<Vec<_>>(), vec![id]);
+    // Nothing hidden, nothing selected: only a note.
+    key(&mut e, vk::ALT, true);
+    mv(&mut e, 1500.0, 900.0);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    let ops = e.history.ops.len();
+    hide(&mut e);
+    assert_eq!(e.history.ops.len(), ops);
+}
+
+#[test]
+fn an_object_with_some_points_hidden_keeps_the_others_in_use_and_moves_whole() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    // The two upper corners hidden, one after the other (they add up).
+    for x in [400.0, 600.0] {
+        mv(&mut e, x, 440.0);
+        key(&mut e, vk::ALT, true);
+        tap(&mut e, vk::A);
+        key(&mut e, vk::ALT, false);
+        assert_eq!(e.selected().len(), 1);
+        hide(&mut e);
+    }
+    assert_eq!(e.hidden_count(), 2);
+    let o = e.doc.objects[0].clone();
+    select_all(&mut e);
+    assert_eq!(e.selected(), &[o.points[2].id, o.points[3].id]);
+    // Tab+Y and Tab+Wheel up keep off them.
+    key(&mut e, vk::TAB, true);
+    wheel(&mut e, 1.0);
+    key(&mut e, vk::TAB, false);
+    assert_eq!(e.selected().len(), 2);
+    // The edge between them takes no point; one with a point in sight does.
+    mv(&mut e, 500.0, 440.0);
+    assert!(e.hint.is_none());
+    mv(&mut e, 600.0, 500.0);
+    assert!(e.hint.is_some());
+    // Space-drag moves the object whole.
+    mv(&mut e, 500.0, 700.0);
+    key(&mut e, vk::SPACE, true);
+    for k in 1..=10 {
+        mv(&mut e, 500.0, 700.0 + 5.0 * k as f64);
+    }
+    key(&mut e, vk::SPACE, false);
+    for (a, b) in o.points.iter().zip(&e.doc.objects[0].points) {
+        assert_eq!((b.x, b.y), (a.x, a.y + 50.0));
+    }
+    // A line's hidden end is not extended.
+    let mut e = ed();
+    bent_line(&mut e);
+    select_all(&mut e);
+    mv(&mut e, 500.0, 300.0);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    hide(&mut e);
+    mv(&mut e, 525.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 600.0, 300.0);
+    mv(&mut e, 700.0, 300.0);
+    btn(&mut e, Btn::L, false);
+    end_creating(&mut e);
+    assert_eq!(e.doc.objects.len(), 2, "a new line");
+}
+
+#[test]
+fn a_sticky_object_with_a_point_hidden_moves_whole_and_with_all_hidden_lets_the_pointer_through() {
+    let mut e = ed();
+    rect(&mut e, 0.0);
+    e.doc.objects[0].sticky = true;
+    let o = e.doc.objects[0].clone();
+    mv(&mut e, 400.0, 440.0);
+    key(&mut e, vk::ALT, true);
+    tap(&mut e, vk::A);
+    key(&mut e, vk::ALT, false);
+    hide(&mut e);
+    mv(&mut e, 500.0, 500.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 520.0, 500.0);
+    mv(&mut e, 550.0, 500.0);
+    btn(&mut e, Btn::L, false);
+    let dx = e.doc.objects[0].points[0].x - o.points[0].x;
+    assert!(dx > 20.0);
+    assert!(o.points.iter().zip(&e.doc.objects[0].points).all(|(a, b)| (b.x - a.x - dx).abs() < 1e-9 && a.y == b.y));
+    assert!(!e.sticky_rects(4.0).is_empty());
+    select_all(&mut e);
+    hide(&mut e);
+    assert_eq!(e.hidden_count(), 4);
+    assert!(e.sticky_rects(4.0).is_empty());
 }

@@ -256,12 +256,13 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | 4 | Corners: the selected points switch between free and even (all even when one was free; one operation). Free: each side of a point rounds by its own length (a rectangle at curvature 1 is its ellipse). Even: both sides by the shorter one, so round corners look alike however long the sides are (a rectangle at curvature 1 is a stadium). New D and S shapes start even, everything else free (F4 can change that). With LButton held (points pressed, dragged, extended or inserted) or while drawing: the same, inside that operation |
 | 2 (hold) | Thickness (1 to 30) |
 | r (hold) / Tab+r | Rotate around their centre / around the active point (±180°, up = counterclockwise) |
-| e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3) |
+| e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3). An object scaled whole keeps its shape (2026-12-27): its corners' roundness scales with it, here and wherever else an object is scaled (the wheel's E, a corner with the aspect ratio locked, with its parent, LAlt+E, Fit to screen); held to X or Y, each corner keeps the roundness its bar shows. Its thickness stays |
 | vkC0+1 / vkC0+2 | The active point's curvature / thickness to all selected points |
 | 3 | The colour panel, for the objects with a selected point (changes at once): a Line column (H, S, V, A sliders and fields, an eyedropper, DEFAULT: the kind's default colour) and, when one of them is a closed shape, an Inside column to its right (the same for the colour inside closed shapes; it starts see-through, alpha 0; alpha 0 again: nothing). S, V and A locked at 80, 80, 100 until the padlock is clicked (the inside's alpha is never locked; a new inside hue from see-through makes it opaque); the padlock stays as you leave it. The inside is drawn under the line, in every look (F5, F6 too) |
 | Eyedropper (the pipette in a column) | The panel hides; a loupe beside the pointer shows the 15 x 15 pixels round it, the middle one framed, its colour written; a click takes that pixel's colour (the screen as you see it, drawings included); the arrow keys move the pointer one pixel; Esc or RButton: back to the panel |
 | vkC0+3 | The active object's colour to the objects with a selected point |
 | vkC0+C | The colour under the pointer copied as text (its HSV unless F6 says RGB, HEX or HSL; see the tips bar above) |
+| vkC0+H | The selected points hidden (2026-12-27): their curves stay, but they show no marks, handles or ticks, nothing selects or deletes them (Ctrl+A, batch mode, a drag of X...), a line is not extended from a hidden end, and no point goes on (nor is a segment deleted) between two hidden ones. An object with every point hidden is out of the way: a press on it draws, Space-drag and Tab+A pass it by, a sticky one lets the pointer through; the menu inside a closed one still opens. With some hidden, what moves the whole object still moves them all. Pressed with no point selected: all hidden points back. No step of undo; kept in the drawdoo's log (a `file` operation with `hidden_points`), so it lasts over a restart |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
@@ -499,7 +500,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (175 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (182 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```

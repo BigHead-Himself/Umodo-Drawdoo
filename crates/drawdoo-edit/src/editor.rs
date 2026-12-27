@@ -441,7 +441,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("F2+D / F2+S", "D / S grow from a corner and Space+D / Space+S from the centre (again: back)"),
     ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
-    ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
+    ("Q (drag)", "A free-hand line (smoothed and fitted to few points as you draw)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
     ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idex, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
@@ -493,6 +493,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Tab+Mmouse", "Select every point of each object that has a selected point"),
     ("Tab+Wheel", "Up: also select the neighbours of the selected points; down: drop the selected points at the selection's edges"),
     ("Tab+Y", "In the objects with a selected point: the selected points unselected and the others selected"),
+    ("vkc0+H", "Hide the selected points: their curves stay, but nothing selects them, extends from them or puts a point between two of them (an object with every point hidden can be drawn over as if it were not there). With no point selected: all hidden points back"),
     ("#", "Deleting"),
     ("X or Delete (drag)", "Delete the selected points, or, on an unselected point, only that point; dragging deletes every point crossed (an object may split)"),
     ("Mmouse (drag)", "Same as above."),
@@ -1231,6 +1232,11 @@ pub struct Editor {
     pub idex_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
     followers: HashSet<Id>,
+    /// Per object the gesture under way scales: what its corners' roundness goes by (`scale_rounds`).
+    rounds: HashMap<Id, Rounds>,
+    /// vkC0+H: the points hidden (no marks, handles or ticks; nothing selects them); their curves show. Kept in
+    /// the drawdoo's log.
+    hidden: HashSet<Id>,
     /// LWin tapped: the handles of the points near the pointer show (LWin held: while it is held).
     pub show_handles: bool,
     /// LWin is down: since when, and whether a click or the wheel used it (then it is no tap).
@@ -1362,6 +1368,8 @@ impl Editor {
             draw_points: false,
             idex_name: String::new(),
             followers: HashSet::new(),
+            rounds: HashMap::new(),
+            hidden: HashSet::new(),
             show_handles: false,
             lwin: None,
             sel_ticks: Vec::new(),
@@ -1385,13 +1393,18 @@ impl Editor {
         self.sel_set.clear();
         self.active = None;
         self.targets.clear();
+        self.hidden.clear();
         self.load_targets();
         self.all_changed();
     }
 
-    /// The targets recorded in the log ("targets" operations), latest per object.
+    /// The targets recorded in the log ("targets" operations), latest per object, and the points hidden (vkC0+H),
+    /// as last logged.
     fn load_targets(&mut self) {
         for op in &self.history.ops {
+            if let Some(ids) = op.data.as_ref().and_then(|d| d.get("hidden_points")).and_then(|x| x.as_array()) {
+                self.hidden = ids.iter().filter_map(|x| x.as_u64()).collect();
+            }
             if op.action == "targets" {
                 if let Some(d) = &op.data {
                     if let (Some(id), Some(t)) = (d.get("object").and_then(|x| x.as_u64()), d.get("targets")) {
@@ -1460,6 +1473,9 @@ impl Editor {
             return 0.0;
         }
         let p = &o.points[i];
+        if self.hidden.contains(&p.id) {
+            return 0.0;
+        }
         if self.sel_set.contains(&p.id) {
             return self.sz(16.0);
         }
@@ -1881,6 +1897,8 @@ impl Editor {
         }
         if !self.sel.is_empty() {
             c |= SEL;
+        } else if self.hidden_count() > 0 {
+            c |= HIDDEN;
         }
         if !self.sel_ticks.is_empty() {
             c |= TICKS;
@@ -2109,14 +2127,18 @@ impl Editor {
         }
     }
 
+    /// (Hidden points are never selected: here and in `select_add`.)
     fn select_only(&mut self, pts: &[Id], active: Option<Id>) {
-        self.sel = pts.to_vec();
-        self.sel_set = pts.iter().copied().collect();
-        self.active = active.or_else(|| pts.last().copied());
+        self.sel = pts.iter().copied().filter(|p| !self.hidden.contains(p)).collect();
+        self.sel_set = self.sel.iter().copied().collect();
+        self.active = active.filter(|a| !self.hidden.contains(a)).or_else(|| self.sel.last().copied());
         self.sel_changed();
     }
 
     fn select_add(&mut self, pt: Id, make_active: bool) {
+        if self.hidden.contains(&pt) {
+            return;
+        }
         if self.sel_set.insert(pt) {
             self.sel.push(pt);
         }
@@ -2236,6 +2258,7 @@ impl Editor {
     fn begin_edit(&mut self) {
         self.snap = Some(self.doc.objects.clone());
         self.followers.clear();
+        self.rounds.clear();
     }
 
     /// Puts everything back as it was when the gesture began.
@@ -2408,7 +2431,7 @@ impl Editor {
         let ext = self.sz(self.cfg.extend_zone);
         let cz = self.sz(self.cfg.curve_zone);
         for o in self.doc.objects.iter().rev() {
-            if self.muted(o) {
+            if self.out_of_reach(o) {
                 continue;
             }
             let Some(g) = self.geo.get(&o.id) else { continue };
@@ -2421,7 +2444,7 @@ impl Editor {
             }
             for (i, pt) in o.points.iter().enumerate() {
                 let d = pt.p().dist(p);
-                if d <= self.sel_radius(o, i) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                if d <= self.sel_radius(o, i) && !self.hidden.contains(&pt.id) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                     best = Some((d, Hit::Point { obj: o.id, pt: pt.id }));
                 }
             }
@@ -2439,7 +2462,7 @@ impl Editor {
             let n = o.points.len();
             for (i, at_start) in [(0, true), (n - 1, false)] {
                 let d = o.points[i].p().dist(p);
-                if d <= ext && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                if d <= ext && !self.hidden.contains(&o.points[i].id) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                     best = Some((d, Hit::Extend { obj: o.id, at_start, at: o.points[i].p() }));
                 }
                 if n == 1 {
@@ -2464,6 +2487,12 @@ impl Editor {
                 let s = &g.samples;
                 let k = (j + 1) % s.len();
                 let at = s[j].p.lerp(s[k].p, t);
+                // No point goes between two hidden ones, nor right at a hidden one.
+                let e = s[k].edge;
+                let at_hidden = [e, (e + 1) % o.points.len()].iter().any(|&i| self.hidden.contains(&o.points[i].id) && o.points[i].p().dist(at) <= self.sel_radius(o, i));
+                if at_hidden || self.edge_hidden(o, e) {
+                    continue;
+                }
                 best = Some((d, Hit::Curve { obj: o.id, edge: s[k].edge, at }));
             }
         }
@@ -2480,7 +2509,7 @@ impl Editor {
             .objects
             .iter()
             .rev()
-            .filter(|o| o.is_sticky() && !self.muted(o))
+            .filter(|o| o.is_sticky() && !self.out_of_reach(o))
             .find(|o| {
                 self.geo.get(&o.id).is_some_and(|g| {
                     if o.is_closed_shape() {
@@ -2501,8 +2530,8 @@ impl Editor {
         self.prepare();
         let m = margin;
         let mut out: Vec<[f64; 4]> = Vec::new();
-        for o in self.doc.objects.iter().filter(|o| o.is_sticky() && !self.muted(o)) {
-            for q in &o.points {
+        for o in self.doc.objects.iter().filter(|o| o.is_sticky() && !self.out_of_reach(o)) {
+            for q in o.points.iter().filter(|q| !self.hidden.contains(&q.id)) {
                 out.push([q.x - m, q.y - m, q.x + m, q.y + m]);
             }
             let Some(g) = self.geo.get(&o.id) else { continue };
@@ -2612,6 +2641,7 @@ impl Editor {
             self.fix_aspect();
             self.fix_pictures();
             self.follow_parents();
+            self.scale_rounds();
         }
         if self.points_hidden() != hidden {
             // Drawing began or ended: the points and handles go or come back at once.
@@ -3695,6 +3725,7 @@ impl Editor {
                 L::K2 => self.copy_from_active("roundness"),
                 L::K3 => self.copy_from_active("thickness"),
                 L::K4 => self.copy_from_active("colour"),
+                _ if m == Main::Key(vk::H) => self.hide_points(),
                 _ => {}
             }
             return;
@@ -3974,7 +4005,8 @@ impl Editor {
             let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|q| q.id).collect()).unwrap_or_default();
             self.select_only(&pts, pts.last().copied());
             self.pin_grip = true;
-            self.begin_move(m, p, None);
+            // Whole, the points hidden (vkC0+H) too.
+            self.begin_move_of(&pts, m, p, None);
             return;
         }
         match self.hit(p, true) {
@@ -3987,8 +4019,13 @@ impl Editor {
     /// Drags the selected points; `from_pt`: the drag began on this point, and
     /// the pointer stays on its centre.
     fn begin_move(&mut self, m: Main, start: V, from_pt: Option<Id>) {
+        let sel = self.sel.clone();
+        self.begin_move_of(&sel, m, start, from_pt);
+    }
+
+    fn begin_move_of(&mut self, ids: &[Id], m: Main, start: V, from_pt: Option<Id>) {
         self.begin_edit();
-        let pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
+        let pts: Vec<(Id, V)> = ids.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let objs: Vec<Id> = {
             let mut o: Vec<Id> = pts.iter().filter_map(|(id, _)| self.owner(*id)).collect();
             o.dedup();
@@ -4017,7 +4054,7 @@ impl Editor {
         self.prepare();
         let mut best: Option<(f64, Id)> = None;
         for o in self.doc.objects.iter().rev() {
-            if self.muted(o) {
+            if self.out_of_reach(o) {
                 continue;
             }
             // Its box first: an object whose box is further than the best distance so far cannot win.
@@ -4046,7 +4083,7 @@ impl Editor {
         let Some(id) = self.nearest_object(at) else { return };
         let Some(o) = self.doc.get(id) else { return };
         let pts: Vec<Id> = o.points.iter().map(|p| p.id).collect();
-        let act = o.points.iter().min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+        let act = o.points.iter().filter(|p| !self.hidden.contains(&p.id)).min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
         self.select_only(&pts, act);
     }
 
@@ -4375,13 +4412,68 @@ impl Editor {
             self.toast("Select points first: Tab+Y swaps the selected and unselected points of their objects", 1600);
             return;
         }
-        let pts: Vec<Id> = objs.iter().filter_map(|id| self.doc.get(*id)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|id| !self.sel_set.contains(id)).collect();
+        let pts: Vec<Id> = objs.iter().filter_map(|id| self.doc.get(*id)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|id| !self.sel_set.contains(id) && !self.hidden.contains(id)).collect();
         // The active point: the newly selected one nearest the old active one.
         let at = self.active.and_then(|a| self.point(a)).map(|p| p.p());
         let active = at.and_then(|a| pts.iter().copied().filter_map(|id| self.point(id).map(|p| (id, p.p().dist(a)))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0));
         let n = pts.len();
         self.select_only(&pts, active);
         self.toast(format!("Selection swapped: {n} point{} selected", if n == 1 { "" } else { "s" }), 1200);
+    }
+
+    /// vkC0+H: the selected points hidden: no marks, handles or ticks, and nothing selects them or takes hold of a
+    /// curve between two of them; the curves show as before. With no point selected: all hidden ones back.
+    /// Nothing of the drawing changes, so it is no step of undo; it is logged, so it lasts.
+    fn hide_points(&mut self) {
+        let pts = std::mem::take(&mut self.sel);
+        let note = if pts.is_empty() {
+            let n = self.hidden_count();
+            self.hidden.clear();
+            if n == 0 {
+                self.toast("Select points first: vkC0+H hides them (their curves stay), and with none selected brings them back", 2200);
+                return;
+            }
+            format!("showed {n} hidden point{}", if n == 1 { "" } else { "s" })
+        } else {
+            let objs = self.owners_of(&pts);
+            let n = pts.len();
+            self.hidden.extend(pts);
+            // Points deleted for good need no keeping.
+            let live: HashSet<Id> = self.doc.objects.iter().flat_map(|o| o.points.iter().map(|p| p.id)).collect();
+            self.hidden.retain(|p| live.contains(p));
+            format!("hid {n} point{} of {}", if n == 1 { "" } else { "s" }, self.names(&objs))
+        };
+        self.select_only(&[], None);
+        let mut ids: Vec<Id> = self.hidden.iter().copied().collect();
+        ids.sort_unstable();
+        let op = Op { seq: 0, t: self.now, action: "file".into(), note: note.clone(), changes: Vec::new(), order: None, path: Vec::new(), of: None, data: Some(json!({"hidden_points": ids})) };
+        self.history.push(&mut self.doc, op);
+        self.effects.push(Effect::Saved);
+        self.toast(if ids.is_empty() { note } else { format!("{note} (vkC0+H with nothing selected: back)") }, 1800);
+        self.base_changed();
+        let c = self.cursor;
+        self.update_hover(c);
+        self.dirty = true;
+    }
+
+    /// How many points of the drawing are hidden (vkC0+H).
+    pub fn hidden_count(&self) -> usize {
+        if self.hidden.is_empty() {
+            return 0;
+        }
+        self.doc.objects.iter().flat_map(|o| o.points.iter()).filter(|p| self.hidden.contains(&p.id)).count()
+    }
+
+    /// Whether Drawdoo acts as if the object were not there: a picture that is not selectable, or every point
+    /// hidden (vkC0+H).
+    fn out_of_reach(&self, o: &Object) -> bool {
+        self.muted(o) || (!self.hidden.is_empty() && !o.points.is_empty() && o.points.iter().all(|p| self.hidden.contains(&p.id)))
+    }
+
+    /// Whether both points of edge `e` are hidden (vkC0+H): no point goes on it and it is not deleted.
+    fn edge_hidden(&self, o: &Object, e: usize) -> bool {
+        let n = o.points.len();
+        !self.hidden.is_empty() && n > 0 && [e % n, (e + 1) % n].iter().all(|&i| self.hidden.contains(&o.points[i].id))
     }
 
     /// Tab+H: points and handles shown while an object is being drawn, or not (they always show otherwise).
@@ -4410,6 +4502,9 @@ impl Editor {
             let (d, j, t) = geom::nearest_on(&g.samples, p, o.is_closed_shape());
             if d <= cz && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                 let k = (j + 1) % g.samples.len();
+                if self.edge_hidden(o, g.samples[k].edge) {
+                    continue;
+                }
                 best = Some((d, Hit::Curve { obj: o.id, edge: g.samples[k].edge, at: g.samples[j].p.lerp(g.samples[k].p, t) }));
             }
         }
@@ -5022,7 +5117,7 @@ impl Editor {
                 continue;
             }
             for (i, p) in o.points.iter().enumerate() {
-                if geom::dist_to_seg(p.p(), a, b).0 <= self.sel_radius(o, i) {
+                if geom::dist_to_seg(p.p(), a, b).0 <= self.sel_radius(o, i) && !self.hidden.contains(&p.id) {
                     out.push(p.id);
                 }
             }
@@ -5048,7 +5143,7 @@ impl Editor {
             let count = if o.is_closed_shape() { n } else { n - 1 };
             for j in 0..count {
                 let k = (j + 1) % n;
-                if geom::seg_seg_dist(s[j].p, s[k].p, a, b) <= cz {
+                if geom::seg_seg_dist(s[j].p, s[k].p, a, b) <= cz && !self.edge_hidden(o, s[k].edge) {
                     out.push((o.id, s[k].edge));
                 }
             }
@@ -5168,7 +5263,7 @@ impl Editor {
             }
             BatchAct::DeletePoints | BatchAct::Dissolve => {
                 let snap = self.snap.clone().unwrap_or_default();
-                let under: Vec<Id> = snap.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
+                let under: Vec<Id> = snap.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r && !self.hidden.contains(&p.id)).map(|p| p.id).collect();
                 let mut grew = false;
                 if let Gesture::Batch { pts, .. } = &mut self.gesture {
                     for id in under {
@@ -5195,7 +5290,7 @@ impl Editor {
                     let count = if o.is_closed_shape() { n } else { n - 1 };
                     for j in 0..count {
                         let k = (j + 1) % n;
-                        if geom::dist_to_seg(c, s[j].p, s[k].p).0 <= r {
+                        if geom::dist_to_seg(c, s[j].p, s[k].p).0 <= r && !self.edge_hidden(o, s[k].edge) {
                             found.push((o.id, s[k].edge));
                         }
                     }
@@ -5410,7 +5505,7 @@ impl Editor {
     // ------------------------------------------------------------------ selection
 
     fn select_all(&mut self) {
-        let all: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter().map(|p| p.id)).collect();
+        let all: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|p| !self.hidden.contains(p)).collect();
         let act = self.active.filter(|a| all.contains(a)).or(all.last().copied());
         self.select_only(&all, act);
     }
@@ -5495,6 +5590,7 @@ impl Editor {
                     self.fix_pictures();
                 }
                 self.follow_parents();
+                self.scale_rounds();
                 let changed: Vec<Id> = self.doc.objects.iter().map(|o| o.id).collect();
                 for id in changed {
                     self.touched(id);
@@ -6571,6 +6667,62 @@ impl Editor {
             self.followers.insert(id);
             self.touched(id);
             self.add_dynamic(id);
+        }
+    }
+
+    /// An object scaled whole (E, the wheel's E, a corner of one with its aspect ratio locked, with its parent, back
+    /// to its size as made, fitted to the screen) stays the same object: its corners' roundness, kept in pixels,
+    /// scales with it. Worked out from how it was when the gesture began, or when its roundness was last changed
+    /// within it. Points moved in any other way leave the roundness as it is.
+    fn scale_rounds(&mut self) {
+        let busy = self.busy();
+        let rounded = |o: &Object| o.points.iter().any(|p| p.round != [0.0; 2]);
+        let ids: Vec<Id> = self.doc.objects.iter().filter(|o| (!busy || self.dynamic.contains(&o.id)) && (rounded(o) || self.rounds.contains_key(&o.id))).map(|o| o.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(snap) = self.snap.as_ref() else { return };
+        // E held to X or Y: the objects with every point in it.
+        let axis: Option<HashSet<Id>> = match &self.gesture {
+            Gesture::Popup { bar, .. } if bar.kind == BarKind::Scale && bar.scale_axis().is_some() => Some(bar.pts.iter().map(|p| p.0).collect()),
+            _ => None,
+        };
+        let same = |a: &[GPt], b: &[GPt]| a.iter().zip(b).all(|(x, y)| x.round == y.round && x.even == y.even);
+        let mut set: Vec<(Id, Vec<[f64; 2]>)> = Vec::new();
+        for id in ids {
+            let (Some(b), Some(o)) = (snap.iter().find(|x| x.id == id), self.doc.get(id)) else { continue };
+            if b.points.len() != o.points.len() {
+                self.rounds.remove(&id);
+                continue;
+            }
+            let mut g = o.gpts();
+            let r = self.rounds.entry(id).or_insert_with(|| Rounds { from: b.gpts(), last: b.gpts() });
+            if !same(&r.last, &g) {
+                // Its roundness changed meanwhile, at the size it had then.
+                r.from = r.last.iter().zip(&g).map(|(l, n)| GPt { p: l.p, ..*n }).collect();
+            }
+            let whole = self.exact_edit || axis.as_ref().is_some_and(|a| o.points.iter().all(|p| a.contains(&p.id))) || Similarity::scale_of(&r.from, &g).is_some();
+            let want: Vec<[f64; 2]> = if whole { geom::scaled_rounds(&r.from, &g, o.is_closed_shape()) } else { r.from.iter().map(|q| q.round).collect() };
+            if g.iter().zip(&want).any(|(q, w)| q.round != *w) {
+                set.push((id, want.clone()));
+            }
+            for (q, w) in g.iter_mut().zip(want) {
+                q.round = w;
+            }
+            r.last = g;
+        }
+        let now = self.now;
+        for (id, rounds) in set {
+            if let Some(o) = self.doc.get_mut(id) {
+                for (p, r) in o.points.iter_mut().zip(rounds) {
+                    if p.round != r {
+                        p.round = r;
+                        p.modified = now;
+                    }
+                }
+                o.modified = now;
+            }
+            self.touched(id);
         }
     }
 
@@ -7960,6 +8112,14 @@ impl Editor {
     }
 }
 
+/// What the roundness of an object being scaled goes by (`Editor::scale_rounds`): its points as they were when
+/// the gesture began or its roundness last changed, and as they were left after the last step.
+#[derive(Clone, Debug)]
+struct Rounds {
+    from: Vec<GPt>,
+    last: Vec<GPt>,
+}
+
 /// How a parent changed during a gesture, to move its children the same way: a move, turn and scale
 /// (when its points all moved so), else the move of its centre.
 #[derive(Clone, Copy, Debug)]
@@ -7983,28 +8143,44 @@ impl Similarity {
             let b = if o.points.len() >= 2 { make_geo(o, scale).bbox } else { o.point_bounds() };
             v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         };
-        let n = before.points.len();
-        if n >= 1 && n == after.points.len() {
-            let s: Vec<V> = before.points.iter().map(|p| p.p()).collect();
-            let c: Vec<V> = after.points.iter().map(|p| p.p()).collect();
-            let cs = s.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
-            let cc = c.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
-            let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
-            for (a, b) in s.iter().zip(&c) {
-                let (a, b) = (*a - cs, *b - cc);
-                dot += a.dot(b);
-                cross += a.cross(b);
-                norm += a.dot(a);
-            }
-            let (angle, k) = if norm > 1e-9 { (cross.atan2(dot), (dot * dot + cross * cross).sqrt() / norm) } else { (0.0, 1.0) };
-            let t = Similarity { from: cs, to: cc, angle, k };
-            let worst = s.iter().zip(&c).map(|(a, b)| t.apply(*a).dist(*b)).fold(0.0, f64::max);
+        let places = |o: &Object| -> Vec<V> { o.points.iter().map(|p| p.p()).collect() };
+        if let Some((t, worst)) = Similarity::fitted(&places(before), &places(after)) {
             if worst <= 0.5 {
                 return t;
             }
         }
         let (a, b) = (centre(before), centre(after));
         Similarity { from: a, to: b, angle: 0.0, k: 1.0 }
+    }
+
+    /// The move, turn and scale that best takes the places `s` to `c` (least squares), and how far off the worst
+    /// one is then.
+    fn fitted(s: &[V], c: &[V]) -> Option<(Similarity, f64)> {
+        let n = s.len();
+        if n == 0 || n != c.len() {
+            return None;
+        }
+        let cs = s.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+        let cc = c.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+        let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
+        for (a, b) in s.iter().zip(c) {
+            let (a, b) = (*a - cs, *b - cc);
+            dot += a.dot(b);
+            cross += a.cross(b);
+            norm += a.dot(a);
+        }
+        let (angle, k) = if norm > 1e-9 { (cross.atan2(dot), (dot * dot + cross * cross).sqrt() / norm) } else { (0.0, 1.0) };
+        let t = Similarity { from: cs, to: cc, angle, k };
+        let worst = s.iter().zip(c).map(|(a, b)| t.apply(*a).dist(*b)).fold(0.0, f64::max);
+        Some((t, worst))
+    }
+
+    /// The scale when the points were scaled as one (moved and turned too, perhaps) and nothing else; None when
+    /// they were only moved or turned, or the shape changed.
+    fn scale_of(before: &[GPt], after: &[GPt]) -> Option<f64> {
+        let places = |g: &[GPt]| -> Vec<V> { g.iter().map(|q| q.p).collect() };
+        let (t, worst) = Similarity::fitted(&places(before), &places(after))?;
+        (worst <= 1e-6 && (t.k - 1.0).abs() > 1e-9).then_some(t.k)
     }
 }
 
@@ -8256,7 +8432,7 @@ impl Editor {
                 for (i, q) in o.points.iter().enumerate() {
                     // Within 70 px of the point or of one of its handles' tips.
                     let close = q.p().dist(c).min(hs[i].0.dist(c)).min(hs[i].1.dist(c)) <= near;
-                    if arcs[i].is_some() || !(mine == Some(q.id) || (showing && close)) {
+                    if arcs[i].is_some() || self.hidden.contains(&q.id) || !(mine == Some(q.id) || (showing && close)) {
                         continue;
                     }
                     let prev = if i > 0 { Some(i - 1) } else if closed { Some(n - 1) } else { None };
@@ -8280,7 +8456,7 @@ impl Editor {
             if g.iter().any(|q| q.round != [0.0; 2]) {
                 for t in geom::ticks(&g, closed) {
                     let q = &o.points[t.i];
-                    if t.at.dist(q.p()) < short {
+                    if t.at.dist(q.p()) < short || self.hidden.contains(&q.id) {
                         continue;
                     }
                     let selected = self.sel_ticks.contains(&(q.id, t.side));
@@ -8791,8 +8967,12 @@ impl Editor {
                         }
                     }
                     vk::K2 => {
-                        for (p, q) in o.points.iter_mut().zip(&b.points) {
-                            p.round = q.round;
+                        // As made, for the size it has now.
+                        let made: Vec<GPt> = b.points.iter().map(|p| p.gpt()).collect();
+                        let now_even: Vec<GPt> = o.points.iter().zip(&b.points).map(|(p, q)| GPt { even: q.even, ..p.gpt() }).collect();
+                        let rounds = geom::scaled_rounds(&made, &now_even, o.is_closed_shape());
+                        for ((p, q), r) in o.points.iter_mut().zip(&b.points).zip(rounds) {
+                            p.round = r;
                             p.even = q.even;
                             p.modified = now;
                         }

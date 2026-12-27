@@ -334,16 +334,16 @@ pub fn set_text(on: bool) {
 
 /// The keys Drawdoo has a use for (`editor::vk`): Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space,
 /// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F K N O P Q R S T U V W X Y Z (the menus take
-/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0. (H only with Tab
-/// held, M only with Space: `with_leading`.)
+/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0. (H only with Tab or
+/// vkC0 held, M only with Space: `with_leading`.)
 pub fn used(vk: u16) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x49 | 0x4B | 0x47 | 0x4E..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
 }
 
-/// H is Drawdoo's only while it holds Tab (Tab+H), M while it holds Space (Space+M, the mirror menu); alone they go
-/// on to the program in front.
+/// H is Drawdoo's only while it holds Tab (Tab+H) or vkC0 (vkC0+H), M while it holds Space (Space+M, the mirror
+/// menu); alone they go on to the program in front.
 fn with_leading(s: &State, vk: u16) -> bool {
-    (vk == 0x48 && s.swallowed.contains(&0x09)) || (vk == 0x4D && s.swallowed.contains(&0x20))
+    (vk == 0x48 && (s.swallowed.contains(&0x09) || s.swallowed.contains(&0xC0))) || (vk == 0x4D && s.swallowed.contains(&0x20))
 }
 
 /// While on (and active), pointer moves are swallowed and handed over as distances.
@@ -824,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn h_is_taken_only_while_tab_is_held() {
+    fn h_is_taken_only_while_tab_or_vkc0_is_held() {
         const TAB: u16 = 0x09;
         const H: u16 = 0x48;
         ACTIVE.store(true, SeqCst);
@@ -834,6 +834,8 @@ mod tests {
         // Tab let go first: H's repeats and its going up are still taken (its going down was).
         assert!(key(TAB, false) && key(H, true) && key(H, false));
         assert!(!key(H, true) && !key(H, false));
+        // vkC0+H too.
+        assert!(key(0xC0, true) && key(H, true) && key(H, false) && key(0xC0, false));
         // CapsLock held (CapsLock & h): both go on.
         key(0x14, true);
         assert!(!key(TAB, true) && !key(H, true));

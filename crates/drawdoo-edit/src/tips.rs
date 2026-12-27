@@ -100,6 +100,8 @@ pub mod ctx {
     pub const DEFAULTS: u64 = 1 << 32;
     /// F1's magnifier is on.
     pub const MAGNIFIER: u64 = 1 << 33;
+    /// Points are hidden (vkC0+H) and none is selected.
+    pub const HIDDEN: u64 = 1 << 34;
     /// Where the pointer is (and the cheat sheet shown): their tips come first.
     pub const UNDER: u64 = ON_POINT | ON_END | ON_CURVE | ON_HANDLE | ON_TICK | CHEAT;
     /// The general ones; between both, what is selected or shown (`SEL`, `TICKS`, `HANDLES`) a little ahead.
@@ -208,6 +210,8 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (SEL, "vkC0", '-', "The align menu", 36),
     (SEL, "Tab+Y", '-', "Swap the selected and unselected points", 36),
     (SEL, "Space+C", '-', "A comment for the active point's object", 36),
+    (SEL, "vkC0+H", '-', "Hide the selected points (their curves stay)", 35),
+    (HIDDEN, "vkC0+H", '-', "Bring the hidden points back", 60),
     (SEL, "Tab+Mmouse", 'Q', "Select all of their objects", 34),
     (SEL, "LWin+Lmouse", 'Q', "Align the selected points' handles", 34),
     (SEL, "LWin+Rmouse", 'Q', "Make the selected points sharp", 34),

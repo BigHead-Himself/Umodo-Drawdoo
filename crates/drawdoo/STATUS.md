@@ -792,3 +792,25 @@ Decisions (mine):
 
 Tests: both crates' (51 + 87 + 26 + 11), and replays of a real line, short marks, a straight line, a spiral and a zigzag in
 all three looks, next to the build before. Not tried by hand.
+
+## Twenty-first round (2026-12-27, gh-i, branch scaled-roundness-hidden-points): issues #21, #22
+
+The request: scaling an object keeps it the same object (its roundness did not scale with it); vkC0+H hides the selected
+points and makes them unselectable, their curves staying, and with none selected brings all hidden ones back.
+
+Done (README, E and vkC0+H; `Editor::scale_rounds`, `geom::scaled_rounds`; `Editor::hide_points`, `out_of_reach`,
+`edge_hidden`):
+- Roundness is kept in pixels, so an object scaled up came out sharper and one scaled down rounder, up to an ellipse. It is
+  now set after every step that scales an object whole, from how the object was when the gesture began.
+- Hidden points are a list of ids in the editor, logged with each vkC0+H. The hooks take H while they hold vkC0.
+
+Decisions (mine):
+- Held to X or Y, a corner keeps its share of its sides (the bar's value): even corners stay even, a stadium a stadium.
+- Only an object scaled whole: some of its points spread or dragged leave its roundness as many pixels as before.
+- LAlt+2 (the roundness as made) is for the size the object has now.
+- The thickness does not scale, as before.
+- A curve between two hidden points is out of reach too, and an object with all of them hidden is as if it were not there:
+  otherwise a press near it would still put a point on it instead of drawing.
+
+Tests: both crates' (51 + 87 + 33 + 11; the four new ones of scaling fail without the change), and a replay next to the
+build before: a rectangle, a stadium and a free line scaled up and down, hidden and brought back. Not tried by hand.
