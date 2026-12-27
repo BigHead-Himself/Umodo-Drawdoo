@@ -243,7 +243,7 @@ At the bar's right end (2026-12-26; the tips keep left of it):
 | D | A rectangle growing from its centre (rounded corners, even ones by default); wheel: rounder, all the way to a stadium (with free corners, 4: to an ellipse) |
 | S | A square growing from its centre, as round as the last square (even corners); wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
-| Q | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
+| Q | Free-hand: drag; the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1. This happens while you draw (2026-12-27): behind the pointer the line is already the finished one and stays as it is; only its last stretch (mostly 100 to 350 px) still follows the pointer, and is fitted on letting go. Its first point is thin from the start |
 
 **Changing what is selected** (held popups: the bar follows the pointer sideways, letting go keeps the value, Esc puts
 it back; the wheel moves along the bar; several different values show "Various" and all move by the same amount: the
@@ -499,7 +499,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (152 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (175 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```

@@ -758,3 +758,37 @@ while they hold Space; M alone still goes on to the program in front, as H does 
 It was the only such key: `every_key_in_the_tips_is_taken` presses every key and combination of the tips bar (CapsLock's
 and LWin's apart) and checks that the hooks take it; without the mend it fails at Space+M. Tests: both crates'
 (45 + 87 + 25 + 11).
+
+## Twentieth round (2026-12-27, gh-i, branch free-lines-while-drawing, on space-m-mirror-menu): free lines; issues #18, #19, #20
+
+The request: speed up the free-hand smoothing, changing nothing else, and apply it while drawing to the points that are
+finished; scribbles must not slide around while a free line is drawn; a free line's first point thin before it is
+finished.
+
+Done (README, Q; `drawdoo_edit::freehand`, which replaces `geom::fit_freehand`; `Editor::preview` gives an object and its
+curve; `scribble::strokes` for free lines):
+- The steps and settings are the old ones (a sample every 1.5 px, tremor, corners, wobble, a point where the curve strays
+  most until it is within 4 px). New: each part is worked out once, as soon as what follows can't change it. A point is
+  placed for good once another one follows it, so a line's points can differ a little from what the old fit chose. A new
+  point only has the four edges beside it measured again, not the whole line.
+- Scribbles: a free line's strokes are placed by their distance from its start, not by their share of its length, and they
+  go by its middle points' thickness, not by the mean of the whole. The line being drawn has the id it will get, so its
+  strokes (and the glitch look's pixels) are the finished line's already.
+
+Measured on the 81 free lines in the history (8 to 2,811 px, their pointer's way kept there), old against new:
+- letting go: 2,940 ms -> 6 ms for all of them, the longest line 799 ms -> under 0.3 ms; the work while drawing is 2.6 ms
+  per line, spread over it;
+- points 962 -> 809 (two lines with loops had over 100 each, now 30 and 13; the other 79: 745 -> 766); distance from the
+  pointer's way 1.04 -> 1.02 px on average, 5.99 -> 5.74 px at most;
+- what is shown as done never moved, and is exactly the finished line; the part that still follows the pointer is 178 px
+  long in the median, under 338 px 95 times of 100 (longer on nearly straight lines);
+- scribbles, from one picture to the next: 82 % of their parts moved by more than 1 px before, 0.8 % now (where a stretch
+  is fitted, by 5.6 px at most).
+
+Decisions (mine):
+- The last stretch shows the smoothed stroke, not the pointer's raw way.
+- Finished free lines get other pencil strokes than before in the scribbles look (the look is worked out each time, not
+  stored). All other objects' are exactly the same (140 compared).
+
+Tests: both crates' (51 + 87 + 26 + 11), and replays of a real line, short marks, a straight line, a spiral and a zigzag in
+all three looks, next to the build before. Not tried by hand.
