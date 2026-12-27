@@ -724,3 +724,24 @@ is seen recorded or not; no measurable processor time with the pointer still, 5 
 second. Its checks passed; it then ended while putting the clipboard back, since pywin32 takes a copied text of digits only
 for a handle. Mended there and in `tools/clipboard_test.py` (`put`), and checked on a clipboard of its own, not by another
 live run.
+
+## Eighteenth round (2026-12-27, gh-i, branch points-while-drawing): Tab+H; issue #16
+
+The request: Tab+H shows or hides handles and points while objects are being drawn, hidden by default, nothing else
+affected; hidden, they are not in the magnifier (which goes on working) nor in recordings; it works while an object is
+being drawn; another hotkey if it conflicts.
+
+Done (README "While an object is being drawn"; `Editor::points_hidden`, `draw_points`, prefs.json `draw_points`).
+No conflict: Tab+H had no use, and the hooks take H only while they hold Tab, so H alone still goes to the program in
+front.
+
+Decisions (mine):
+- "Being drawn" is what goes on until a click ends it: new objects, a snip, and an end being extended. Dragging or
+  inserting a point is editing: points show.
+- Ticks (a rounded corner's would-be points) and the blue / green insert dots go with the points and handles.
+- Every object's points hide meanwhile, not only the new one's.
+- Tab+H works with nothing under way too, and is remembered between runs.
+
+Tests: both crates' (45 + 87 + 25 + 9), and replay screenshots: a rectangle, a line extended, a free-hand line in glitch
+pixels, a snip, and the magnifier with the widgets in it, each hidden and (but the snip) shown. Not tried with real keys
+or in a real recording: the points are left out of the window that recorders copy, as the screenshots of it show.

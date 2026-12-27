@@ -331,9 +331,15 @@ pub fn set_text(on: bool) {
 
 /// The keys Drawdoo has a use for (`editor::vk`): Backspace, Tab, Enter, Shift, Ctrl, Alt, Esc, Space,
 /// End, Home, the arrows, Insert, Delete, 1 to 4, A C D E F K N O P Q R S T U V W X Y Z (the menus take
-/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0.
+/// some letters of their own), F1 to F6, the left and right Shift / Ctrl / Alt, and vkC0. (H only with Tab held:
+/// `with_tab`.)
 pub fn used(vk: u16) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0D | 0x10 | 0x11 | 0x12 | 0x1B | 0x20 | 0x23..=0x28 | 0x2D | 0x2E | 0x31..=0x34 | 0x41 | 0x43..=0x46 | 0x49 | 0x4B | 0x47 | 0x4E..=0x5A | 0x70..=0x75 | 0xA0..=0xA5 | 0xC0)
+}
+
+/// H is Drawdoo's only while it holds Tab (Tab+H); alone it goes on to the program in front.
+fn with_tab(s: &State, vk: u16) -> bool {
+    vk == 0x48 && s.swallowed.contains(&0x09)
 }
 
 /// While on (and active), pointer moves are swallowed and handed over as distances.
@@ -489,7 +495,7 @@ fn key(vk: u16, down: bool) -> bool {
             }
         }
         let swallow = if down {
-            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || TEXT.load(SeqCst)) || !takes_keys() {
+            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || with_tab(&s, vk) || TEXT.load(SeqCst)) || !takes_keys() {
                 false
             } else if stale() {
                 ACTIVE.store(false, SeqCst);
@@ -763,5 +769,23 @@ mod tests {
         // A key never seen (it went down before the hooks were set) is the user's: never let go of.
         let s = State { caps: false, win: false, lwin: false, lwin_sent: false, swallowed: HashSet::new(), shared: HashSet::new(), buttons: HashSet::new(), want_unhook: false, phys: HashMap::new(), win_mask: false };
         assert!(stuck_keys(&s).iter().all(|vk| s.phys.get(vk) == Some(&false)));
+    }
+
+    #[test]
+    fn h_is_taken_only_while_tab_is_held() {
+        const TAB: u16 = 0x09;
+        const H: u16 = 0x48;
+        ACTIVE.store(true, SeqCst);
+        alive();
+        assert!(!key(H, true) && !key(H, false), "alone it goes to the program in front");
+        assert!(key(TAB, true) && key(H, true));
+        // Tab let go first: H's going up is still taken (its going down was).
+        assert!(key(TAB, false) && key(H, false));
+        assert!(!key(H, true) && !key(H, false));
+        // CapsLock held (CapsLock & h): both go on.
+        key(0x14, true);
+        assert!(!key(TAB, true) && !key(H, true));
+        ACTIVE.store(false, SeqCst);
+        take();
     }
 }

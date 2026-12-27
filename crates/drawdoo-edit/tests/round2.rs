@@ -735,3 +735,114 @@ fn vkc0_c_copies_the_colour_and_f6_says_how_it_is_written() {
     keys.dedup();
     assert_eq!(keys.len(), n);
 }
+
+/// Every point, handle and tick that shows now.
+fn marks_shown(e: &Editor) -> usize {
+    let g = e.grips();
+    let sel: usize = e.doc.objects.iter().map(|o| (0..o.points.len()).filter(|&i| e.selected().contains(&o.points[i].id) && e.mark_size(o, i) > 0.0).count()).sum();
+    sel + e.near_points().len() + g.handles.len() + g.ticks.len()
+}
+
+fn tab_h(e: &mut Editor) {
+    key(e, vk::TAB, true);
+    tap(e, vk::H);
+    key(e, vk::TAB, false);
+}
+
+#[test]
+fn points_and_handles_hide_while_an_object_is_drawn_until_tab_h_shows_them() {
+    let mut e = ed();
+    rect(&mut e, 5.0);
+    end_creating(&mut e);
+    // LWin tapped: handles near the pointer show too.
+    tap(&mut e, vk::LWIN);
+    select_all(&mut e);
+    mv(&mut e, 600.0, 445.0);
+    assert!(!e.draw_points, "hidden at first");
+    assert!(!e.points_hidden() && marks_shown(&e) > 4, "nothing under way: they show");
+    for k in [vk::D, vk::S, vk::Q, vk::Z] {
+        mv(&mut e, 800.0, 300.0);
+        e.dirty = false;
+        key(&mut e, k, true);
+        assert!(e.creating() && e.dirty, "key {k:#x}: drawn again as drawing begins");
+        key(&mut e, k, false);
+        for i in 1..=8 {
+            mv(&mut e, 800.0 + 15.0 * i as f64, 300.0 + 10.0 * i as f64);
+        }
+        assert_eq!(marks_shown(&e), 0, "key {k:#x}: no object's points, handles or ticks");
+        // Tab+H while drawing: shown, drawing goes on.
+        let n = e.doc.objects.len();
+        tab_h(&mut e);
+        assert!(e.creating() && !e.points_hidden() && e.doc.objects.len() == n, "key {k:#x}");
+        // (Q has no object until its line is done.)
+        assert!(k == vk::Q || marks_shown(&e) > 0, "key {k:#x}");
+        tab_h(&mut e);
+        assert!(e.creating() && marks_shown(&e) == 0, "key {k:#x}");
+        click(&mut e, Btn::L);
+        assert!(!e.creating() && marks_shown(&e) > 0, "key {k:#x}: done, they show");
+    }
+}
+
+#[test]
+fn tab_h_before_drawing_counts_for_it_and_h_alone_does_nothing() {
+    let mut e = ed();
+    tab_h(&mut e);
+    assert!(e.draw_points);
+    mv(&mut e, 300.0, 300.0);
+    click(&mut e, Btn::L);
+    mv(&mut e, 400.0, 340.0);
+    // The tip follows the pointer selected; the other end is out of reach of the pointer.
+    assert!(e.creating() && !e.points_hidden() && marks_shown(&e) == 1);
+    tap(&mut e, vk::H);
+    assert!(e.draw_points && e.creating());
+    tab_h(&mut e);
+    assert!(e.points_hidden());
+    // Esc: cancelled as ever; the choice stays.
+    tap(&mut e, vk::ESC);
+    assert!(!e.creating() && !e.draw_points && e.doc.objects.is_empty());
+}
+
+#[test]
+fn points_hide_while_extending_but_show_while_dragged_or_inserted() {
+    let mut e = ed();
+    mv(&mut e, 300.0, 300.0);
+    click(&mut e, Btn::L);
+    mv(&mut e, 600.0, 300.0);
+    click(&mut e, Btn::L);
+    assert_eq!(e.doc.objects.len(), 1);
+    // Extending from the end's insert zone: as drawing.
+    mv(&mut e, 625.0, 300.0);
+    assert!(e.hint.is_some());
+    click(&mut e, Btn::L);
+    mv(&mut e, 700.0, 380.0);
+    assert!(e.creating() && e.points_hidden() && marks_shown(&e) == 0);
+    click(&mut e, Btn::L);
+    // A point dragged, a point inserted: editing, not drawing.
+    mv(&mut e, 300.0, 300.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 310.0, 330.0);
+    assert!(e.busy() && !e.points_hidden() && marks_shown(&e) > 0);
+    btn(&mut e, Btn::L, false);
+    mv(&mut e, 450.0, 315.0);
+    btn(&mut e, Btn::L, true);
+    mv(&mut e, 455.0, 340.0);
+    assert!(e.busy() && !e.points_hidden() && marks_shown(&e) > 0);
+    btn(&mut e, Btn::L, false);
+}
+
+#[test]
+fn a_snip_hides_its_points_too_and_tab_h_shows_them() {
+    let mut e = ed();
+    mv(&mut e, 300.0, 300.0);
+    e.begin_snip();
+    mv(&mut e, 500.0, 420.0);
+    assert!(e.snipping() && marks_shown(&e) == 0);
+    tab_h(&mut e);
+    assert!(e.snipping() && e.creating() && marks_shown(&e) > 0);
+    // H alone, and other keys: still nothing.
+    tap(&mut e, vk::H);
+    tap(&mut e, vk::T);
+    assert!(e.draw_points && e.snipping());
+    tap(&mut e, vk::ESC);
+    assert!(!e.snipping());
+}

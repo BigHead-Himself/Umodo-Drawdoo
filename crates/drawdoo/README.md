@@ -124,6 +124,14 @@ zone (the green dot) all of that object's points show (6 px at least) and no oth
 zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
 point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
 
+**While an object is being drawn** (2026-12-27), from the press that begins it to the click that ends it (a line or point,
+an arrow, a square or rectangle, a free-hand line, G, a snip, an end being extended), no points and handles show, of any
+object: no point marks, handles, ticks or insert dot, and no room round points in glitch pixels. **Tab+H** shows them, or
+hides them again, before or while drawing; it is remembered (prefs.json `draw_points`, off at first). They are not drawn
+at all then, so they are neither in the magnifier nor in recordings, whatever F6 says; everything else stays as it is
+(the magnifier, names, comments, parent links, notes). Editing is not drawing: while points are dragged or inserted they
+show as ever. H is Drawdoo's only while Tab is held; alone it goes on to the program in front.
+
 **Since 2026-12-01 (branch drawdoo-point-on-curve)**, where the rows below say otherwise, this holds:
 
 - Points always lie on the curve, closed objects too. Each point has two handles, automatic (the circle through the
@@ -260,6 +268,7 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
 | n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included). F2 waits while the magnifier is on (N renames) |
 | F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered (prefs.json `magnifier`); it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
+| Tab+H | Points and handles show / hide while an object is being drawn (hidden at first; see "While an object is being drawn" above) |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | The looks, a menu (2026-12-04; F5 again closes it): D default (smooth strokes), G glitch pixels, S scribbles. Glitch pixels: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
@@ -387,7 +396,7 @@ In `O:\Mindoos\Drawdoos` (or `dir` in `%LOCALAPPDATA%\Umodo\Drawdoo\config.yaml`
 `state.json` (on, shown, the file, the folder, art, names, recording, vary, `covers`: the pictures that show now, each
 with its object, what it is ("screen": CapsLock & d's, only while Drawdoo is on, "snip", "picture"), its place on the
 screen and its image file; Mindoo's recodoo looks at the programs behind them), `prefs.json` (names, the artistic look,
-the padlock, F6's `capture` and `readout` (the tips bar's colour), and F4's `defaults`: per kind colour, fill,
+the padlock, F6's `capture` and `readout` (the tips bar's colour), Tab+H's `draw_points`, and F4's `defaults`: per kind colour, fill,
 thickness, curvature, even, plus `vary`), `drawdoo.log`.
 `events.jsonl` also gets `names`, `artistic` (with `look`: glitch, scribbles or none) and `defaults` lines when they
 change.
@@ -400,7 +409,7 @@ windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capt
 
 - **Objects**: the drawing window. **Widgets**: the editing window (points, handles, menus, toasts, the cheat sheet,
   parenting lines, and since this round the names and comments, which stay on it while Drawdoo is off) and the tips
-  bar; what is hidden on the screen is hidden in recordings too. **Magnifier**: F1's magnifier, a window of its own,
+  bar; what is hidden on the screen is hidden in recordings too (as the points and handles are while drawing: Tab+H). **Magnifier**: F1's magnifier, a window of its own,
   beside the pointer while it is recorded (on it, its window would be in the screen it copies: it would magnify
   itself).
 - Defaults, as before the menu: objects recorded, widgets and magnifier not; the magnifier shows the objects; a snip

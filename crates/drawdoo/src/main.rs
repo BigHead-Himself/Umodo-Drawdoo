@@ -443,7 +443,7 @@ struct App {
     cheat_cache: Option<(([i64; 4], bool, u64), render::CheatLayout)>,
     /// The settings last saved (names, the artistic look, the padlock, F4's defaults, parent lines, the tips
     /// bar, the magnifier, F6's captures and colours): prefs.json.
-    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64), drawdoo_edit::capture::Capture, drawdoo_edit::readout::Readout),
+    views: (bool, Art, bool, ed::Defaults, bool, bool, (f64, f64), drawdoo_edit::capture::Capture, drawdoo_edit::readout::Readout, bool),
     /// The tips bar's own window (over the taskbar, along the bottom of the screen under the pointer), and
     /// what it shows (drawn again when that changes).
     tips_layer: Option<Layer>,
@@ -550,6 +550,7 @@ impl App {
             editor.set_defaults(d);
         }
         editor.parent_lines = prefs["parent_lines"].as_bool().unwrap_or(true);
+        editor.draw_points = prefs["draw_points"].as_bool().unwrap_or(false);
         editor.set_tips(prefs["tips"].as_bool().unwrap_or(true));
         if let Ok(m) = serde_json::from_value::<ed::Magnifier>(prefs["magnifier"].clone()) {
             editor.mag = m.clamped();
@@ -561,7 +562,7 @@ impl App {
             editor.readout = r;
         }
         CAP_BITS.with(|b| b.set(editor.capture.bits()));
-        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom), editor.capture, editor.readout);
+        let views = (editor.names, editor.art, editor.color_locked, editor.defaults.clone(), editor.parent_lines, editor.tips, (editor.mag.size, editor.mag.zoom), editor.capture, editor.readout, editor.draw_points);
         let store_idex = store.idex.clone();
         let cap = editor.capture;
         let draw = Layer::new("Drawdoo", desktop, true, !cap.objects_recorded())?;
@@ -638,7 +639,7 @@ impl App {
         if e.busy() {
             return;
         }
-        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom), e.capture, e.readout);
+        let now = (e.names, e.art, e.color_locked, e.defaults.clone(), e.parent_lines, e.tips, (e.mag.size, e.mag.zoom), e.capture, e.readout, e.draw_points);
         if now == self.views {
             return;
         }
@@ -654,7 +655,7 @@ impl App {
         if now.7 != self.views.7 {
             self.event("capture", json!({"capture": now.7}));
         }
-        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}, "capture": now.7, "readout": now.8});
+        let prefs = json!({"names": now.0, "art": now.1.word(), "artistic": now.1 != Art::None, "color_locked": now.2, "defaults": now.3, "parent_lines": now.4, "tips": now.5, "magnifier": {"size": now.6.0, "zoom": now.6.1}, "capture": now.7, "readout": now.8, "draw_points": now.9});
         self.views = now;
         let _ = std::fs::write(self.app_dir.join("prefs.json"), serde_json::to_string_pretty(&prefs).unwrap_or_default());
         self.publish();
@@ -2250,7 +2251,9 @@ impl App {
         let art = if self.rec_shown && e.capture.objects_recorded() { Art::None } else { e.art };
         let hide = self.hide_obj;
         // Over glitch pixels the points get room round them (the user's view; never while recording).
-        let room = self.active && art == Art::Glitch && strokes;
+        // Hidden while an object is drawn (Tab+H): no points, so no room for them either.
+        let hidden = e.points_hidden();
+        let room = self.active && art == Art::Glitch && strokes && !hidden;
         let veil = self.active && !self.constrained && !self.replay;
         // CapsLock+D's screen pictures only while Drawdoo is fully on: off (or pins only), a stale screen would cover
         // the real one (2026-12-04, the lockout).
@@ -2317,7 +2320,7 @@ impl App {
             }
             let base_dir = self.renderer.base.clone();
             let renderer = &mut self.renderer;
-            let key = key ^ (backdrop_img.is_some() as u64).rotate_left(53);
+            let key = key ^ (backdrop_img.is_some() as u64).rotate_left(53) ^ ((hidden && art == Art::Glitch) as u64).rotate_left(47);
             let draw_base = |c: &Canvas| {
                 if veil {
                     c.clear(skia_safe::Color::from_argb(1, 0, 0, 0));
@@ -2417,7 +2420,7 @@ impl App {
         // over them, on top (the base, which has them under, is drawn again when that set changes).
         let grips = e.grips();
         let over: Vec<u64> = grips.objs.iter().copied().filter(|id| !dynamic.contains(id)).collect();
-        let key = over.iter().fold(e.base_version ^ e.draw_version.rotate_left(17) ^ hide.map_or(0, |h| h.rotate_left(41) | 1), |k, id| k.wrapping_mul(0x100000001b3).wrapping_add(*id).rotate_left(7));
+        let key = over.iter().fold(e.base_version ^ e.draw_version.rotate_left(17) ^ hide.map_or(0, |h| h.rotate_left(41) | 1) ^ (hidden as u64).rotate_left(59), |k, id| k.wrapping_mul(0x100000001b3).wrapping_add(*id).rotate_left(7));
         // Names and comments: those of the objects the gesture moves on top, the others in the base.
         let labelled: Vec<&drawdoo_edit::model::Object> = e.doc.objects.iter().filter(|o| shown(o) && (e.name_shown(o) || e.comments_shown(o))).collect();
         let (moving_labels, still_labels): (Vec<&drawdoo_edit::model::Object>, Vec<&drawdoo_edit::model::Object>) = labelled.into_iter().partition(|o| dynamic.contains(&o.id));
@@ -2547,7 +2550,7 @@ impl App {
                     render::marks(c, o, e, true, s);
                 }
             }
-            if let (Some(h), None) = (e.hint, hide) {
+            if let (Some(h), None, false) = (e.hint, hide, hidden) {
                 render::hint(c, h, s);
             }
             if let Some((ctr, r, under)) = &batch {

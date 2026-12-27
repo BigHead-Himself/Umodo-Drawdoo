@@ -428,6 +428,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Wheel (while drawing)", "A line or an arrow being drawn, a line being extended, or a line's end being dragged: bends that segment (a middle point, to the left of the drawing direction for wheel up). A point just inserted: its curvature"),
     ("Ctrl (after the press)", "Pressed after the main key (or let go and pressed again): keeps the new segment, or the moved points, on the X or Y axis"),
     ("Space (while drawing)", "The new object follows the pointer without growing; let Space go and it grows again"),
+    ("Tab+H", "Points and handles show / hide while an object is being drawn, on the screen, in the magnifier and in recordings (hidden at first); pressed before or while drawing. They always show when nothing is being drawn"),
     ("1/2/3/4/E/R (while drawing)", "Tapped: the wheel changes the whole new object's curvature / roundness / thickness / hue / size / turn instead of its usual job; the same key again: the usual job"),
     ("2 (while the wheel rounds)", "Switches between even and free roundness (D and S: the wheel rounds from the start)"),
     ("LAlt / LWin + Wheel", "One side only: LAlt a point's incoming handle (towards the point before it), LWin its outgoing one (they stay set by hand, also for a point just inserted and dragged on); a tick's own side; a rectangle's horizontal sides (LAlt) or vertical ones (LWin); even goes free"),
@@ -1223,6 +1224,8 @@ pub struct Editor {
     space_move: Option<V>,
     /// Tab+T: the dotted lines between children and their parents show (the editing layer only).
     pub parent_lines: bool,
+    /// Tab+H: points and handles show while an object is being drawn too (off: `points_hidden`).
+    pub draw_points: bool,
     /// The open idex's name (the host keeps it up to date), for renaming it.
     pub idex_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
@@ -1355,6 +1358,7 @@ impl Editor {
             hover_curve: None,
             space_move: None,
             parent_lines: true,
+            draw_points: false,
             idex_name: String::new(),
             followers: HashSet::new(),
             show_handles: false,
@@ -1449,8 +1453,11 @@ impl Editor {
 
     /// How wide point i of `o` is drawn (pixels; 0: not drawn). Selected and
     /// active: 16. Unselected: hidden beyond 70 px from the pointer, 6 px there,
-    /// growing to 12 px at the edge of its selection zone.
+    /// growing to 12 px at the edge of its selection zone. While an object is being drawn: none (Tab+H).
     pub fn mark_size(&self, o: &Object, i: usize) -> f64 {
+        if self.points_hidden() {
+            return 0.0;
+        }
         let p = &o.points[i];
         if self.sel_set.contains(&p.id) {
             return self.sz(16.0);
@@ -1475,6 +1482,12 @@ impl Editor {
         }
         let t = (far - d) / (far - r);
         self.sz(6.0 + 6.0 * t)
+    }
+
+    /// An object is being drawn or extended (from the press that began it to the click that ends it) and Tab+H
+    /// keeps the points and handles off meanwhile: no point, handle, tick or insert dot shows, of any object.
+    pub fn points_hidden(&self) -> bool {
+        self.creating() && !self.draw_points
     }
 
     /// The unselected points the pointer is near enough to show (they change as it moves).
@@ -2567,6 +2580,7 @@ impl Editor {
             self.sync_relative();
             return;
         }
+        let hidden = self.points_hidden();
         match ev {
             Input::Move { x, y } => {
                 let p = v(x, y);
@@ -2592,6 +2606,10 @@ impl Editor {
             self.fix_aspect();
             self.fix_pictures();
             self.follow_parents();
+        }
+        if self.points_hidden() != hidden {
+            // Drawing began or ended: the points and handles go or come back at once.
+            self.dirty = true;
         }
         self.sync_relative();
         if self.tips {
@@ -3686,6 +3704,7 @@ impl Editor {
                 (L::N, _) => self.toggle_names(),
                 (L::Y, _) => self.invert_selection(),
                 (L::C, _) => self.toggle_comments(),
+                (_, Main::Key(vk::H)) => self.toggle_draw_points(),
                 (L::T, _) => {
                     self.parent_lines = !self.parent_lines;
                     self.edit_changed();
@@ -3882,10 +3901,12 @@ impl Editor {
         matches!(self.gesture, Gesture::New { .. } | Gesture::Extend { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. })
     }
 
-    /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square.
+    /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square; Tab+H shows or
+    /// hides the points and handles.
     fn creating_down(&mut self, m: Main) {
         match m {
             Main::Btn(Btn::L) => self.finish_gesture(),
+            Main::Key(vk::H) if self.held.contains(&vk::TAB) => self.toggle_draw_points(),
             Main::Key(vk::G) => {
                 // G while drawing a square or rectangle: it ends, and the screen under it becomes its picture.
                 if let Gesture::Rect { grab, obj, .. } = &mut self.gesture {
@@ -4350,6 +4371,12 @@ impl Editor {
         let n = pts.len();
         self.select_only(&pts, active);
         self.toast(format!("Selection swapped: {n} point{} selected", if n == 1 { "" } else { "s" }), 1200);
+    }
+
+    /// Tab+H: points and handles shown while an object is being drawn, or not (they always show otherwise).
+    fn toggle_draw_points(&mut self) {
+        self.draw_points = !self.draw_points;
+        self.toast(if self.draw_points { "Points and handles show while drawing (Tab+H: hide)" } else { "Points and handles hidden while drawing (Tab+H: show)" }, 1500);
     }
 
     fn toggle_names(&mut self) {
@@ -8158,6 +8185,9 @@ impl Editor {
     /// The handles and ticks that show (see `grip_items`), for the editing layer.
     pub fn grips(&self) -> Grips {
         let mut out = Grips::default();
+        if self.points_hidden() {
+            return out;
+        }
         let hot = self.hot_grip();
         for it in self.grip_items() {
             let hovered = hot == Some(it.grip);
@@ -8988,8 +9018,9 @@ impl Editor {
             }
             // Buttons going up (the RButton of LWin+RButton, the click's Lmouse): nothing.
             Input::Button { down: false, .. } => true,
-            // Space moves the rectangle while it is drawn; the pointer grows it.
-            Input::Key { vk: vk::SPACE, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
+            // Space moves the rectangle while it is drawn; the pointer grows it; Tab+H shows or hides its points.
+            Input::Key { vk: vk::SPACE | vk::TAB, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
+            Input::Key { vk: vk::H, .. } => !self.held.contains(&vk::TAB),
             _ => true,
         }
     }
