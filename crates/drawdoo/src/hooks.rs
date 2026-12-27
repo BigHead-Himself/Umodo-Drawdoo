@@ -495,7 +495,11 @@ fn key(vk: u16, down: bool) -> bool {
             }
         }
         let swallow = if down {
-            if !ACTIVE.load(SeqCst) || s.caps || s.win || !(used(vk) || with_tab(&s, vk) || TEXT.load(SeqCst)) || !takes_keys() {
+            // A key taken as it went down stays taken while it repeats, whatever was let go meanwhile (Tab of Tab+H, a
+            // menu closed by its letter): its going up will be taken, so a repeat that passed would leave it down for
+            // Windows.
+            let mine = s.swallowed.contains(&vk) || used(vk) || with_tab(&s, vk) || TEXT.load(SeqCst);
+            if !ACTIVE.load(SeqCst) || s.caps || s.win || !mine || !takes_keys() {
                 false
             } else if stale() {
                 ACTIVE.store(false, SeqCst);
@@ -779,8 +783,8 @@ mod tests {
         alive();
         assert!(!key(H, true) && !key(H, false), "alone it goes to the program in front");
         assert!(key(TAB, true) && key(H, true));
-        // Tab let go first: H's going up is still taken (its going down was).
-        assert!(key(TAB, false) && key(H, false));
+        // Tab let go first: H's repeats and its going up are still taken (its going down was).
+        assert!(key(TAB, false) && key(H, true) && key(H, false));
         assert!(!key(H, true) && !key(H, false));
         // CapsLock held (CapsLock & h): both go on.
         key(0x14, true);
