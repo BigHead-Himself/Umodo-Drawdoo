@@ -699,7 +699,123 @@ Decisions (mine):
 Fixed on the way: Mirror / Edge to Clip read the image from the drawdoos folder instead of the open idex (a missing
 image was baked in).
 
-## Seventeenth round (2026-12-26, persist-m, branch file-formats): Umodo's file formats
+## Seventeenth round (2026-12-26, gh-i, branch tips-bar-readout): the tips bar's right end; issues #14, #15
+
+The request: the tips bar shows the HSV and RGB colour under the pointer, vkC0+C copies it, F6 has options to show HEX and
+HSL instead of RGB and to copy RGB, HEX or HSL instead of HSV; and the length of the curve, in pixels, between the active
+point and the selected point farthest from it in the same object.
+
+Done (README "The tips bar"; `drawdoo_edit::readout`, `Editor::selected_length`, `geom::edge_lengths`, `pixel.rs`,
+`render::readout`, prefs.json `readout`).
+
+Decisions (mine):
+- RGB, HEX and HSL are three switches beside HSV, which always shows (so HEX and HSL together, or all four, are possible
+  too); what vkC0+C copies is one of the four, whether it shows or not.
+- Copied without brackets: "210, 45, 80"; HEX as the eyedropper writes it, "#70a0cc".
+- "Farthest" is along the curve, not in a straight line; on a closed object the shorter way round, as Shift+LButton.
+- The bar's own thread looks at the screen: a copy of one pixel takes 13 ms (it waits for Windows' next frame).
+
+Fixed on the way: the eyedropper read colours through Drawdoo's own veil (white came out as 254, 254, 254), and did not see
+the drawing while F6 leaves it out of recordings. Both now read what shows (`as_shown`).
+
+Tests: both crates' (45 + 87 + 21 + 8), replay screenshots of the bar and F6's menu, and live `tools/readout_test.py`
+(a second Drawdoo over patches of known colours): the bar shows them exactly, vkC0+C copies HSV, RGB, HEX and HSL, a line
+is seen recorded or not; no measurable processor time with the pointer still, 5 % of one core with it moving 200 times a
+second. Its checks passed; it then ended while putting the clipboard back, since pywin32 takes a copied text of digits only
+for a handle. Mended there and in `tools/clipboard_test.py` (`put`), and checked on a clipboard of its own, not by another
+live run.
+
+## Eighteenth round (2026-12-27, gh-i, branch points-while-drawing): Tab+H; issue #16
+
+The request: Tab+H shows or hides handles and points while objects are being drawn, hidden by default, nothing else
+affected; hidden, they are not in the magnifier (which goes on working) nor in recordings; it works while an object is
+being drawn; another hotkey if it conflicts.
+
+Done (README "While an object is being drawn"; `Editor::points_hidden`, `draw_points`, prefs.json `draw_points`).
+No conflict: Tab+H had no use, and the hooks take H only while they hold Tab, so H alone still goes to the program in
+front.
+
+Decisions (mine):
+- "Being drawn" is what goes on until a click ends it: new objects, a snip, and an end being extended. Dragging or
+  inserting a point is editing: points show.
+- Ticks (a rounded corner's would-be points) and the blue / green insert dots go with the points and handles.
+- Every object's points hide meanwhile, not only the new one's.
+- Tab+H works with nothing under way too, and is remembered between runs.
+
+Tests: both crates' (45 + 87 + 25 + 9), and replay screenshots: a rectangle, a line extended, a free-hand line in glitch
+pixels, a snip, and the magnifier with the widgets in it, each hidden and (but the snip) shown. Not tried with real keys
+or in a real recording: the points are left out of the window that recorders copy, as the screenshots of it show.
+
+Mended the same night: with Tab let go before H, H's repeats went to the program in front but its going up did not, so
+Windows would have kept H down. A key taken as it went down is now taken until it goes up.
+
+## Nineteenth round (2026-12-27, gh-i, branch space-m-mirror-menu, on points-while-drawing): Space+M; issue #17
+
+Space+M (the mirror menu) never opened with the real keyboard: the editor had it, but M was not among the keys the hooks
+take, so it went to the program in front (replays go past the hooks, so the tests did not see it). The hooks now take M
+while they hold Space; M alone still goes on to the program in front, as H does without Tab.
+
+It was the only such key: `every_key_in_the_tips_is_taken` presses every key and combination of the tips bar (CapsLock's
+and LWin's apart) and checks that the hooks take it; without the mend it fails at Space+M. Tests: both crates'
+(45 + 87 + 25 + 11).
+
+## Twentieth round (2026-12-27, gh-i, branch free-lines-while-drawing, on space-m-mirror-menu): free lines; issues #18, #19, #20
+
+The request: speed up the free-hand smoothing, changing nothing else, and apply it while drawing to the points that are
+finished; scribbles must not slide around while a free line is drawn; a free line's first point thin before it is
+finished.
+
+Done (README, Q; `drawdoo_edit::freehand`, which replaces `geom::fit_freehand`; `Editor::preview` gives an object and its
+curve; `scribble::strokes` for free lines):
+- The steps and settings are the old ones (a sample every 1.5 px, tremor, corners, wobble, a point where the curve strays
+  most until it is within 4 px). New: each part is worked out once, as soon as what follows can't change it. A point is
+  placed for good once another one follows it, so a line's points can differ a little from what the old fit chose. A new
+  point only has the four edges beside it measured again, not the whole line.
+- Scribbles: a free line's strokes are placed by their distance from its start, not by their share of its length, and they
+  go by its middle points' thickness, not by the mean of the whole. The line being drawn has the id it will get, so its
+  strokes (and the glitch look's pixels) are the finished line's already.
+
+Measured on the 81 free lines in the history (8 to 2,811 px, their pointer's way kept there), old against new:
+- letting go: 2,940 ms -> 6 ms for all of them, the longest line 799 ms -> under 0.3 ms; the work while drawing is 2.6 ms
+  per line, spread over it;
+- points 962 -> 809 (two lines with loops had over 100 each, now 30 and 13; the other 79: 745 -> 766); distance from the
+  pointer's way 1.04 -> 1.02 px on average, 5.99 -> 5.74 px at most;
+- what is shown as done never moved, and is exactly the finished line; the part that still follows the pointer is 178 px
+  long in the median, under 338 px 95 times of 100 (longer on nearly straight lines);
+- scribbles, from one picture to the next: 82 % of their parts moved by more than 1 px before, 0.8 % now (where a stretch
+  is fitted, by 5.6 px at most).
+
+Decisions (mine):
+- The last stretch shows the smoothed stroke, not the pointer's raw way.
+- Finished free lines get other pencil strokes than before in the scribbles look (the look is worked out each time, not
+  stored). All other objects' are exactly the same (140 compared).
+
+Tests: both crates' (51 + 87 + 26 + 11), and replays of a real line, short marks, a straight line, a spiral and a zigzag in
+all three looks, next to the build before. Not tried by hand.
+
+## Twenty-first round (2026-12-27, gh-i, branch scaled-roundness-hidden-points): issues #21, #22
+
+The request: scaling an object keeps it the same object (its roundness did not scale with it); vkC0+H hides the selected
+points and makes them unselectable, their curves staying, and with none selected brings all hidden ones back.
+
+Done (README, E and vkC0+H; `Editor::scale_rounds`, `geom::scaled_rounds`; `Editor::hide_points`, `out_of_reach`,
+`edge_hidden`):
+- Roundness is kept in pixels, so an object scaled up came out sharper and one scaled down rounder, up to an ellipse. It is
+  now set after every step that scales an object whole, from how the object was when the gesture began.
+- Hidden points are a list of ids in the editor, logged with each vkC0+H. The hooks take H while they hold vkC0.
+
+Decisions (mine):
+- Held to X or Y, a corner keeps its share of its sides (the bar's value): even corners stay even, a stadium a stadium.
+- Only an object scaled whole: some of its points spread or dragged leave its roundness as many pixels as before.
+- LAlt+2 (the roundness as made) is for the size the object has now.
+- The thickness does not scale, as before.
+- A curve between two hidden points is out of reach too, and an object with all of them hidden is as if it were not there:
+  otherwise a press near it would still put a point on it instead of drawing.
+
+Tests: both crates' (51 + 87 + 33 + 11; the four new ones of scaling fail without the change), and a replay next to the
+build before: a rectangle, a stadium and a free line scaled up and down, hidden and brought back. Not tried by hand.
+
+## Twenty-second round (2026-12-26 and 27, persist-m, branch file-formats): Umodo's file formats
 
 All of Drawdoo's files are in the formats of Umodo-Core's `formats/` now; README "Files" lists them. The old ones are not
 read any more (as the user wanted: no backward compatibility) and stay untouched. Not installed, not in main.
@@ -712,7 +828,10 @@ read any more (as the user wanted: no backward compatibility) and stay untouched
   script that changed the file of a running Drawdoo (Ctrl+Z took back Drawdoo's own line, and left what the script did).
 - Saving has a thread of its own: the first save to a USB disk that was asleep took 7.8 s.
 - The copy on the clipboard is a drawdoo as text (`draw/1`), so an AI or a text editor can take it too.
-- Tests: 154 in the workspace, `tools\clipboard_test.py`, replays with screenshots.
+- Rounds 17 to 21 taken in: hidden points (vkC0+H) say it themselves in the drawdoo (`"hidden": true`), with a step called
+  "hid" or "showed" that undo passes over; what the tips bar shows and Tab+H are settings (`pointer-color/…`,
+  `points-while-drawing`).
+- Tests: 183 in the workspace, `tools\clipboard_test.py`, replays with screenshots.
 
 Decided without asking: the tracks lie in Drawdoo's own folder until trakore exists; settings hold only what differs from
 how Drawdoo comes; a change by hand is taken back after one's own steps.

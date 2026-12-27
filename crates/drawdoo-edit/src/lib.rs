@@ -14,6 +14,7 @@
 //! - `capture`: what recordings, the magnifier and snips show of Drawdoo and Mindoo (F6).
 //! - `describe`: what an object looks like, in words, for the AI reading it.
 //! - `glitch`: the glitch look's pixels (F5: flat-colour boxes with glitches).
+//! - `readout`: the colour under the pointer and the length of the curve, at the tips bar's right end (F6).
 //! - `scribble`: the scribbles look's pencil strokes (F6).
 //! - `tips`: the tips bar's hints (the keys that matter now).
 //!
@@ -23,10 +24,12 @@
 pub mod capture;
 pub mod describe;
 pub mod editor;
+pub mod freehand;
 pub mod geom;
 pub mod glitch;
 pub mod model;
 pub mod ops;
+pub mod readout;
 pub mod scribble;
 pub mod stored;
 pub mod tips;

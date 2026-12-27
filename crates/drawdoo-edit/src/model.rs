@@ -36,7 +36,7 @@ pub trait PointExt {
 
 impl PointExt for Point {
     fn at(id: Id, p: V, thickness: f64, curvature: f64, now: i64) -> Point {
-        Point { id, x: p.x, y: p.y, thickness, curvature, created: now, modified: now, even: false, handles: None, round: [0.0; 2] }
+        Point { id, x: p.x, y: p.y, thickness, curvature, created: now, modified: now, even: false, handles: None, round: [0.0; 2], hidden: false }
     }
     fn take(&mut self, gp: &GPt) {
         self.x = gp.p.x;

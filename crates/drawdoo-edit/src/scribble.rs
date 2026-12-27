@@ -12,12 +12,15 @@
 //! Everything is decided by the object's id and each stroke's number, and the
 //! strokes are placed by their share of the curve's length, so an object that
 //! stands still keeps its strokes and one being edited keeps them in place on
-//! its new curve. Nothing here draws: hosts fill each stroke's `outline` (and
-//! give it a paper texture: see `drawdoo/src/render.rs`).
+//! its new curve. A free-hand line's are placed by their distance from its
+//! start instead, whatever its length: as it is drawn, each stroke begins as the
+//! pencil comes by, grows with it to its own end and never moves again. Nothing
+//! here draws: hosts fill each stroke's `outline` (and give it a paper texture:
+//! see `drawdoo/src/render.rs`).
 
 use crate::editor::Geo;
 use crate::geom::{Sample, V, v};
-use crate::model::Object;
+use crate::model::{Kind, Object};
 use std::f64::consts::TAU;
 
 /// One pencil stroke: its middle line, its width there, how opaque it is.
@@ -175,15 +178,20 @@ impl Base {
     }
 }
 
-/// One stroke along the base from `d0` to `d1`: `off(u, wl)` pixels off the curve (along its
-/// normal), `width(u, wl)` wide, `step` pixels between its points; `wl` is the curve's own width
-/// there (the strokes close in and thin where it thins).
-fn along(base: &Base, d0: f64, d1: f64, step: f64, off: &dyn Fn(f64, f64) -> f64, width: &dyn Fn(f64, f64) -> f64, alpha: f64) -> Stroke {
+/// One stroke along the base from `d0` to `d1`, drawn as far as `to` (1: all of it; a line being drawn
+/// hasn't come further): `off(u, wl)` pixels off the curve (along its normal), `width(u, wl)` wide,
+/// `step` pixels between its points; `wl` is the curve's own width there (the strokes close in and thin
+/// where it thins).
+#[allow(clippy::too_many_arguments)]
+fn along(base: &Base, d0: f64, d1: f64, to: f64, step: f64, off: &dyn Fn(f64, f64) -> f64, width: &dyn Fn(f64, f64) -> f64, alpha: f64) -> Stroke {
     let k = (((d1 - d0).abs() / step).ceil() as usize).clamp(2, 4000);
     let mut pts = Vec::with_capacity(k + 1);
     let mut w = Vec::with_capacity(k + 1);
     for i in 0..=k {
-        let u = i as f64 / k as f64;
+        if i > 0 && (i - 1) as f64 / k as f64 >= to {
+            break;
+        }
+        let u = (i as f64 / k as f64).min(to);
         let (p, nrm, wl) = base.at(d0 + (d1 - d0) * u);
         pts.push(p + nrm * off(u, wl));
         w.push(width(u, wl).max(0.0));
@@ -203,6 +211,12 @@ fn taper(u: f64, blunt: f64) -> f64 {
     (4.0 * u * (1.0 - u)).clamp(0.0, 1.0).powf(blunt)
 }
 
+/// `taper` for a free-hand line's stroke: thin over the first and last `ends` (a share of it), whether it
+/// ends there or is drawn no further than `to` yet, so a short line's strokes are as firm as a long one's.
+fn taper_to(u: f64, to: f64, ends: f64, blunt: f64) -> f64 {
+    (u.min(to - u).max(0.0) / ends).min(1.0).powf(blunt)
+}
+
 /// The strokes that draw `o` (whose curve is `g`) in the scribbles look, faint ones first.
 /// `scale`: the screen's scale.
 pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
@@ -213,8 +227,16 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
     if g.samples.is_empty() {
         return faint;
     }
+    // A free-hand line: nothing below may hang on how long it is by now, or its strokes slide while it is drawn.
+    let from_start = o.kind == Kind::Free && !closed;
     // How thick the object is (full-HD pixels): more, darker, thicker strokes as it grows.
-    let tb = (g.samples.iter().map(|x| x.w).sum::<f64>() / g.samples.len() as f64 / s).max(0.5);
+    let tb = if from_start && o.points.len() > 2 {
+        let middle = &o.points[1..o.points.len() - 1];
+        middle.iter().map(|p| p.thickness).sum::<f64>() / middle.len() as f64
+    } else {
+        g.samples.iter().map(|x| x.w).sum::<f64>() / g.samples.len() as f64
+    };
+    let tb = (tb / s).max(0.5);
     let heavy = ((tb - 1.5) / 10.0).clamp(0.0, 1.5);
     // The confident line: twice the faint tries' weight, and more.
     let firm_w = 2.0 * (0.9 + 0.08 * tb).min(3.4) * s;
@@ -253,15 +275,26 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
     // The anxious tries: faint and smooth, each a long way along the curve, a little off it and off
     // its direction.
     let density = (2.5 + 0.9 * tb).min(16.0);
-    let count = ((density * len / (100.0 * s)).ceil() as u64).clamp(1, 300);
+    let count = if from_start {
+        // Those whose turn has come: they reach 92 px back from their middle at most.
+        ((density * (len / (100.0 * s) + 0.92)).ceil() as u64).clamp(1, 3000)
+    } else {
+        ((density * len / (100.0 * s)).ceil() as u64).clamp(1, 300)
+    };
     for i in 0..count {
         let d = Dice::new(id, 1, i);
-        let l = ((44.0 + 140.0 * d.at(0)) * s).min(0.85 * len).max(4.0 * s);
-        let centre = d.at(1) * len;
-        let (d0, d1) = if closed { (centre - l / 2.0, centre + l / 2.0) } else { ((centre - l / 2.0).max(0.0), (centre + l / 2.0).min(len)) };
-        if d1 - d0 < 3.0 * s {
+        let l = (44.0 + 140.0 * d.at(0)) * s;
+        let l = if from_start { l } else { l.min(0.85 * len).max(4.0 * s) };
+        let centre = if from_start { (i as f64 + d.at(1)) * 100.0 * s / density } else { d.at(1) * len };
+        let (d0, d1) = if closed {
+            (centre - l / 2.0, centre + l / 2.0)
+        } else {
+            ((centre - l / 2.0).max(0.0), if from_start { centre + l / 2.0 } else { (centre + l / 2.0).min(len) })
+        };
+        if (if from_start { d1.min(len) } else { d1 }) - d0 < 3.0 * s {
             continue;
         }
+        let to = if from_start { ((len - d0) / (d1 - d0)).min(1.0) } else { 1.0 };
         // Off the curve by about the curve's own half-width, less where it thins.
         let side = d.pm(2);
         let drift = d.pm(3) * 3.5 * s;
@@ -269,9 +302,10 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
         let bow = d.pm(4) * 1.2 * s;
         let w = (0.45 + 0.5 * d.at(6) + 0.04 * tb) * s;
         let alpha = (0.14 + 0.20 * d.at(7) + 0.10 * heavy).min(0.5);
+        let tapered = |u: f64| if from_start { taper_to(u, to, 20.0 * s / (d1 - d0), 0.8) } else { taper(u, 0.8) };
         let off = |u: f64, wl: f64| closing(wl, s) * (side * (2.0 * s + 0.6 * wl) + drift * (u - 0.5) + bow * (std::f64::consts::PI * u).sin());
-        let width = |u: f64, wl: f64| w * taper(u, 0.8) * (0.8 + 0.4 * (0.5 + 0.5 * wave(&d, 20, u, 1.5))) * (0.5 + 0.5 * closing(wl, s));
-        faint.push(along(&base, d0, d1, 2.0 * s, &off, &width, alpha));
+        let width = |u: f64, wl: f64| w * tapered(u) * (0.8 + 0.4 * (0.5 + 0.5 * wave(&d, 20, u, 1.5))) * (0.5 + 0.5 * closing(wl, s));
+        faint.push(along(&base, d0, d1, to, 2.0 * s, &off, &width, alpha));
     }
 
     // The confident line: close to the curve, long stretches, one to four passes side by side.
@@ -286,6 +320,8 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
         // The stretches: one for a short curve; for a long one, several with the pencil lifted between.
         let total = if closed { len * 1.03 } else { len };
         let pieces = ((total / chunk).ceil() as u64).max(1);
+        // A free-hand line's stretches are whole ones from its start; the last is drawn as far as the line goes.
+        let total = if from_start { chunk * pieces as f64 } else { total };
         let start = if closed { d.at(3) * len } else { 0.0 };
         for k in 0..pieces {
             let dk = Dice::new(id, 3 + j, k);
@@ -295,22 +331,27 @@ pub fn strokes(o: &Object, g: &Geo, scale: f64) -> Vec<Stroke> {
             let over = (8.0 + 12.0 * dk.at(0)) * s;
             let mut d0 = if k == 0 { a } else { a - over };
             let mut d1 = if k + 1 == pieces { b } else { b + over * 0.3 };
-            if !closed {
+            if from_start {
+                d0 = if k == 0 { 3.0 * s * dk.at(1) } else { d0 };
+                d1 = b + over * 0.3;
+            } else if !closed {
                 d0 = d0.max(if k == 0 { len * 0.02 * dk.at(1) } else { 0.0 });
                 d1 = d1.min(if k + 1 == pieces { len * (1.0 - 0.02 * dk.at(2)) } else { len });
             }
-            if d1 - d0 < 2.0 * s {
+            if (if from_start { d1.min(len) } else { d1 }) - d0 < 2.0 * s {
                 continue;
             }
+            let to = if from_start { ((len - d0) / (d1 - d0)).min(1.0) } else { 1.0 };
             let drift = dk.pm(3) * 0.8 * s;
             let waves = ((d1 - d0) / (100.0 * s) * 1.5).max(1.0);
+            let tapered = |u: f64| if from_start { taper_to(u, to, 25.0 * s / (d1 - d0), 0.35) } else { taper(u, 0.35) };
             // The passes side by side across the curve's own width there: they meet where it thins.
             let off = |u: f64, wl: f64| closing(wl, s) * (spread * (wl / 2.0) * 0.55 + jitter + drift * (u - 0.5) + 0.35 * s * wave(&dk, 10, u, waves));
             let width = |u: f64, wl: f64| {
                 let thin = (wl / (tb * s)).clamp(0.3, 1.0);
-                w * taper(u, 0.35) * (0.85 + 0.3 * (0.5 + 0.5 * wave(&dk, 20, u, waves * 0.6))) * thin
+                w * tapered(u) * (0.85 + 0.3 * (0.5 + 0.5 * wave(&dk, 20, u, waves * 0.6))) * thin
             };
-            firm.push(along(&base, d0, d1, 1.5 * s, &off, &width, alpha));
+            firm.push(along(&base, d0, d1, to, 1.5 * s, &off, &width, alpha));
         }
     }
 
@@ -378,7 +419,7 @@ pub fn margin(scale: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::editor::make_geo;
-    use crate::model::{Kind, Point, PointExt};
+    use crate::model::{Point, PointExt};
 
     fn line(id: u64, pts: &[(f64, f64)], thick: f64) -> Object {
         let mut o = Object::new(id, Kind::Line, 0);
@@ -457,6 +498,36 @@ mod tests {
                 }
             }
             assert!(changes <= 2, "{changes}");
+        }
+    }
+
+    #[test]
+    fn a_free_lines_strokes_stay_where_they_are_while_it_grows() {
+        // A wave drawn from left to right, as the editor shows it: thin at its start.
+        let shown = |n: usize| -> Vec<Stroke> {
+            let samples: Vec<Sample> = (0..n).map(|k| Sample { p: v(100.0 + k as f64 * 1.5, 300.0 + 40.0 * (k as f64 * 0.02).sin()), w: (1.0 + k as f64 * 0.05).min(4.0), edge: 0 }).collect();
+            let mut o = line(7, &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)], 4.0);
+            o.kind = Kind::Free;
+            o.points[0].thickness = 1.0;
+            let bbox = crate::geom::bounds(&samples);
+            strokes(&o, &Geo { shaft: samples.clone(), samples, head: None, bbox }, 1.0)
+        };
+        for n in (60..900).step_by(35) {
+            let (a, b) = (shown(n), shown(n + 35));
+            assert!(b.len() >= a.len());
+            let end = 100.0 + (n - 1) as f64 * 1.5;
+            for s in &a {
+                // The same stroke later: every part of it stays where it was, only its tip (thin while it is
+                // being drawn, and leaning as the last few pixels do) fills out.
+                let t = b.iter().find(|t| t.pts[0].dist(s.pts[0]) < 1.0 && (t.alpha - s.alpha).abs() < 1e-9).unwrap_or_else(|| panic!("a stroke from {:?} is gone at {n}", s.pts[0]));
+                for (i, p) in s.pts.iter().enumerate().filter(|(_, p)| p.x < end - 12.0) {
+                    assert!(t.pts[i].dist(*p) < 1e-6, "{p:?} moved to {:?} at {n}", t.pts[i]);
+                    assert!(t.w[i] >= s.w[i] - 1e-6);
+                    if p.x < end - 60.0 {
+                        assert!((t.w[i] - s.w[i]).abs() < 1e-6, "{} was {} at {n}", t.w[i], s.w[i]);
+                    }
+                }
+            }
         }
     }
 

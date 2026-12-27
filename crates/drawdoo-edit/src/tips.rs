@@ -100,6 +100,8 @@ pub mod ctx {
     pub const DEFAULTS: u64 = 1 << 32;
     /// F1's magnifier is on.
     pub const MAGNIFIER: u64 = 1 << 33;
+    /// Points are hidden (vkC0+H) and none is selected.
+    pub const HIDDEN: u64 = 1 << 34;
     /// Where the pointer is (and the cheat sheet shown): their tips come first.
     pub const UNDER: u64 = ON_POINT | ON_END | ON_CURVE | ON_HANDLE | ON_TICK | CHEAT;
     /// The general ones; between both, what is selected or shown (`SEL`, `TICKS`, `HANDLES`) a little ahead.
@@ -128,6 +130,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Space+S/D", 'Q', "A square / rectangle from a corner", 45),
     (IDLE, "G", 'Q', "A rectangle that becomes a picture of the screen", 40),
     (IDLE, "C", '-', "Batch mode: a circle that selects or deletes", 38),
+    (IDLE, "vkC0+C", '-', "Copy the colour under the pointer (F6: as what)", 37),
     (IDLE, "Space+Mmouse", 'D', "Delete the segments the drag crosses", 35),
     (IDLE, "Esc", '-', "Leave Drawdoo", 34),
     (IDLE, "F3", '-', "Open, save as, import, recent ideks, tips bar", 32),
@@ -144,13 +147,14 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Ctrl+Lmouse", 'D', "A new line held to the X or Y axis", 25),
     (IDLE, "Tab+N", '-', "Names of the selected objects on / off", 24),
     (IDLE, "F5", '-', "The looks: default, glitch, scribbles", 22),
-    (IDLE, "F6", '-', "What recordings, the magnifier and snips show", 21),
+    (IDLE, "F6", '-', "What recordings, magnifier, snips, colours show", 21),
     (IDLE, "F1+Q/A/Z/S/D", '-', "What Lmouse draws: free, line, arrow, square, rect", 20),
     (IDLE, "Caps+H", 'H', "Hide the drawing (held: a peek)", 20),
     (IDLE, "Tab+C", '-', "Comments on / off", 18),
     (IDLE, "Space+N", '-', "Rename the drawdoo or the idek", 16),
     (IDLE, "Ctrl+S/D", '-', "A square / rectangle (Ctrl again: one axis)", 14),
     (IDLE, "Tab+T", '-', "Parent links show / hide", 12),
+    (IDLE, "Tab+H", '-', "Points and handles while drawing: show / hide", 11),
     (IDLE, "F2+S/D", '-', "S / D grow from a corner (again: the centre)", 10),
     (IDLE, "Caps+G", '-', "A new idek with a new drawdoo", 8),
     (IDLE, "Caps+D", '-', "The screen as a picture under everything", 8),
@@ -206,6 +210,8 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (SEL, "vkC0", '-', "The align menu", 36),
     (SEL, "Tab+Y", '-', "Swap the selected and unselected points", 36),
     (SEL, "Space+C", '-', "A comment for the active point's object", 36),
+    (SEL, "vkC0+H", '-', "Hide the selected points (their curves stay)", 35),
+    (HIDDEN, "vkC0+H", '-', "Bring the hidden points back", 60),
     (SEL, "Tab+Mmouse", 'Q', "Select all of their objects", 34),
     (SEL, "LWin+Lmouse", 'Q', "Align the selected points' handles", 34),
     (SEL, "LWin+Rmouse", 'Q', "Make the selected points sharp", 34),
@@ -236,6 +242,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (CREATING, "Ctrl", 'H', "Hold the new segment to the X or Y axis", 70),
     (CREATING | FREE | RECT, "Space", 'H', "Move it instead of growing it", 64),
     (CREATING | RECT, "1/2/3/4/E/R", 'Q', "Wheel: curvature/roundness/thickness/hue/size/turn", 56),
+    (CREATING | FREE | RECT, "Tab+H", '-', "Points and handles show / hide", 42),
     (RECT, "Wheel", '-', "Rounder (even: to a stadium; free: an ellipse)", 90),
     (RECT, "2", 'Q', "Even / free corners", 66),
     (RECT, "S/D", 'Q', "A square / a rectangle", 58),

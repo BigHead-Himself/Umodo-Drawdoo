@@ -5,6 +5,7 @@
 use draw_core::form::{color_text, read_color};
 use drawdoo_edit::capture::Capture;
 use drawdoo_edit::editor::{Art, Config, Defaults, Editor, Group, Magnifier, Stored};
+use drawdoo_edit::readout::{ColorFormat, Readout};
 use drawdoo_edit::stored::Make;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -36,7 +37,11 @@ pub struct Settings {
     pub look: Art,
     pub color_locked: bool,
     pub parent_lines: bool,
+    /// Tab+H.
+    pub draw_points: bool,
     pub tips: bool,
+    /// How the tips bar writes the color under the pointer, and what vkC0+C copies.
+    pub readout: Readout,
     pub magnifier: Magnifier,
     pub capture: Capture,
     pub defaults: Defaults,
@@ -69,7 +74,9 @@ impl Default for Settings {
             look: Art::None,
             color_locked: true,
             parent_lines: true,
+            draw_points: false,
             tips: true,
+            readout: Readout::default(),
             magnifier: Magnifier::default(),
             capture: Capture::default(),
             defaults: Defaults::factory(c.thickness, c.arrow_thickness, c.free_thickness, c.free_end_thickness, c.rect_curvature),
@@ -145,6 +152,15 @@ impl Kept for Make {
     }
 }
 
+impl Kept for ColorFormat {
+    fn read(&mut self, v: &Value) -> bool {
+        take(self, ColorFormat::ALL.into_iter().find(|f| v.as_str().is_some_and(|w| f.label().eq_ignore_ascii_case(w))))
+    }
+    fn write(&self) -> Value {
+        self.label().to_lowercase().into()
+    }
+}
+
 /// How new objects of a kind are, in the words of the drawdoo file.
 impl Kept for Stored {
     fn read(&mut self, v: &Value) -> bool {
@@ -188,7 +204,12 @@ fn each(s: &mut Settings, f: &mut dyn FnMut(&str, &mut dyn Kept)) {
     f("names", &mut s.names);
     f("look", &mut s.look);
     f("parent-lines", &mut s.parent_lines);
+    f("points-while-drawing", &mut s.draw_points);
     f("tips", &mut s.tips);
+    f("pointer-color/rgb", &mut s.readout.rgb);
+    f("pointer-color/hex", &mut s.readout.hex);
+    f("pointer-color/hsl", &mut s.readout.hsl);
+    f("pointer-color/copy", &mut s.readout.copy);
     f("color/locked", &mut s.color_locked);
     f("zones/select", &mut s.select_radius);
     f("zones/select-end", &mut s.select_radius_end);
@@ -234,7 +255,9 @@ impl Settings {
             look: e.art,
             color_locked: e.color_locked,
             parent_lines: e.parent_lines,
+            draw_points: e.draw_points,
             tips: e.tips,
+            readout: e.readout,
             magnifier: Magnifier { on: false, ..e.mag },
             capture: e.capture,
             defaults: e.defaults.clone(),
@@ -245,6 +268,7 @@ impl Settings {
     /// Those that the editor has, given to it.
     pub fn give(&self, e: &mut Editor) {
         (e.names, e.art, e.color_locked, e.parent_lines, e.capture) = (self.names, self.look, self.color_locked, self.parent_lines, self.capture);
+        (e.draw_points, e.readout) = (self.draw_points, self.readout);
         e.set_defaults(self.defaults.clone());
         e.set_tips(self.tips);
         e.mag = self.magnifier.clamped();
@@ -349,13 +373,15 @@ mod tests {
         s.look = Art::Scribbles;
         s.capture.rec_widgets = true;
         s.magnifier.zoom = 4.0;
+        s.draw_points = true;
+        s.readout = Readout { hex: true, copy: ColorFormat::Hsl, ..s.readout };
         s.defaults.lmouse = Make::Arrow;
         s.defaults.copy_kind.insert("line".into(), false);
         s.defaults.kinds.get_mut("line").unwrap().color = Some([0.0, 100.0, 100.0, 100.0]);
         k.keep(&s).unwrap();
         assert_eq!(
             read()["set"],
-            json!({"names": true, "look": "scribbles", "magnifier/zoom": 4, "record/widgets": true, "keys/lmouse": "arrow", "new/line": {"color": "#ff0000", "width": 2, "width-ends": 2}, "copies/line": false})
+            json!({"names": true, "look": "scribbles", "points-while-drawing": true, "pointer-color/hex": true, "pointer-color/copy": "hsl", "magnifier/zoom": 4, "record/widgets": true, "keys/lmouse": "arrow", "new/line": {"color": "#ff0000", "width": 2, "width-ends": 2}, "copies/line": false})
         );
         let (_, back, wrong) = Keeper::open(&d);
         assert!(wrong.is_empty() && back == s, "{wrong:?}");

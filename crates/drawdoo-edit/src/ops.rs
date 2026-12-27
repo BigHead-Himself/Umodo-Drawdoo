@@ -11,6 +11,7 @@
 pub use draw_core::ops::*;
 
 use crate::model::{Doc, Id, Object};
+use std::collections::HashMap;
 
 /// The steps of the open drawdoo and its undo and redo stacks.
 #[derive(Clone, Debug, Default)]
@@ -69,8 +70,16 @@ impl History {
         Some(self.does(doc, step))
     }
 
-    /// Does what a step says.
+    /// Does what a step says. Points that are hidden now stay so, and the others are seen: hiding them is no step that is
+    /// taken back.
     fn does(&mut self, doc: &mut Doc, mut step: Op) -> String {
+        for c in &mut step.changes {
+            let (Some(now), Some(o)) = (doc.get(c.id), &mut c.after) else { continue };
+            if now.points.iter().chain(&o.points).any(|p| p.hidden) {
+                let now: HashMap<Id, bool> = now.points.iter().map(|p| (p.id, p.hidden)).collect();
+                o.points.iter_mut().for_each(|p| p.hidden = now.get(&p.id).copied().unwrap_or(p.hidden));
+            }
+        }
         let to: Vec<(Id, Option<Object>)> = step.changes.iter().map(|c| (c.id, c.after.clone())).collect();
         doc.apply(&to, step.order.as_ref().map(|o| o[1].as_slice()));
         step.seq = self.next_seq(doc);

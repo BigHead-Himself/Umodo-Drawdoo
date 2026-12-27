@@ -70,12 +70,11 @@ sticky object, where Drawdoo has the mouse and AutoHotkey never sees LWin+RButto
 
 A snip is only options every object has (since 2026-12-04): a picture of the screen, **Sticky** on, its aspect ratio
 locked, nobody's child. Every object's RButton menu (pictures' too) has *Sticky: On / Off* (T): a line, a rectangle or a
-pasted picture can be made sticky, and a snip made not sticky (it is then an ordinary picture). Files from before, with
-a picture's `pinned`, open with that picture sticky (draw-core's `Object::sticky` / `is_sticky`).
+pasted picture can be made sticky, and a snip made not sticky (it is then an ordinary picture).
 
 Snips go to ideks of their own (since 2026-12-04): `snips\snip-#####` in the drawdoos folder, with their own counter
 (`snips\.last-snip-number`; the drawdoos in them share the common drawdoo numbers, e.g.
-`snips\snip-00001\drawdoo-00035.json`, its pictures beside it). On a snip, if the open idek is a snip idek holding
+`snips\snip-00001\drawdoo-00035.draw`, its pictures beside it). On a snip, if the open idek is a snip idek holding
 nothing but snips (pictures made by the snip, sticky or not), the snip is added to its drawdoo; otherwise (a work idek
 is open, or something else was drawn in the snip idek) a new snip idek is made and opened first, and if that snip ends
 with nothing the idek that was open comes back. A folder whose name is not a number (a literal `snip-#####`) is not
@@ -123,6 +122,15 @@ disc ringed dark outside and light inside, so it shows on any background (even t
 zone (the green dot) all of that object's points show (6 px at least) and no other object's. In a point's selection
 zone the pointer becomes four small rounded triangles round an empty octagon (the point shows through); dragging a
 point keeps the pointer on its centre, wherever on the point you pressed. Over a menu or panel the pointer is an arrow.
+
+**While an object is being drawn** (2026-12-27), from the press that begins it to the click that ends it (a line or point,
+an arrow, a square or rectangle, a free-hand line, G, a snip, an end being extended), no points and handles show, of any
+object: no point marks, handles, ticks or insert dot, and no room round points in glitch pixels. **Tab+H** shows them, or
+hides them again, before or while drawing; it is remembered (settings.json `points-while-drawing`, off at first). They are not drawn
+at all then, so they are neither in the magnifier nor in recordings, whatever F6 says; everything else stays as it is
+(the magnifier, names, comments, parent links, notes). Editing is not drawing: while points are dragged or inserted they
+show as ever. H is Drawdoo's only while Tab is held, M only while Space is (Space+M, the mirror menu); alone they go on
+to the program in front.
 
 **Since 2026-12-01 (branch drawdoo-point-on-curve)**, where the rows below say otherwise, this holds:
 
@@ -203,7 +211,20 @@ F1, F2): only its combinations. When they do not all fit, the last section is "M
 the cheat sheet); clicks elsewhere on the bar do nothing. Menus, bars, text fields and the cheat sheet keep above it.
 F3's menu (T) turns it on or off (remembered; on by default). Two lines, not three: laid out on a full-HD screen,
 every context that needs "More" with two lines (the idle ones) needs it with three too, and every other context fits
-in two (`tipsreport` in a replay script writes the numbers).
+in two, the readout below at its usual width (`tipsreport` in a replay script writes the numbers).
+
+At the bar's right end (2026-12-26; the tips keep left of it):
+- **The length of the curve**, in pixels, from the active point to the selected point of the same object farthest from
+  it along the curve; nothing when no other point of that object is selected. The curve is the one drawn: rounded
+  corners as their arcs (a rounded corner's point counts at the middle of its arc), an arrow to its tip. On a closed
+  object each point is as far as the shorter way round, as Shift+LButton goes.
+- **The colour under the pointer**: a square of it, its HSV ("210, 45, 80": hue 0 to 360, saturation and value 0 to
+  100) and its RGB. F6's menu says what shows beside HSV (R RGB, T HEX, Y HSL, each on or off) and what **vkC0+C**
+  copies as text (F HSV, G RGB, H HEX, J HSL); vkC0+C works whatever is under way and with the bar off too, and a note
+  says what was copied. It is the colour programs and the drawing show there (`pixel.rs`): Drawdoo's points, menus and
+  the bar itself are not in it (unless F6 puts the widgets in recordings), nor its veil, which makes white 254. Looked
+  at as the pointer moves and ten times a second, on a thread of its own, since a copy of the screen waits for
+  Windows' next frame (13 ms).
 
 **Creating** (a press starts it, letting go ends it, Esc before that cancels; the wheel and Ctrl work while held)
 
@@ -221,7 +242,7 @@ in two (`tipsreport` in a replay script writes the numbers).
 | D | A rectangle growing from its centre (rounded corners, even ones by default); wheel: rounder, all the way to a stadium (with free corners, 4: to an ellipse) |
 | S | A square growing from its centre, as round as the last square (even corners); wheel up to a circle |
 | Space+D / Space+S | The same, growing from the corner where you pressed |
-| Q | Free-hand: drag; on letting go the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1 |
+| Q | Free-hand: drag; the stroke is smoothed (the hand's wobble, over about 6 px) and fitted to few points (within 4 px; corners kept sharp; 3 points at least, so a short stroke keeps its thick middle); thickness 1, 4, 1. This happens while you draw (2026-12-27): behind the pointer the line is already the finished one and stays as it is; only its last stretch (mostly 100 to 350 px) still follows the pointer, and is fitted on letting go. Its first point is thin from the start |
 
 **Changing what is selected** (held popups: the bar follows the pointer sideways, letting go keeps the value, Esc puts
 it back; the wheel moves along the bar; several different values show "Various" and all move by the same amount: the
@@ -234,22 +255,25 @@ pointer stops at the bar's end, and moving on only moves the values, until the l
 | 4 | Corners: the selected points switch between free and even (all even when one was free; one operation). Free: each side of a point rounds by its own length (a rectangle at curvature 1 is its ellipse). Even: both sides by the shorter one, so round corners look alike however long the sides are (a rectangle at curvature 1 is a stadium). New D and S shapes start even, everything else free (F4 can change that). With LButton held (points pressed, dragged, extended or inserted) or while drawing: the same, inside that operation |
 | 2 (hold) | Thickness (1 to 30) |
 | r (hold) / Tab+r | Rotate around their centre / around the active point (±180°, up = counterclockwise) |
-| e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3) |
+| e (hold) / Tab+e | Spread from their centre / from the active point (÷3 to ×3). An object scaled whole keeps its shape (2026-12-27): its corners' roundness scales with it, here and wherever else an object is scaled (the wheel's E, a corner with the aspect ratio locked, with its parent, LAlt+E, Fit to screen); held to X or Y, each corner keeps the roundness its bar shows. Its thickness stays |
 | vkC0+1 / vkC0+2 | The active point's curvature / thickness to all selected points |
 | 3 | The colour panel, for the objects with a selected point (changes at once): a Line column (H, S, V, A sliders and fields, an eyedropper, DEFAULT: the kind's default colour) and, when one of them is a closed shape, an Inside column to its right (the same for the colour inside closed shapes; it starts see-through, alpha 0; alpha 0 again: nothing). S, V and A locked at 80, 80, 100 until the padlock is clicked (the inside's alpha is never locked; a new inside hue from see-through makes it opaque); the padlock stays as you leave it. The inside is drawn under the line, in every look (F5, F6 too) |
 | Eyedropper (the pipette in a column) | The panel hides; a loupe beside the pointer shows the 15 x 15 pixels round it, the middle one framed, its colour written; a click takes that pixel's colour (the screen as you see it, drawings included); the arrow keys move the pointer one pixel; Esc or RButton: back to the panel |
 | vkC0+3 | The active object's colour to the objects with a selected point |
+| vkC0+C | The colour under the pointer copied as text (its HSV unless F6 says RGB, HEX or HSL; see the tips bar above) |
+| vkC0+H | The selected points hidden (2026-12-27): their curves stay, but they show no marks, handles or ticks, nothing selects or deletes them (Ctrl+A, batch mode, a drag of X...), a line is not extended from a hidden end, and no point goes on (nor is a segment deleted) between two hidden ones. An object with every point hidden is out of the way: a press on it draws, Space-drag and Tab+A pass it by, a sticky one lets the pointer through; the menu inside a closed one still opens. With some hidden, what moves the whole object still moves them all. Pressed with no point selected: all hidden points back. No step of undo; the points say it themselves in the drawdoo (`hidden`), so it lasts over a restart |
 | vkC0 (alone) | The align menu: points to the active one's X or Y, points to their average X or Y, objects to the active object's left, right, top or bottom |
 | Tab+1 / Tab+2 | Objects with a selected point up / down the layer stack; a note says which layer they are on now (1 is the bottom) |
 | Space (drag) | The object whose curve is nearest the pointer moves whole, whatever is selected (Space held, the pointer moved more than 8 px before any other key) |
 | Space+Z | An open object becomes an arrow (its head at the end nearest the active point), or an arrow a line |
 | F | Two open objects with an end selected each: joined (the name of the one with the active point). Otherwise the active point's object is closed, its points moved out (corners lie outside a closed curve) until each corner's arc passes where the open curve went through the point. Ctrl+F: closed with the points where they are (the curve moves in) |
 | n or F2 / Space+N or Insert | Rename the active point's object / the file (typing in your keyboard layout, accents included). F2 waits while the magnifier is on (N renames) |
-| F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered; it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
+| F1 (alone) | The magnifier on / off (since 2026-12-04): a circle round the pointer, what is under it (programs and the drawing) enlarged, following the pointer; only a view (clicks and drawing happen at the pointer, the pixel under it framed). While it is on: F2 held + Wheel its size, F3 held + Wheel its zoom (F2's rename and F3's menu wait until it is off). Default 260 px across, 2.5 times (80 to 900 px, 1.25 to 12 times); its pixels stay square from 2 times on. Size and zoom are remembered (prefs.json `magnifier`); it goes off with Drawdoo. Drawn in the editing layer: left out of screen captures and recordings. Its copy of the screen is taken as the pointer moves and 25 times a second (`MAG_REFRESH`); the editing layer itself (points, menus) is not in it. F1 with Q / A / Z / S / D still chooses what an LButton drag draws |
+| Tab+H | Points and handles show / hide while an object is being drawn (hidden at first; see "While an object is being drawn" above) |
 | Tab+N | Names on / off. While on, every object with a selected point shows its name above it (and hides it when nothing of it is selected): in the drawing (so in recordings), the object's colour on a rounded box of the same hue, 80 % opaque, its value 40 away. Remembered between runs |
 | F4 | Settings of new objects (see "Settings of new objects" below) |
 | F5 | The looks, a menu (2026-12-04; F5 again closes it): D default (smooth strokes), G glitch pixels, S scribbles. Glitch pixels: the drawing becomes glitchy flat-colour pixels instead of smooth strokes: a pixel grid as wide as the stroke (3 px at least; a stroke no wider than a pixel is one pixel thick), some pixels in an offset colour (cyan, magenta, yellow on white), some stretched or turned, small ones sprinkled round a fifth of them, two to five pixels away (the glitter), see-through ones at the edges, a dark shadow under each. An arrow's head (its base, from barb to barb, twice as long as a smooth arrow's): finer pixels filling its outline, ringed by a dark pixel outline, a cyan and a magenta copy split off its sides, and the shaft's pixels calm near it. Points get room round them (the pixels under and 3 px round each shown point are left out: on your screen only, never while a recodoo records). Decided by a hash of each grid cell, so they stay put while an object stands still. Remembered between runs |
-| F6 | What screen recordings, the magnifier and snips show, a menu in sections (2026-12-04; F6 again closes it; see "Recordings, the magnifier and snips"): 1 Record Mindoo, 2 Record Drawdoo; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo's widgets; Z X C V snips hold objects, widgets, magnifier, Mindoo's widgets. A switch keeps the menu open. Scribbles (F5's S): the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
+| F6 | What screen recordings, the magnifier and snips show, a menu in sections (2026-12-04; F6 again closes it; see "Recordings, the magnifier and snips"): 1 Record Mindoo, 2 Record Drawdoo; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo's widgets; Z X C V snips hold objects, widgets, magnifier, Mindoo's widgets; and the tips bar's colour (2026-12-26): R T Y RGB, HEX, HSL shown beside HSV, F G H J what vkC0+C copies (HSV, RGB, HEX, HSL). A switch keeps the menu open. Scribbles (F5's S): the drawing becomes a pencil sketch: faint, smooth tries a long way along the curve and one confident line along it (twice the weight, nearly opaque), every stroke tapered at both ends and varying in width, with a paper grain tied to the screen; thicker objects get more strokes, darker ones, and several confident passes; where the stroke thins (a free-hand line's ends, an arrow's tail) the bundle closes in and thins, down to a small point at thickness 1. An arrow's head is a V without a base, its corner one sharp, thick, pointed line. Remembered between runs |
 
 **Selecting**: LButton a point (only it, unless it was selected already), Ctrl+LButton (in or out of the selection),
 Shift+LButton (the points from the active one to it, the short way round, added), Ctrl+A (all), Alt+A or Alt+LButton
@@ -401,6 +425,9 @@ named in `drawdoo.log`, and stays as it is in the file.
 | `look-up-targets` | Look up what shapes point at |
 | `rehook-seconds` | How often the hooks are set again while Drawdoo is on: 5 |
 | `names`, `parent-lines`, `tips` | Whether they are shown |
+| `points-while-drawing` | Tab+H: points and handles show while an object is being drawn |
+| `pointer-color/rgb`, `pointer-color/hex`, `pointer-color/hsl` | F6: how the tips bar writes the color under the pointer, besides HSV |
+| `pointer-color/copy` | What vkC0+C copies: "hsv", "rgb", "hex" or "hsl" |
 | `look` | "none", "glitch", "scribbles" |
 | `color/locked` | The padlock of the color panel |
 | `zones/select`, `zones/select-end`, `zones/extend`, `zones/curve`, `zones/show`, `zones/circle` | How near the pointer has to be, in pixels, to select a point, one at an open end, to extend, to insert on a curve, to show points; and the circle of the batch keys |
@@ -420,7 +447,7 @@ windows of its own, each in or out of recordings as F6 says (`drawdoo_edit::capt
 
 - **Objects**: the drawing window. **Widgets**: the editing window (points, handles, menus, toasts, the cheat sheet,
   parenting lines, and since this round the names and comments, which stay on it while Drawdoo is off) and the tips
-  bar; what is hidden on the screen is hidden in recordings too. **Magnifier**: F1's magnifier, a window of its own,
+  bar; what is hidden on the screen is hidden in recordings too (as the points and handles are while drawing: Tab+H). **Magnifier**: F1's magnifier, a window of its own,
   beside the pointer while it is recorded (on it, its window would be in the screen it copies: it would magnify
   itself).
 - Defaults, as before the menu: objects recorded, widgets and magnifier not; the magnifier shows the objects; a snip
@@ -509,7 +536,7 @@ During a recodoo session (`C:\Users\Anon\speech2text-claude`, `python\recodoo\dr
 ## Building and testing
 
 ```
-cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (154 tests)
+cargo test --workspace                           # geometry, glitch pixels, scribbles, every gesture (183 tests)
 pwsh -File install.ps1                           # release build, install, restart
 target\release\drawdoo.exe --replay script.txt --shots <dir> --dir <data> --app-dir <dir>
 ```

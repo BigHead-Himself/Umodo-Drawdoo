@@ -19,9 +19,11 @@
 //! (`Effect::Warp`): on the dragged point's centre, or on the bar, held at
 //! its end while the values go on moving.
 
+use crate::freehand::Freehand;
 use crate::geom::{self, GPt, Handles, Sample, V, v};
 use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt, PointsAt};
 use crate::ops::{self, History, Op};
+use crate::readout::ColorFormat;
 use crate::stored::{self, Make};
 use crate::tips;
 use serde_json::{Value, json};
@@ -149,6 +151,8 @@ pub enum Effect {
     /// A picture's menu, "Copy image": the host puts it on the clipboard, for other programs the image as it shows,
     /// for Drawdoo the object itself (`paste_objects`).
     CopyPicture(Id),
+    /// vkC0+C: the host puts the colour under the pointer on the clipboard as text, written as `readout.copy` says.
+    CopyColor,
     /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
     /// and calls `grabbed`.
     Grab(Id),
@@ -411,7 +415,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
     ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idek is a folder holding drawdoos and pictures: one is open at a time."),
-    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet."),
+    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet. At its right end: the length of the curve, in pixels, from the active point to the selected point of the same object farthest from it along the curve (a closed shape: the shorter way round), and the colour under the pointer (F6: how it is written)."),
     ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
     ("#", "Drawing"),
     ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
@@ -424,6 +428,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Wheel (while drawing)", "A line or an arrow being drawn, a line being extended, or a line's end being dragged: bends that segment (a middle point, to the left of the drawing direction for wheel up). A point just inserted: its curvature"),
     ("Ctrl (after the press)", "Pressed after the main key (or let go and pressed again): keeps the new segment, or the moved points, on the X or Y axis"),
     ("Space (while drawing)", "The new object follows the pointer without growing; let Space go and it grows again"),
+    ("Tab+H", "Points and handles show / hide while an object is being drawn, on the screen, in the magnifier and in recordings (hidden at first); pressed before or while drawing. They always show when nothing is being drawn"),
     ("1/2/3/4/E/R (while drawing)", "Tapped: the wheel changes the whole new object's curvature / roundness / thickness / hue / size / turn instead of its usual job; the same key again: the usual job"),
     ("2 (while the wheel rounds)", "Switches between even and free roundness (D and S: the wheel rounds from the start)"),
     ("LAlt / LWin + Wheel", "One side only: LAlt a point's incoming handle (towards the point before it), LWin its outgoing one (they stay set by hand, also for a point just inserted and dragged on); a tick's own side; a rectangle's horizontal sides (LAlt) or vertical ones (LWin); even goes free"),
@@ -435,7 +440,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("F2+D / F2+S", "D / S grow from a corner and Space+D / Space+S from the centre (again: back)"),
     ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
-    ("Q (drag)", "A free-hand line (smoothed and fitted to few points when you let go)"),
+    ("Q (drag)", "A free-hand line (smoothed and fitted to few points as you draw)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
     ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idek, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
@@ -474,7 +479,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
     ("F4", "Settings of new objects: 1 the active object's as its kind's defaults, 2 as every kind's, 3 its kind copies the previous one of its kind (on/off), 4 every kind copies the previous object of any kind (on/off), the colour's variation, R reset"),
     ("F5", "The looks: D default (smooth strokes), G glitch pixels, S scribbles (a pencil sketch)"),
-    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording"),
+    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording. The tips bar's colour: R T Y RGB, HEX, HSL beside HSV; F G H J vkc0+C copies HSV, RGB, HEX, HSL"),
     ("#", "Selecting"),
     ("Ctrl+Lmouse", "On a point: add it to the selection, or take it out"),
     ("Shift+Lmouse", "On a point: add the points from the active one to it (the shorter way round); the others stay selected"),
@@ -487,6 +492,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Tab+Mmouse", "Select every point of each object that has a selected point"),
     ("Tab+Wheel", "Up: also select the neighbours of the selected points; down: drop the selected points at the selection's edges"),
     ("Tab+Y", "In the objects with a selected point: the selected points unselected and the others selected"),
+    ("vkc0+H", "Hide the selected points: their curves stay, but nothing selects them, extends from them or puts a point between two of them (an object with every point hidden can be drawn over as if it were not there). With no point selected: all hidden points back"),
     ("#", "Deleting"),
     ("X or Delete (drag)", "Delete the selected points, or, on an unselected point, only that point; dragging deletes every point crossed (an object may split)"),
     ("Mmouse (drag)", "Same as above."),
@@ -500,6 +506,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
     ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idek folder merged into this idek, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
+    ("vkc0+C", "Copy the colour under the pointer as text (\"210, 45, 80\": its HSV, unless F6 chose RGB, HEX or HSL), whatever is under way"),
     ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
     ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
     ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
@@ -585,6 +592,9 @@ struct Item {
     level: u8,
     header: bool,
 }
+
+/// F6's keys for what vkC0+C copies.
+const COPY_KEYS: [(char, ColorFormat); 4] = [('f', ColorFormat::Hsv), ('g', ColorFormat::Rgb), ('h', ColorFormat::Hex), ('j', ColorFormat::Hsl)];
 
 fn item(key: char, label: impl Into<String>, enabled: bool, tip: impl Into<String>) -> Item {
     Item { key, label: label.into(), enabled, tip: tip.into(), level: 0, header: false }
@@ -763,7 +773,7 @@ pub enum MenuKind {
     Mirror,
     /// F5: the artistic look (smooth strokes, glitch pixels, scribbles).
     Art,
-    /// F6: what recordings, the magnifier and snips show (`capture`).
+    /// F6: what recordings, the magnifier and snips show (`capture`), how the tips bar writes colours (`readout`).
     Capture,
 }
 
@@ -963,7 +973,7 @@ enum Gesture {
     /// `sides`: how many points (V and the wheel: 3 a triangle, 4, 5 a pentagon...).
     /// `grab`: made with G: picture settings, and the screen under it becomes its picture when it ends.
     Rect { main: Main, square: bool, from_centre: bool, start: V, round: [f64; 2], curv: f64, obj: Option<Id>, k: f64, angle: f64, even: bool, sides: usize, grab: bool },
-    Free { main: Main, raw: Vec<V>, t0: i64, path: Vec<[f64; 3]> },
+    Free { main: Main, line: Box<Freehand>, t0: i64, path: Vec<[f64; 3]> },
     Delete { main: Main, mode: DelMode, pts: HashSet<Id>, edges: HashSet<(Id, usize)>, last: V },
     Popup { main: Main, bar: Bar },
     Batch { main: Main, act: BatchAct, pts: HashSet<Id>, edges: HashSet<(Id, usize)> },
@@ -1016,6 +1026,22 @@ pub enum Hit {
     Extend { obj: Id, at_start: bool, at: V },
     Curve { obj: Id, edge: usize, at: V },
     Outer,
+}
+
+/// The points of a drawing that are hidden (vkC0+H).
+fn hidden_in(doc: &Doc) -> HashSet<Id> {
+    doc.objects.iter().flat_map(|o| &o.points).filter(|p| p.hidden).map(|p| p.id).collect()
+}
+
+/// Has the points of an object say whether they are hidden. Whether that changed something.
+fn mark_hidden(o: &mut Object, hidden: &HashSet<Id>) -> bool {
+    let mut changed = false;
+    for p in &mut o.points {
+        let is = !hidden.is_empty() && hidden.contains(&p.id);
+        changed |= p.hidden != is;
+        p.hidden = is;
+    }
+    changed
 }
 
 fn is_ctrl(k: u16) -> bool {
@@ -1187,6 +1213,12 @@ pub struct Editor {
     pub capture: crate::capture::Capture,
     /// Mindoo, as the host last heard: None not running, else whether its widgets are in recordings.
     pub mindoo: Option<bool>,
+    /// F6: how the tips bar writes the colour under the pointer, and what vkC0+C copies.
+    pub readout: crate::readout::Readout,
+    /// The colour under the pointer (red, green, blue), as the host last looked (while the tips bar shows).
+    pub pixel: Option<[u8; 3]>,
+    /// The active object's `geom::edge_lengths`, for its `rev`.
+    lengths: Option<(Id, u64, Vec<f64>)>,
     /// 4 switched the corners during the gesture (for its note).
     even_used: bool,
     /// The colour panel's padlock (S, V and A locked), kept between panels.
@@ -1207,10 +1239,17 @@ pub struct Editor {
     space_move: Option<V>,
     /// Tab+T: the dotted lines between children and their parents show (the editing layer only).
     pub parent_lines: bool,
+    /// Tab+H: points and handles show while an object is being drawn too (off: `points_hidden`).
+    pub draw_points: bool,
     /// The open idek's name (the host keeps it up to date), for renaming it.
     pub idek_name: String,
     /// Objects the gesture under way moved because their parent moved (not edited themselves).
     followers: HashSet<Id>,
+    /// Per object the gesture under way scales: what its corners' roundness goes by (`scale_rounds`).
+    rounds: HashMap<Id, Rounds>,
+    /// vkC0+H: the points hidden (no marks, handles or ticks; nothing selects them); their curves show. The
+    /// points say it themselves (`Point::hidden`); here, so that they are found by their numbers.
+    hidden: HashSet<Id>,
     /// LWin tapped: the handles of the points near the pointer show (LWin held: while it is held).
     pub show_handles: bool,
     /// LWin is down: since when, and whether a click or the wheel used it (then it is no tap).
@@ -1265,6 +1304,7 @@ const STUB_PX: f64 = 18.0;
 impl Editor {
     pub fn new(doc: Doc, ops: Vec<Op>, cfg: Config) -> Editor {
         let defaults = Defaults::factory(cfg.thickness, cfg.arrow_thickness, cfg.free_thickness, cfg.free_end_thickness, cfg.rect_curvature);
+        let hidden = hidden_in(&doc);
         Editor {
             doc,
             history: History::from_ops(ops),
@@ -1325,6 +1365,9 @@ impl Editor {
             loupe: None,
             mag: Magnifier::default(),
             capture: crate::capture::Capture::default(),
+            readout: crate::readout::Readout::default(),
+            pixel: None,
+            lengths: None,
             mindoo: None,
             even_used: false,
             color_locked: true,
@@ -1335,8 +1378,11 @@ impl Editor {
             hover_curve: None,
             space_move: None,
             parent_lines: true,
+            draw_points: false,
             idek_name: String::new(),
             followers: HashSet::new(),
+            rounds: HashMap::new(),
+            hidden,
             show_handles: false,
             lwin: None,
             sel_ticks: Vec::new(),
@@ -1352,6 +1398,7 @@ impl Editor {
     /// the selection, gesture and menus are dropped; the clipboard stays.
     pub fn replace_doc(&mut self, doc: Doc, ops: Vec<Op>) {
         self.cancel_all();
+        self.hidden = hidden_in(&doc);
         self.doc = doc;
         self.history = History::from_ops(ops);
         self.sel.clear();
@@ -1412,9 +1459,15 @@ impl Editor {
 
     /// How wide point i of `o` is drawn (pixels; 0: not drawn). Selected and
     /// active: 16. Unselected: hidden beyond 70 px from the pointer, 6 px there,
-    /// growing to 12 px at the edge of its selection zone.
+    /// growing to 12 px at the edge of its selection zone. While an object is being drawn: none (Tab+H).
     pub fn mark_size(&self, o: &Object, i: usize) -> f64 {
+        if self.points_hidden() {
+            return 0.0;
+        }
         let p = &o.points[i];
+        if self.hidden.contains(&p.id) {
+            return 0.0;
+        }
         if self.sel_set.contains(&p.id) {
             return self.sz(16.0);
         }
@@ -1438,6 +1491,12 @@ impl Editor {
         }
         let t = (far - d) / (far - r);
         self.sz(6.0 + 6.0 * t)
+    }
+
+    /// An object is being drawn or extended (from the press that began it to the click that ends it) and Tab+H
+    /// keeps the points and handles off meanwhile: no point, handle, tick or insert dot shows, of any object.
+    pub fn points_hidden(&self) -> bool {
+        self.creating() && !self.draw_points
     }
 
     /// The unselected points the pointer is near enough to show (they change as it moves).
@@ -1653,12 +1712,17 @@ impl Editor {
         self.new_color_of(&st, id)
     }
 
-    /// The free-hand stroke being drawn (Q), as the pointer went.
-    pub fn preview(&self) -> Option<(&[V], f64)> {
-        match &self.gesture {
-            Gesture::Free { raw, .. } => Some((raw.as_slice(), self.settings_for(Group::Free, self.doc.ids.next_object).thick_mid.unwrap_or(self.cfg.free_thickness) * self.scale)),
-            _ => None,
-        }
+    /// The free-hand line being drawn (Q), as it stands: an object with the id and the colour it will get (the
+    /// looks go by the id), and its curve. Its points here only carry its thickness.
+    pub fn preview(&self) -> Option<(Object, Geo)> {
+        let Gesture::Free { line, .. } = &self.gesture else { return None };
+        let samples = line.samples();
+        let (a, b) = (samples.first()?.p, samples.last()?.p);
+        let mut o = Object::new(self.doc.ids.next_object, Kind::Free, self.now);
+        o.color = self.preview_color();
+        o.points = [(a, line.ends()), (a.lerp(b, 0.5), line.thick()), (b, line.thick())].map(|(p, t)| Point::at(0, p, t, 1.0, 0)).to_vec();
+        let bbox = geom::bounds(&samples);
+        Some((o, Geo { shaft: samples.clone(), samples, head: None, bbox }))
     }
 
     /// A value on the bar (0 bottom, 1 top): curvature -1 to 1, thickness 1 to 30.
@@ -1825,6 +1889,8 @@ impl Editor {
         }
         if !self.sel.is_empty() {
             c |= SEL;
+        } else if self.hidden_count() > 0 {
+            c |= HIDDEN;
         }
         if !self.sel_ticks.is_empty() {
             c |= TICKS;
@@ -1863,6 +1929,24 @@ impl Editor {
     pub fn tips_now(&self) -> Vec<tips::Tip> {
         let (c, held) = self.tip_context();
         tips::tips_for(c, &held)
+    }
+
+    /// The length of the curve, in pixels, from the active point to the selected point of the same object that is
+    /// farthest from it along the curve (on a closed one each point the shorter way round, as Shift+Lmouse goes).
+    /// None: no other point of that object is selected.
+    pub fn selected_length(&mut self) -> Option<f64> {
+        let (oi, i) = self.active.and_then(|a| self.doc.locate(a))?;
+        let o = &self.doc.objects[oi];
+        let others: Vec<usize> = o.points.iter().enumerate().filter(|(j, p)| *j != i && self.sel_set.contains(&p.id)).map(|(j, _)| j).collect();
+        if others.is_empty() {
+            return None;
+        }
+        let (id, rev) = (o.id, self.rev(o.id));
+        if self.lengths.as_ref().is_none_or(|l| (l.0, l.1) != (id, rev)) {
+            self.lengths = Some((id, rev, geom::edge_lengths(&o.gpts(), o.closed)));
+        }
+        let edges = &self.lengths.as_ref()?.2;
+        others.iter().map(|&j| geom::length_between(edges, o.points.len(), i, j)).max_by(f64::total_cmp)
     }
 
     /// The screen an object's name and comments are kept on: the one nearest the middle of its points.
@@ -2040,14 +2124,18 @@ impl Editor {
         }
     }
 
+    /// (Hidden points are never selected: here and in `select_add`.)
     fn select_only(&mut self, pts: &[Id], active: Option<Id>) {
-        self.sel = pts.to_vec();
-        self.sel_set = pts.iter().copied().collect();
-        self.active = active.or_else(|| pts.last().copied());
+        self.sel = pts.iter().copied().filter(|p| !self.hidden.contains(p)).collect();
+        self.sel_set = self.sel.iter().copied().collect();
+        self.active = active.filter(|a| !self.hidden.contains(a)).or_else(|| self.sel.last().copied());
         self.sel_changed();
     }
 
     fn select_add(&mut self, pt: Id, make_active: bool) {
+        if self.hidden.contains(&pt) {
+            return;
+        }
         if self.sel_set.insert(pt) {
             self.sel.push(pt);
         }
@@ -2167,6 +2255,7 @@ impl Editor {
     fn begin_edit(&mut self) {
         self.snap = Some(self.doc.objects.clone());
         self.followers.clear();
+        self.rounds.clear();
     }
 
     /// Puts everything back as it was when the gesture began.
@@ -2212,6 +2301,10 @@ impl Editor {
                 // A copy doesn't point at what the first one did.
                 o.points_at.clear();
             }
+        }
+        // Points that were made out of hidden ones show.
+        for o in &mut self.doc.objects {
+            mark_hidden(o, &self.hidden);
         }
         // A point is curved or rounded, never both: what made a rounded corner smooth (dissolving a neighbour,
         // inserting beside it, its handles) leaves a roundness that rounds nothing; it goes.
@@ -2341,7 +2434,7 @@ impl Editor {
         let ext = self.sz(self.cfg.extend_zone);
         let cz = self.sz(self.cfg.curve_zone);
         for o in self.doc.objects.iter().rev() {
-            if self.muted(o) {
+            if self.out_of_reach(o) {
                 continue;
             }
             let Some(g) = self.geo.get(&o.id) else { continue };
@@ -2354,7 +2447,7 @@ impl Editor {
             }
             for (i, pt) in o.points.iter().enumerate() {
                 let d = pt.p().dist(p);
-                if d <= self.sel_radius(o, i) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                if d <= self.sel_radius(o, i) && !self.hidden.contains(&pt.id) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                     best = Some((d, Hit::Point { obj: o.id, pt: pt.id }));
                 }
             }
@@ -2372,7 +2465,7 @@ impl Editor {
             let n = o.points.len();
             for (i, at_start) in [(0, true), (n - 1, false)] {
                 let d = o.points[i].p().dist(p);
-                if d <= ext && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                if d <= ext && !self.hidden.contains(&o.points[i].id) && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                     best = Some((d, Hit::Extend { obj: o.id, at_start, at: o.points[i].p() }));
                 }
                 if n == 1 {
@@ -2397,6 +2490,12 @@ impl Editor {
                 let s = &g.samples;
                 let k = (j + 1) % s.len();
                 let at = s[j].p.lerp(s[k].p, t);
+                // No point goes between two hidden ones, nor right at a hidden one.
+                let e = s[k].edge;
+                let at_hidden = [e, (e + 1) % o.points.len()].iter().any(|&i| self.hidden.contains(&o.points[i].id) && o.points[i].p().dist(at) <= self.sel_radius(o, i));
+                if at_hidden || self.edge_hidden(o, e) {
+                    continue;
+                }
                 best = Some((d, Hit::Curve { obj: o.id, edge: s[k].edge, at }));
             }
         }
@@ -2413,7 +2512,7 @@ impl Editor {
             .objects
             .iter()
             .rev()
-            .filter(|o| o.sticky && !self.muted(o))
+            .filter(|o| o.sticky && !self.out_of_reach(o))
             .find(|o| {
                 self.geo.get(&o.id).is_some_and(|g| {
                     if o.is_closed_shape() {
@@ -2434,8 +2533,8 @@ impl Editor {
         self.prepare();
         let m = margin;
         let mut out: Vec<[f64; 4]> = Vec::new();
-        for o in self.doc.objects.iter().filter(|o| o.sticky && !self.muted(o)) {
-            for q in &o.points {
+        for o in self.doc.objects.iter().filter(|o| o.sticky && !self.out_of_reach(o)) {
+            for q in o.points.iter().filter(|q| !self.hidden.contains(&q.id)) {
                 out.push([q.x - m, q.y - m, q.x + m, q.y + m]);
             }
             let Some(g) = self.geo.get(&o.id) else { continue };
@@ -2519,6 +2618,7 @@ impl Editor {
             self.sync_relative();
             return;
         }
+        let hidden = self.points_hidden();
         match ev {
             Input::Move { x, y } => {
                 let p = v(x, y);
@@ -2544,6 +2644,11 @@ impl Editor {
             self.fix_aspect();
             self.fix_pictures();
             self.follow_parents();
+            self.scale_rounds();
+        }
+        if self.points_hidden() != hidden {
+            // Drawing began or ended: the points and handles go or come back at once.
+            self.dirty = true;
         }
         self.sync_relative();
         if self.tips {
@@ -2655,6 +2760,11 @@ impl Editor {
                 let c = self.cursor;
                 self.gesture_move(c);
             }
+            return;
+        }
+        if k == vk::C && self.held.contains(&vk::OEM3) && !self.ctrl() && !self.alt() {
+            // vkC0+C: the colour under the pointer, whatever is under way or open (it changes nothing there).
+            self.effects.push(Effect::CopyColor);
             return;
         }
         self.main_down(Main::Key(k));
@@ -3618,6 +3728,7 @@ impl Editor {
                 L::K2 => self.copy_from_active("roundness"),
                 L::K3 => self.copy_from_active("thickness"),
                 L::K4 => self.copy_from_active("colour"),
+                _ if m == Main::Key(vk::H) => self.hide_points(),
                 _ => {}
             }
             return;
@@ -3633,6 +3744,7 @@ impl Editor {
                 (L::N, _) => self.toggle_names(),
                 (L::Y, _) => self.invert_selection(),
                 (L::C, _) => self.toggle_comments(),
+                (_, Main::Key(vk::H)) => self.toggle_draw_points(),
                 (L::T, _) => {
                     self.parent_lines = !self.parent_lines;
                     self.edit_changed();
@@ -3829,10 +3941,12 @@ impl Editor {
         matches!(self.gesture, Gesture::New { .. } | Gesture::Extend { .. } | Gesture::Arrow { .. } | Gesture::Rect { .. } | Gesture::Free { .. })
     }
 
-    /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square.
+    /// While creating: Lmouse ends it; D makes a square a rectangle, S a rectangle a square; Tab+H shows or
+    /// hides the points and handles.
     fn creating_down(&mut self, m: Main) {
         match m {
             Main::Btn(Btn::L) => self.finish_gesture(),
+            Main::Key(vk::H) if self.held.contains(&vk::TAB) => self.toggle_draw_points(),
             Main::Key(vk::G) => {
                 // G while drawing a square or rectangle: it ends, and the screen under it becomes its picture.
                 if let Gesture::Rect { grab, obj, .. } = &mut self.gesture {
@@ -3894,7 +4008,8 @@ impl Editor {
             let pts: Vec<Id> = self.doc.get(id).map(|o| o.points.iter().map(|q| q.id).collect()).unwrap_or_default();
             self.select_only(&pts, pts.last().copied());
             self.pin_grip = true;
-            self.begin_move(m, p, None);
+            // Whole, the points hidden (vkC0+H) too.
+            self.begin_move_of(&pts, m, p, None);
             return;
         }
         match self.hit(p, true) {
@@ -3907,8 +4022,13 @@ impl Editor {
     /// Drags the selected points; `from_pt`: the drag began on this point, and
     /// the pointer stays on its centre.
     fn begin_move(&mut self, m: Main, start: V, from_pt: Option<Id>) {
+        let sel = self.sel.clone();
+        self.begin_move_of(&sel, m, start, from_pt);
+    }
+
+    fn begin_move_of(&mut self, ids: &[Id], m: Main, start: V, from_pt: Option<Id>) {
         self.begin_edit();
-        let pts: Vec<(Id, V)> = self.sel.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
+        let pts: Vec<(Id, V)> = ids.iter().filter_map(|id| self.point(*id).map(|p| (*id, p.p()))).collect();
         let objs: Vec<Id> = {
             let mut o: Vec<Id> = pts.iter().filter_map(|(id, _)| self.owner(*id)).collect();
             o.dedup();
@@ -3937,7 +4057,7 @@ impl Editor {
         self.prepare();
         let mut best: Option<(f64, Id)> = None;
         for o in self.doc.objects.iter().rev() {
-            if self.muted(o) {
+            if self.out_of_reach(o) {
                 continue;
             }
             // Its box first: an object whose box is further than the best distance so far cannot win.
@@ -3966,7 +4086,7 @@ impl Editor {
         let Some(id) = self.nearest_object(at) else { return };
         let Some(o) = self.doc.get(id) else { return };
         let pts: Vec<Id> = o.points.iter().map(|p| p.id).collect();
-        let act = o.points.iter().min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
+        let act = o.points.iter().filter(|p| !self.hidden.contains(&p.id)).min_by(|a, b| a.p().dist(at).total_cmp(&b.p().dist(at))).map(|p| p.id);
         self.select_only(&pts, act);
     }
 
@@ -4105,7 +4225,12 @@ impl Editor {
     fn begin_free(&mut self, m: Main) {
         self.begin_edit();
         let p = self.cursor;
-        self.gesture = Gesture::Free { main: m, raw: vec![p], t0: self.now, path: vec![[p.x, p.y, 0.0]] };
+        let st = self.settings_for(Group::Free, self.doc.ids.next_object);
+        let thick = self.sz(st.thick_mid.unwrap_or(self.cfg.free_thickness));
+        let ends = self.sz(st.thick_ends.unwrap_or(self.cfg.free_end_thickness));
+        let mut line = Box::new(Freehand::new(self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, thick, ends, self.sz(self.cfg.free_smoothing)));
+        line.push(p);
+        self.gesture = Gesture::Free { main: m, line, t0: self.now, path: vec![[p.x, p.y, 0.0]] };
         self.dirty = true;
     }
 
@@ -4290,13 +4415,83 @@ impl Editor {
             self.toast("Select points first: Tab+Y swaps the selected and unselected points of their objects", 1600);
             return;
         }
-        let pts: Vec<Id> = objs.iter().filter_map(|id| self.doc.get(*id)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|id| !self.sel_set.contains(id)).collect();
+        let pts: Vec<Id> = objs.iter().filter_map(|id| self.doc.get(*id)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|id| !self.sel_set.contains(id) && !self.hidden.contains(id)).collect();
         // The active point: the newly selected one nearest the old active one.
         let at = self.active.and_then(|a| self.point(a)).map(|p| p.p());
         let active = at.and_then(|a| pts.iter().copied().filter_map(|id| self.point(id).map(|p| (id, p.p().dist(a)))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0));
         let n = pts.len();
         self.select_only(&pts, active);
         self.toast(format!("Selection swapped: {n} point{} selected", if n == 1 { "" } else { "s" }), 1200);
+    }
+
+    /// vkC0+H: the selected points hidden: no marks, handles or ticks, and nothing selects them or takes hold of a
+    /// curve between two of them; the curves show as before. With no point selected: all hidden ones back.
+    /// Nothing of the drawing changes, so it is no step of undo; it is logged, so it lasts.
+    fn hide_points(&mut self) {
+        let pts = std::mem::take(&mut self.sel);
+        let (action, note) = if pts.is_empty() {
+            let n = self.hidden_count();
+            self.hidden.clear();
+            if n == 0 {
+                self.toast("Select points first: vkC0+H hides them (their curves stay), and with none selected brings them back", 2200);
+                return;
+            }
+            ("showed", format!("showed {n} hidden point{}", if n == 1 { "" } else { "s" }))
+        } else {
+            let objs = self.owners_of(&pts);
+            let n = pts.len();
+            self.hidden.extend(pts);
+            // Points deleted for good need no keeping.
+            let live: HashSet<Id> = self.doc.objects.iter().flat_map(|o| o.points.iter().map(|p| p.id)).collect();
+            self.hidden.retain(|p| live.contains(p));
+            ("hid", format!("hid {n} point{} of {}", if n == 1 { "" } else { "s" }, self.names(&objs)))
+        };
+        self.select_only(&[], None);
+        // While a gesture changes the objects, that is noted for how they were before.
+        let mut changes = Vec::new();
+        for o in self.snap.as_mut().unwrap_or(&mut self.doc.objects) {
+            let before = o.clone();
+            if mark_hidden(o, &self.hidden) {
+                changes.push(ops::Change { id: o.id, before: Some(before), after: Some(o.clone()) });
+            }
+        }
+        for o in &mut self.doc.objects {
+            mark_hidden(o, &self.hidden);
+        }
+        let op = Op { t: self.now, action: action.into(), note: note.clone(), changes, ..Op::default() };
+        self.history.push(&mut self.doc, op);
+        self.effects.push(Effect::Saved);
+        self.toast(if self.hidden.is_empty() { note } else { format!("{note} (vkC0+H with nothing selected: back)") }, 1800);
+        self.base_changed();
+        let c = self.cursor;
+        self.update_hover(c);
+        self.dirty = true;
+    }
+
+    /// How many points of the drawing are hidden (vkC0+H).
+    pub fn hidden_count(&self) -> usize {
+        if self.hidden.is_empty() {
+            return 0;
+        }
+        self.doc.objects.iter().flat_map(|o| o.points.iter()).filter(|p| self.hidden.contains(&p.id)).count()
+    }
+
+    /// Whether Drawdoo acts as if the object were not there: a picture that is not selectable, or every point
+    /// hidden (vkC0+H).
+    fn out_of_reach(&self, o: &Object) -> bool {
+        self.muted(o) || (!self.hidden.is_empty() && !o.points.is_empty() && o.points.iter().all(|p| self.hidden.contains(&p.id)))
+    }
+
+    /// Whether both points of edge `e` are hidden (vkC0+H): no point goes on it and it is not deleted.
+    fn edge_hidden(&self, o: &Object, e: usize) -> bool {
+        let n = o.points.len();
+        !self.hidden.is_empty() && n > 0 && [e % n, (e + 1) % n].iter().all(|&i| self.hidden.contains(&o.points[i].id))
+    }
+
+    /// Tab+H: points and handles shown while an object is being drawn, or not (they always show otherwise).
+    fn toggle_draw_points(&mut self) {
+        self.draw_points = !self.draw_points;
+        self.toast(if self.draw_points { "Points and handles show while drawing (Tab+H: hide)" } else { "Points and handles hidden while drawing (Tab+H: show)" }, 1500);
     }
 
     fn toggle_names(&mut self) {
@@ -4319,6 +4514,9 @@ impl Editor {
             let (d, j, t) = geom::nearest_on(&g.samples, p, o.is_closed_shape());
             if d <= cz && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
                 let k = (j + 1) % g.samples.len();
+                if self.edge_hidden(o, g.samples[k].edge) {
+                    continue;
+                }
                 best = Some((d, Hit::Curve { obj: o.id, edge: g.samples[k].edge, at: g.samples[j].p.lerp(g.samples[k].p, t) }));
             }
         }
@@ -4347,9 +4545,9 @@ impl Editor {
         }
         // The gestures that keep growing lists are handled in place (no copies at the mouse's rate).
         match &mut self.gesture {
-            Gesture::Free { raw, path, t0, .. } => {
-                if raw.last().is_none_or(|l| l.dist(p) >= 0.5) {
-                    raw.push(p);
+            Gesture::Free { line, path, t0, .. } => {
+                if line.last().is_none_or(|l| l.dist(p) >= 0.5) {
+                    line.push(p);
                     path.push([p.x, p.y, (now - *t0) as f64]);
                 }
                 self.dirty = true;
@@ -4692,10 +4890,8 @@ impl Editor {
                 *start = *start + d;
                 *obj
             }
-            Gesture::Free { raw, .. } => {
-                for q in raw.iter_mut() {
-                    *q = *q + d;
-                }
+            Gesture::Free { line, .. } => {
+                line.shift(d);
                 self.dirty = true;
                 None
             }
@@ -4805,15 +5001,13 @@ impl Editor {
                     self.snap = None;
                 }
             },
-            Gesture::Free { raw, path, .. } => {
-                let len: f64 = raw.windows(2).map(|w| w[0].dist(w[1])).sum();
-                if len < self.sz(3.0) {
+            Gesture::Free { line, path, .. } => {
+                if line.len() < self.sz(3.0) {
                     self.snap = None;
                 } else {
                     let st = self.settings_for(Group::Free, self.doc.ids.next_object);
-                    let mid_t = self.sz(st.thick_mid.unwrap_or(self.cfg.free_thickness));
-                    let end_t = self.sz(st.thick_ends.unwrap_or(self.cfg.free_end_thickness));
-                    let mut pts = geom::fit_freehand(&raw, self.sz(self.cfg.fit_tolerance), self.cfg.corner_degrees, mid_t, self.sz(self.cfg.free_smoothing));
+                    let (mid_t, end_t) = (line.thick(), line.ends());
+                    let mut pts = line.finish();
                     if pts.len() == 2 {
                         // A short stroke still gets a middle point (thick), not a thin straight line.
                         let mid = geom::GPt { p: (pts[0].p + pts[1].p) * 0.5, thick: mid_t, curv: 1.0, ..geom::GPt::default() };
@@ -4935,7 +5129,7 @@ impl Editor {
                 continue;
             }
             for (i, p) in o.points.iter().enumerate() {
-                if geom::dist_to_seg(p.p(), a, b).0 <= self.sel_radius(o, i) {
+                if geom::dist_to_seg(p.p(), a, b).0 <= self.sel_radius(o, i) && !self.hidden.contains(&p.id) {
                     out.push(p.id);
                 }
             }
@@ -4961,7 +5155,7 @@ impl Editor {
             let count = if o.is_closed_shape() { n } else { n - 1 };
             for j in 0..count {
                 let k = (j + 1) % n;
-                if geom::seg_seg_dist(s[j].p, s[k].p, a, b) <= cz {
+                if geom::seg_seg_dist(s[j].p, s[k].p, a, b) <= cz && !self.edge_hidden(o, s[k].edge) {
                     out.push((o.id, s[k].edge));
                 }
             }
@@ -5081,7 +5275,7 @@ impl Editor {
             }
             BatchAct::DeletePoints | BatchAct::Dissolve => {
                 let snap = self.snap.clone().unwrap_or_default();
-                let under: Vec<Id> = snap.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r).map(|p| p.id).collect();
+                let under: Vec<Id> = snap.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter()).filter(|p| p.p().dist(c) <= r && !self.hidden.contains(&p.id)).map(|p| p.id).collect();
                 let mut grew = false;
                 if let Gesture::Batch { pts, .. } = &mut self.gesture {
                     for id in under {
@@ -5108,7 +5302,7 @@ impl Editor {
                     let count = if o.is_closed_shape() { n } else { n - 1 };
                     for j in 0..count {
                         let k = (j + 1) % n;
-                        if geom::dist_to_seg(c, s[j].p, s[k].p).0 <= r {
+                        if geom::dist_to_seg(c, s[j].p, s[k].p).0 <= r && !self.edge_hidden(o, s[k].edge) {
                             found.push((o.id, s[k].edge));
                         }
                     }
@@ -5323,7 +5517,7 @@ impl Editor {
     // ------------------------------------------------------------------ selection
 
     fn select_all(&mut self) {
-        let all: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter().map(|p| p.id)).collect();
+        let all: Vec<Id> = self.doc.objects.iter().filter(|o| !self.muted(o)).flat_map(|o| o.points.iter().map(|p| p.id)).filter(|p| !self.hidden.contains(p)).collect();
         let act = self.active.filter(|a| all.contains(a)).or(all.last().copied());
         self.select_only(&all, act);
     }
@@ -5408,6 +5602,7 @@ impl Editor {
                     self.fix_pictures();
                 }
                 self.follow_parents();
+                self.scale_rounds();
                 let changed: Vec<Id> = self.doc.objects.iter().map(|o| o.id).collect();
                 for id in changed {
                     self.touched(id);
@@ -5432,6 +5627,7 @@ impl Editor {
         let now = self.now;
         match self.history.undo(&mut self.doc, now) {
             Some(note) => {
+                self.hidden = hidden_in(&self.doc);
                 self.all_changed();
                 self.effects.push(Effect::Saved);
                 self.toast(note, 1400);
@@ -5444,6 +5640,7 @@ impl Editor {
         let now = self.now;
         match self.history.redo(&mut self.doc, now) {
             Some(note) => {
+                self.hidden = hidden_in(&self.doc);
                 self.all_changed();
                 self.effects.push(Effect::Saved);
                 // What was found out about them after the step was done the first time isn't in it.
@@ -6493,6 +6690,62 @@ impl Editor {
         }
     }
 
+    /// An object scaled whole (E, the wheel's E, a corner of one with its aspect ratio locked, with its parent, back
+    /// to its size as made, fitted to the screen) stays the same object: its corners' roundness, kept in pixels,
+    /// scales with it. Worked out from how it was when the gesture began, or when its roundness was last changed
+    /// within it. Points moved in any other way leave the roundness as it is.
+    fn scale_rounds(&mut self) {
+        let busy = self.busy();
+        let rounded = |o: &Object| o.points.iter().any(|p| p.round != [0.0; 2]);
+        let ids: Vec<Id> = self.doc.objects.iter().filter(|o| (!busy || self.dynamic.contains(&o.id)) && (rounded(o) || self.rounds.contains_key(&o.id))).map(|o| o.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(snap) = self.snap.as_ref() else { return };
+        // E held to X or Y: the objects with every point in it.
+        let axis: Option<HashSet<Id>> = match &self.gesture {
+            Gesture::Popup { bar, .. } if bar.kind == BarKind::Scale && bar.scale_axis().is_some() => Some(bar.pts.iter().map(|p| p.0).collect()),
+            _ => None,
+        };
+        let same = |a: &[GPt], b: &[GPt]| a.iter().zip(b).all(|(x, y)| x.round == y.round && x.even == y.even);
+        let mut set: Vec<(Id, Vec<[f64; 2]>)> = Vec::new();
+        for id in ids {
+            let (Some(b), Some(o)) = (snap.iter().find(|x| x.id == id), self.doc.get(id)) else { continue };
+            if b.points.len() != o.points.len() {
+                self.rounds.remove(&id);
+                continue;
+            }
+            let mut g = o.gpts();
+            let r = self.rounds.entry(id).or_insert_with(|| Rounds { from: b.gpts(), last: b.gpts() });
+            if !same(&r.last, &g) {
+                // Its roundness changed meanwhile, at the size it had then.
+                r.from = r.last.iter().zip(&g).map(|(l, n)| GPt { p: l.p, ..*n }).collect();
+            }
+            let whole = self.exact_edit || axis.as_ref().is_some_and(|a| o.points.iter().all(|p| a.contains(&p.id))) || Similarity::scale_of(&r.from, &g).is_some();
+            let want: Vec<[f64; 2]> = if whole { geom::scaled_rounds(&r.from, &g, o.is_closed_shape()) } else { r.from.iter().map(|q| q.round).collect() };
+            if g.iter().zip(&want).any(|(q, w)| q.round != *w) {
+                set.push((id, want.clone()));
+            }
+            for (q, w) in g.iter_mut().zip(want) {
+                q.round = w;
+            }
+            r.last = g;
+        }
+        let now = self.now;
+        for (id, rounds) in set {
+            if let Some(o) = self.doc.get_mut(id) {
+                for (p, r) in o.points.iter_mut().zip(rounds) {
+                    if p.round != r {
+                        p.round = r;
+                        p.modified = now;
+                    }
+                }
+                o.modified = now;
+            }
+            self.touched(id);
+        }
+    }
+
     // ------------------------------------------------------------------ the context menu (RButton)
 
     /// The object at a place: a point's, an end's or a curve's within their zones, else the topmost
@@ -6809,8 +7062,9 @@ impl Editor {
     }
 
     /// F6's menu: what screen recordings (every recorder: Mindoo's, OBS...), F1's magnifier and the snips show,
-    /// in sections as the settings nest (2026-12-04, the user's list). Keys go by rows of the keyboard: 1 2 the
-    /// two programs, Q W E what is recorded, A S D what the magnifier shows, Z X C V what is snipped.
+    /// in sections as the settings nest (2026-12-04, the user's list), and how the tips bar writes the colour under
+    /// the pointer (2026-12-26). Keys go by rows of the keyboard: 1 2 the two programs, Q W E what is recorded,
+    /// A S D what the magnifier shows, Z X C V what is snipped; R T Y what shows beside HSV, F G H J what is copied.
     fn open_capture_menu(&mut self, p: V) {
         let c = self.capture;
         let mut labels: Vec<Item> = Vec::new();
@@ -6849,12 +7103,33 @@ impl Editor {
             Some(_) => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {}", on_off(c.snip_mindoo)), dd, "Mindoo's widgets under the snip.")),
             None => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {} (not running)", on_off(c.snip_mindoo)), false, "Mindoo's widgets under the snip: Mindoo isn't running.")),
         }
-        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips (F6)".into(), labels, None, p);
+        let r = self.readout;
+        labels.push(section(0, "Colour in the tips bar", true, "The colour under the pointer, at the right end of the tips bar (F3: the bar on / off). HSV always shows; these show beside it."));
+        for (key, f, what) in [
+            ('r', ColorFormat::Rgb, "Red, green and blue, 0 to 255."),
+            ('t', ColorFormat::Hex, "The same as #rrggbb."),
+            ('y', ColorFormat::Hsl, "Hue 0 to 360, saturation and lightness 0 to 100."),
+        ] {
+            labels.push(sub_item(1, key, format!("{}: {}", f.label(), on_off(r.shows(f))), true, what));
+        }
+        labels.push(section(0, "vkC0+C copies it as", true, "What vkC0+C (vkC0: the key left of 1) puts on the clipboard for the colour under the pointer, as text. It needn't show in the bar."));
+        for (key, f) in COPY_KEYS {
+            let on = if r.copy == f { " (on)" } else { "" };
+            labels.push(sub_item(1, key, format!("{}{on}", f.label()), true, format!("For example {}.", f.text([112, 160, 204]))));
+        }
+        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips, colour (F6)".into(), labels, None, p);
     }
 
     /// One of F6's switches (by its key).
     fn capture_action(&mut self, key: char) {
+        if let Some((_, f)) = COPY_KEYS.into_iter().find(|(k, _)| *k == key) {
+            self.readout.copy = f;
+            return;
+        }
         let bit = match key {
+            'r' => return self.readout.toggle(ColorFormat::Rgb),
+            't' => return self.readout.toggle(ColorFormat::Hex),
+            'y' => return self.readout.toggle(ColorFormat::Hsl),
             '1' => {
                 if let Some(r) = self.mindoo {
                     self.mindoo = Some(!r);
@@ -7857,6 +8132,14 @@ impl Editor {
     }
 }
 
+/// What the roundness of an object being scaled goes by (`Editor::scale_rounds`): its points as they were when
+/// the gesture began or its roundness last changed, and as they were left after the last step.
+#[derive(Clone, Debug)]
+struct Rounds {
+    from: Vec<GPt>,
+    last: Vec<GPt>,
+}
+
 /// How a parent changed during a gesture, to move its children the same way: a move, turn and scale
 /// (when its points all moved so), else the move of its centre.
 #[derive(Clone, Copy, Debug)]
@@ -7880,28 +8163,44 @@ impl Similarity {
             let b = if o.points.len() >= 2 { make_geo(o, scale).bbox } else { o.point_bounds() };
             v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         };
-        let n = before.points.len();
-        if n >= 1 && n == after.points.len() {
-            let s: Vec<V> = before.points.iter().map(|p| p.p()).collect();
-            let c: Vec<V> = after.points.iter().map(|p| p.p()).collect();
-            let cs = s.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
-            let cc = c.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
-            let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
-            for (a, b) in s.iter().zip(&c) {
-                let (a, b) = (*a - cs, *b - cc);
-                dot += a.dot(b);
-                cross += a.cross(b);
-                norm += a.dot(a);
-            }
-            let (angle, k) = if norm > 1e-9 { (cross.atan2(dot), (dot * dot + cross * cross).sqrt() / norm) } else { (0.0, 1.0) };
-            let t = Similarity { from: cs, to: cc, angle, k };
-            let worst = s.iter().zip(&c).map(|(a, b)| t.apply(*a).dist(*b)).fold(0.0, f64::max);
+        let places = |o: &Object| -> Vec<V> { o.points.iter().map(|p| p.p()).collect() };
+        if let Some((t, worst)) = Similarity::fitted(&places(before), &places(after)) {
             if worst <= 0.5 {
                 return t;
             }
         }
         let (a, b) = (centre(before), centre(after));
         Similarity { from: a, to: b, angle: 0.0, k: 1.0 }
+    }
+
+    /// The move, turn and scale that best takes the places `s` to `c` (least squares), and how far off the worst
+    /// one is then.
+    fn fitted(s: &[V], c: &[V]) -> Option<(Similarity, f64)> {
+        let n = s.len();
+        if n == 0 || n != c.len() {
+            return None;
+        }
+        let cs = s.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+        let cc = c.iter().fold(v(0.0, 0.0), |a, p| a + *p) * (1.0 / n as f64);
+        let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
+        for (a, b) in s.iter().zip(c) {
+            let (a, b) = (*a - cs, *b - cc);
+            dot += a.dot(b);
+            cross += a.cross(b);
+            norm += a.dot(a);
+        }
+        let (angle, k) = if norm > 1e-9 { (cross.atan2(dot), (dot * dot + cross * cross).sqrt() / norm) } else { (0.0, 1.0) };
+        let t = Similarity { from: cs, to: cc, angle, k };
+        let worst = s.iter().zip(c).map(|(a, b)| t.apply(*a).dist(*b)).fold(0.0, f64::max);
+        Some((t, worst))
+    }
+
+    /// The scale when the points were scaled as one (moved and turned too, perhaps) and nothing else; None when
+    /// they were only moved or turned, or the shape changed.
+    fn scale_of(before: &[GPt], after: &[GPt]) -> Option<f64> {
+        let places = |g: &[GPt]| -> Vec<V> { g.iter().map(|q| q.p).collect() };
+        let (t, worst) = Similarity::fitted(&places(before), &places(after))?;
+        (worst <= 1e-6 && (t.k - 1.0).abs() > 1e-9).then_some(t.k)
     }
 }
 
@@ -8089,6 +8388,9 @@ impl Editor {
     /// The handles and ticks that show (see `grip_items`), for the editing layer.
     pub fn grips(&self) -> Grips {
         let mut out = Grips::default();
+        if self.points_hidden() {
+            return out;
+        }
         let hot = self.hot_grip();
         for it in self.grip_items() {
             let hovered = hot == Some(it.grip);
@@ -8150,7 +8452,7 @@ impl Editor {
                 for (i, q) in o.points.iter().enumerate() {
                     // Within 70 px of the point or of one of its handles' tips.
                     let close = q.p().dist(c).min(hs[i].0.dist(c)).min(hs[i].1.dist(c)) <= near;
-                    if arcs[i].is_some() || !(mine == Some(q.id) || (showing && close)) {
+                    if arcs[i].is_some() || self.hidden.contains(&q.id) || !(mine == Some(q.id) || (showing && close)) {
                         continue;
                     }
                     let prev = if i > 0 { Some(i - 1) } else if closed { Some(n - 1) } else { None };
@@ -8174,7 +8476,7 @@ impl Editor {
             if g.iter().any(|q| q.round != [0.0; 2]) {
                 for t in geom::ticks(&g, closed) {
                     let q = &o.points[t.i];
-                    if t.at.dist(q.p()) < short {
+                    if t.at.dist(q.p()) < short || self.hidden.contains(&q.id) {
                         continue;
                     }
                     let selected = self.sel_ticks.contains(&(q.id, t.side));
@@ -8685,8 +8987,12 @@ impl Editor {
                         }
                     }
                     vk::K2 => {
-                        for (p, q) in o.points.iter_mut().zip(&b.points) {
-                            p.round = q.round;
+                        // As made, for the size it has now.
+                        let made: Vec<GPt> = b.points.iter().map(|p| p.gpt()).collect();
+                        let now_even: Vec<GPt> = o.points.iter().zip(&b.points).map(|(p, q)| GPt { even: q.even, ..p.gpt() }).collect();
+                        let rounds = geom::scaled_rounds(&made, &now_even, o.is_closed_shape());
+                        for ((p, q), r) in o.points.iter_mut().zip(&b.points).zip(rounds) {
+                            p.round = r;
                             p.even = q.even;
                             p.modified = now;
                         }
@@ -8919,8 +9225,9 @@ impl Editor {
             }
             // Buttons going up (the RButton of LWin+RButton, the click's Lmouse): nothing.
             Input::Button { down: false, .. } => true,
-            // Space moves the rectangle while it is drawn; the pointer grows it.
-            Input::Key { vk: vk::SPACE, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
+            // Space moves the rectangle while it is drawn; the pointer grows it; Tab+H shows or hides its points.
+            Input::Key { vk: vk::SPACE | vk::TAB, .. } | Input::Key { down: false, .. } | Input::Move { .. } | Input::Delta { .. } => false,
+            Input::Key { vk: vk::H, .. } => !self.held.contains(&vk::TAB),
             _ => true,
         }
     }

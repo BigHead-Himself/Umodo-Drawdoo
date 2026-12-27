@@ -938,6 +938,27 @@ pub fn fraction_of(pts: &[GPt], closed: bool, i: usize, side: usize) -> f64 {
     if one[side] <= 1e-9 { 0.0 } else { pts[i].round[side] / one[side] }
 }
 
+/// The corners' reaches after an object was scaled from `old` to `new` (the same points in the same order): each
+/// corner keeps its roundness as the bar shows it, a share of its sides. Scaled alike in both directions, they
+/// all grow by the scale; held to one axis, a free corner's sides each by their own stretch, an even corner's
+/// both by the shorter one's, so it stays even.
+pub fn scaled_rounds(old: &[GPt], new: &[GPt], closed: bool) -> Vec<[f64; 2]> {
+    (0..old.len().min(new.len()))
+        .map(|i| {
+            let r = old[i].round;
+            if r == [0.0; 2] {
+                return r;
+            }
+            let (a, b) = (reach_of(old, closed, i, 1.0), reach_of(new, closed, i, 1.0));
+            [0, 1].map(|side| {
+                let k = if a[side] > 1e-9 { b[side] / a[side] } else { 1.0 };
+                // (Only moved or turned: as it was, to the last digit.)
+                if (k - 1.0).abs() < 1e-9 { r[side] } else { r[side] * k }
+            })
+        })
+        .collect()
+}
+
 /// A point of the flattened curve, the width there, and the edge of the
 /// polyline segment that ends at it (the first sample: of the one it starts).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1180,6 +1201,37 @@ pub fn length(samples: &[Sample], closed: bool) -> f64 {
     l
 }
 
+/// How long the curve is along each edge (from point i to the next one; a rounded corner's arc belongs half to
+/// the edge before it, half to the one after it, as in `Sample::edge`).
+pub fn edge_lengths(pts: &[GPt], closed: bool) -> Vec<f64> {
+    let n = pts.len();
+    let mut out = vec![0.0; if closed && n >= 3 { n } else { n.saturating_sub(1) }];
+    for s in pieces(pts, closed) {
+        match s.piece {
+            Piece::Line(a, b) => out[s.edge[0]] += (b - a).len(),
+            Piece::Cubic(a, b, c, d) => out[s.edge[0]] += bez_len_to([a, b, c, d], 1.0),
+            Piece::Conic(..) => {
+                // 128 chords: off by less than 0.01 % on a half circle.
+                let mut prev = s.piece.at(0.0);
+                for k in 1..=128 {
+                    let q = s.piece.at(k as f64 / 128.0);
+                    out[s.edge[(k > 64) as usize]] += (q - prev).len();
+                    prev = q;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The length of the curve between points i and j, given its `edge_lengths`: on a closed one (`n` points, as many
+/// edges) the shorter way round.
+pub fn length_between(edges: &[f64], n: usize, i: usize, j: usize) -> f64 {
+    let (a, b) = (i.min(j), i.max(j));
+    let along: f64 = edges[a..b].iter().sum();
+    if edges.len() == n && n > 0 { along.min(edges.iter().sum::<f64>() - along) } else { along }
+}
+
 // ---------------------------------------------------------------- distances (hit testing)
 
 /// The distance from p to the segment ab, and where on it (0..1).
@@ -1325,173 +1377,6 @@ pub fn refit_curvature(target: &[V], pts: &mut [GPt], closed: bool, free: &[usiz
         }
     }
     best
-}
-
-// ---------------------------------------------------------------- free-hand fitting
-
-/// Points every `step` pixels along the path (the first and last kept).
-pub fn resample(raw: &[V], step: f64) -> Vec<V> {
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![raw[0]];
-    let mut carry = 0.0;
-    for w in raw.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let d = (b - a).len();
-        if d < 1e-9 {
-            continue;
-        }
-        let mut t = step - carry;
-        while t <= d {
-            out.push(a.lerp(b, t / d));
-            t += step;
-        }
-        carry = d - (t - step);
-    }
-    if (out[out.len() - 1] - raw[raw.len() - 1]).len() > 1e-6 {
-        out.push(raw[raw.len() - 1]);
-    }
-    out
-}
-
-fn smooth(q: &[V], passes: usize) -> Vec<V> {
-    let mut a = q.to_vec();
-    let n = a.len();
-    if n < 5 {
-        return a;
-    }
-    for _ in 0..passes {
-        let b = a.clone();
-        for i in 2..n - 2 {
-            a[i] = (b[i - 2] + b[i - 1] * 4.0 + b[i] * 6.0 + b[i + 1] * 4.0 + b[i + 2]) * (1.0 / 16.0);
-        }
-    }
-    a
-}
-
-/// The turning angle at each sample, measured over `m` samples on each side.
-fn turning(q: &[V], m: usize) -> Vec<f64> {
-    let n = q.len();
-    (0..n)
-        .map(|i| {
-            if i < m || i + m >= n {
-                return 0.0;
-            }
-            let a = (q[i] - q[i - m]).norm();
-            let b = (q[i + m] - q[i]).norm();
-            a.dot(b).clamp(-1.0, 1.0).acos()
-        })
-        .collect()
-}
-
-fn dev_to_curve(samples: &[V], fitted: &[Sample]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(samples.len());
-    let mut j0 = 0usize;
-    let n = fitted.len();
-    for &p in samples {
-        let mut best = (f64::MAX, j0);
-        let lo = j0.saturating_sub(40);
-        let hi = (j0 + 400).min(n.saturating_sub(1));
-        for j in lo..hi {
-            let (d, _) = dist_to_seg(p, fitted[j].p, fitted[j + 1].p);
-            if d < best.0 {
-                best = (d, j);
-            }
-        }
-        if best.0 > 20.0 {
-            for j in 0..n.saturating_sub(1) {
-                let (d, _) = dist_to_seg(p, fitted[j].p, fitted[j + 1].p);
-                if d < best.0 {
-                    best = (d, j);
-                }
-            }
-        }
-        j0 = best.1;
-        out.push(if best.0 == f64::MAX { 0.0 } else { best.0 });
-    }
-    out
-}
-
-/// Fits a free-hand stroke: resample every 1.5 px, smooth lightly (tremor and
-/// pixel steps), find corners (turning more than `corner_deg` within about
-/// 6 px), smooth each run between corners again over about `smooth_px` (the
-/// hand's wobble; the corners stay where they are), then put points on the
-/// smoothed stroke where the fitted curve strays more than `eps` pixels from
-/// it. Corners get curvature 0, other points 1; all get thickness `thick` (the
-/// caller sets the ends).
-pub fn fit_freehand(raw: &[V], eps: f64, corner_deg: f64, thick: f64, smooth_px: f64) -> Vec<GPt> {
-    let mut q = smooth(&resample(raw, 1.5), 3);
-    let n = q.len();
-    if n < 2 {
-        return q.iter().map(|&p| GPt { p, thick, curv: 0.0, ..GPt::default() }).collect();
-    }
-    let m = 4;
-    let turn = turning(&q, m);
-    let limit = corner_deg.to_radians();
-    let mut corners = Vec::new();
-    let mut i = 0;
-    while i < n {
-        if turn[i] > limit {
-            let mut j = i;
-            let mut best = i;
-            while j < n && turn[j] > limit * 0.6 {
-                if turn[j] > turn[best] {
-                    best = j;
-                }
-                j += 1;
-            }
-            corners.push(best);
-            i = j + m;
-        } else {
-            i += 1;
-        }
-    }
-    let mut chosen: Vec<usize> = vec![0, n - 1];
-    chosen.extend(&corners);
-    chosen.sort_unstable();
-    chosen.dedup();
-    // One pass of the 1-4-6-4-1 kernel spreads a sample over one sample's variance.
-    let passes = ((smooth_px / 1.5).powi(2)).round() as usize;
-    if passes > 0 {
-        for w in chosen.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            if b > a + 4 {
-                let run = smooth(&q[a..=b], passes);
-                q[a..=b].copy_from_slice(&run);
-            }
-        }
-    }
-    let q = q;
-    let is_corner = |k: usize| corners.contains(&k);
-    let build = |idx: &[usize]| -> Vec<GPt> { idx.iter().map(|&k| GPt { p: q[k], thick, curv: if is_corner(k) { 0.0 } else { 1.0 }, ..GPt::default() }).collect() };
-    loop {
-        let pts = build(&chosen);
-        let fitted = flatten(&pieces(&pts, false), 1.0);
-        let devs = dev_to_curve(&q, &fitted);
-        let mut worst: Option<(f64, usize)> = None;
-        for w in chosen.windows(2) {
-            for k in w[0] + 1..w[1] {
-                if devs[k] > eps && worst.is_none_or(|(d, _)| devs[k] > d) {
-                    worst = Some((devs[k], k));
-                }
-            }
-        }
-        match worst {
-            Some((_, k)) if chosen.len() < 400 => {
-                chosen.push(k);
-                chosen.sort_unstable();
-            }
-            _ => break,
-        }
-    }
-    build(&chosen)
-}
-
-/// The largest distance from the raw stroke to the fitted curve.
-pub fn fit_error(raw: &[V], pts: &[GPt]) -> f64 {
-    let fitted = flatten(&pieces(pts, false), 1.0);
-    dev_to_curve(raw, &fitted).into_iter().fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -1709,35 +1594,6 @@ mod tests {
         let s = samples(&rounded(0.0, 0.0, 100.0, 100.0, [[50.0, 50.0]; 4], true), true, 0.2);
         assert!(inside(&s, v(50.0, 50.0)));
         assert!(!inside(&s, v(3.0, 3.0)), "outside the circle, inside its square");
-    }
-
-    #[test]
-    fn a_freehand_circle_fits_in_few_points() {
-        let raw: Vec<V> = (0..=400).map(|k| {
-            let a = k as f64 / 400.0 * std::f64::consts::TAU;
-            v(200.0 + 120.0 * a.cos(), 200.0 + 120.0 * a.sin())
-        }).collect();
-        let pts = fit_freehand(&raw, 1.25, 55.0, 4.0, 0.0);
-        assert!(pts.len() < 30, "{}", pts.len());
-        assert!(fit_error(&raw, &pts) < 2.0);
-    }
-
-    #[test]
-    fn a_shaky_freehand_circle_comes_out_smooth_with_fewer_points() {
-        let raw: Vec<V> = (0..=900)
-            .map(|k| {
-                let a = k as f64 / 900.0 * std::f64::consts::TAU;
-                let r = 120.0 + 1.5 * (a * 97.0).sin() + 0.8 * (a * 41.0).cos();
-                v(200.0 + r * a.cos(), 200.0 + r * a.sin())
-            })
-            .collect();
-        let before = fit_freehand(&raw, 1.25, 55.0, 4.0, 0.0);
-        let after = fit_freehand(&raw, 2.0, 55.0, 4.0, 4.0);
-        assert!(after.len() * 2 <= before.len(), "{} points, were {}", after.len(), before.len());
-        let s = samples(&after, false, 0.2);
-        let worst = s.iter().map(|x| ((x.p - v(200.0, 200.0)).len() - 120.0).abs()).fold(0.0, f64::max);
-        assert!(worst < 2.5, "{worst}");
-        assert!(after[1..after.len() - 1].iter().all(|p| p.curv == 1.0));
     }
 
     #[test]
