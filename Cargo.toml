@@ -11,8 +11,8 @@ publish = false
 # The drawdoo data and files: the core service in Umodo-Core, pinned to a release (see its README, "Versions").
 # For now a commit of draw-core 0.3.0 (the file formats of all of Umodo) on Umodo-Core's branch
 # umodex-and-file-formats: pin tag = "draw-core-v0.3.0" once that branch is merged and tagged.
-draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "d06adf53e5d03ab43ade4bde9ee92511672586c5" }
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "d06adf53e5d03ab43ade4bde9ee92511672586c5" }
+draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "7ae61ca969af2d1a78f35bc99a933ed2b86ebf17" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "7ae61ca969af2d1a78f35bc99a933ed2b86ebf17" }
 
 # Debug builds: light optimisation for our code, full for dependencies.
 [profile.dev]
