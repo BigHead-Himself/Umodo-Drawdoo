@@ -9,13 +9,13 @@ publish = false
 
 [workspace.dependencies]
 # What all of Umodo shares, pinned to a commit of Umodo-Core's branch umodo-alpha: pin a release once there is one.
-draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
-umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "0fc08b93d865bab70e549d7dfc41e0fd98957d9b" }
+draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "a1828c422a7c99bcbeb325554f5e756f3f9e8ab1" }
 
 # Debug builds: light optimisation for our code, full for dependencies.
 [profile.dev]
