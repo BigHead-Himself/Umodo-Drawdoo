@@ -40,7 +40,7 @@ mod layers;
 mod pixel;
 mod render;
 mod settings;
-mod store;
+use drawdoo_edit::store;
 mod sys;
 mod targets;
 
@@ -604,7 +604,7 @@ impl App {
         if self.listener != 0 {
             unsafe { W::PostMessageW(self.listener as F::HWND, MSG_STATE, bits as usize, self.msg_hwnd as isize) };
         }
-        let mut now = json!({"on": on, "shown": self.visible && !self.peek, "folder": slashes(&self.store.dir), "idek": self.store.idek_name(), "objects": objects});
+        let mut now = json!({"on": on, "shown": self.visible && !self.peek, "folder": slashes(&self.store.dir), "space": self.store.idek_name(), "objects": objects});
         for (key, is) in [("only-pins", self.constrained), ("names", self.editor.names), ("recorded", self.rec_shown)] {
             if is {
                 now[key] = true.into();
@@ -913,7 +913,7 @@ impl App {
             self.store.new_snip_idek();
             let d = self.store.new_doc(sys::now_ms(), screen_space(&self.screens, self.desktop));
             self.show_doc(d, Vec::new());
-            log(&format!("snip: a new snip idek, {}", self.store.idek_name()));
+            log(&format!("snip: a new snip space, {}", self.store.idek_name()));
         }
         if !self.active {
             self.enter_constrained();
@@ -1073,7 +1073,7 @@ impl App {
                 self.renderer.base = self.store.idek.clone();
                 self.publish();
             }
-            Err(e) => self.editor.toast(format!("Could not rename the idek: {e}"), 2500),
+            Err(e) => self.editor.toast(format!("Could not rename the space: {e}"), 2500),
         }
     }
 
@@ -1110,10 +1110,10 @@ impl App {
                     Ok(name) => {
                         self.editor.idek_name = name.clone();
                         self.renderer.base = self.store.idek.clone();
-                        self.editor.toast(format!("Saved as the idek {name}: it is the one open now"), 2200);
+                        self.editor.toast(format!("Saved as the space {name}: it is the one open now"), 2200);
                         self.publish();
                     }
-                    Err(e) => self.editor.toast(format!("Could not save the idek: {e}"), 3000),
+                    Err(e) => self.editor.toast(format!("Could not save the space: {e}"), 3000),
                 }
             }
             ed::Dialog::ImportIdek => self.import_idek(paths[0].clone()),
@@ -1129,8 +1129,8 @@ impl App {
         {
             {
                 let files: Vec<PathBuf> = draw_core::file::drawdoos(&folder).into_iter().map(|d| d.path).collect();
-                let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("an idek").to_string();
-                self.import_drawdoos(&files, &format!("the idek {name}"));
+                let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("a space").to_string();
+                self.import_drawdoos(&files, &format!("the space {name}"));
                 // Its pictures not used by its drawdoos come too.
                 if let Ok(rd) = std::fs::read_dir(folder.join("pictures")) {
                     let used: Vec<String> = self.editor.doc.objects.iter().filter_map(|o| o.picture.as_ref().and_then(|p| p.source.clone())).collect();
@@ -2722,7 +2722,7 @@ fn tips_report(s: f64) -> String {
         ("Shift+X", SIMPLIFY, &[], 0.3),
         ("batch mode", BATCH, &[], 0.5),
         ("a menu", MENU, &[], 2.0),
-        ("recent ideks", RECENT, &[], 0.5),
+        ("recent spaces", RECENT, &[], 0.5),
         ("a text field", TEXT, &[], 1.0),
         ("a comment", TEXT | COMMENT, &[], 0.5),
         ("the colour panel", COLOR, &[], 1.0),

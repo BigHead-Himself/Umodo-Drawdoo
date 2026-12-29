@@ -1,0 +1,380 @@
+//! Drawdoo: drawing by hand, with curves that stay editable.
+
+pub mod acts;
+pub mod board;
+pub mod free;
+pub mod panels;
+pub mod show;
+
+use crate::board::Board;
+use drawdoo_edit::describe;
+use drawdoo_edit::store::Store;
+use egui::{Sense, Ui};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+use umodo_explore::{Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
+use umodo_formats::time::utc_text;
+use umodo_formats::types::info::ViewKind;
+use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, View};
+
+pub struct Drawdoo {
+    ex: Explores,
+    list: Shared,
+    /// Reading the folders, in the background.
+    reading: Option<Receiver<Vec<Item>>>,
+    read: Option<Instant>,
+    pub boards: BTreeMap<Area, Board>,
+    /// The board that was used last.
+    last: Option<Area>,
+    pub folder: PathBuf,
+}
+
+fn list() -> Listed {
+    Listed::new(
+        vec![Kind::new("drawdoo", "Drawdoos", "pencil", "What was drawn"), Kind::new("snip", "Snips", "crop", "Pieces of the screen that were cut out")],
+        vec![
+            InfoKind::text("space", "Space", "folder").filter(),
+            InfoKind::new("changed", "Changed", "clock", Shown::Time),
+            InfoKind::new("made", "Made", "calendar", Shown::Time),
+            InfoKind::new("objects", "Objects", "shapes", Shown::Number(String::new())),
+            InfoKind::new("pictures", "Pictures", "image", Shown::Number(String::new())),
+            InfoKind::text("holds", "Holds", "list").wide(260.0),
+        ],
+        &[],
+    )
+}
+
+fn seeks() -> Vec<Saved> {
+    vec![
+        Saved::new("Grid", "layout-grid", ViewKind::Cards, "@drawdoo", "space;changed").sort("-changed").size(220.0).about("A picture of each"),
+        Saved::new("Table", "table", ViewKind::Table, "@drawdoo", "space;changed;made;objects;pictures;holds").sort("-changed").about("With everything there is to know"),
+        Saved::new("By Space", "folder", ViewKind::Cards, "@drawdoo", "changed").sort("-changed").group("space").size(180.0).about("What belongs together"),
+        Saved::new("Snips", "crop", ViewKind::Cards, "@snip", "changed").sort("-changed").size(220.0).about("Pieces of the screen that were cut out"),
+    ]
+}
+
+/// What there is in a folder of drawdoos.
+pub fn read(folder: &Path) -> Vec<Item> {
+    let dirs = |f: &Path| std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    let mut l = vec![];
+    for (d, kind) in dirs(folder).into_iter().map(|d| (d, "drawdoo")).chain(dirs(&folder.join("snips")).into_iter().map(|d| (d, "snip"))) {
+        let space = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+        for f in draw_core::file::drawdoos(&d) {
+            let Ok(doc) = Store::read(&f.path) else { continue };
+            let names: Vec<&str> = doc.objects.iter().filter(|o| o.renamed).map(|o| o.name.as_str()).collect();
+            let changed = std::fs::metadata(&f.path).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(f.made, |d| d.as_millis() as i64);
+            let last = doc.objects.iter().map(|o| o.modified).max().filter(|m| *m > 0).unwrap_or(changed);
+            let holds = if names.is_empty() { doc.objects.iter().take(3).map(describe::looks_like).collect::<Vec<_>>().join(", ") } else { names.join(", ") };
+            let p = f.path.to_string_lossy().to_string();
+            l.push(Item::new(kind, &p, &f.name, "pencil").picture(p.clone()).info("space", json!(space)).info("changed", json!(utc_text(last * 1000))).info("made", json!(utc_text(f.made * 1000))).info("objects", json!(doc.objects.len())).info("pictures", json!(doc.objects.iter().filter(|o| o.picture.is_some()).count())).info("holds", json!(holds)));
+        }
+    }
+    l
+}
+
+pub fn app() -> Box<dyn App> {
+    let l: Shared = Rc::new(RefCell::new(list()));
+    let shared = l.clone();
+    Box::new(Drawdoo {
+        ex: Explores::new(&["explore"], move |_, shelf, pics| {
+            let mut e = Explorer::new(Box::new(shared.clone()), shelf, pics);
+            e.new = Some(("New drawdoo".into(), "In a space of its own".into()));
+            e.nothing = ("Nothing drawn yet".into(), "A new drawdoo starts with one click.".into());
+            e
+        }),
+        list: l,
+        reading: None,
+        read: None,
+        boards: BTreeMap::new(),
+        last: None,
+        folder: PathBuf::new(),
+    })
+}
+
+impl Drawdoo {
+    /// Looks at the folders again, now and then, while somebody looks at the list.
+    fn look(&mut self, ui: &Ui, cx: &Cx) {
+        if let Some(l) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.reading = None;
+            if self.list.borrow().items().iter().map(|i| (&i.id, &i.infos)).ne(l.iter().map(|i| (&i.id, &i.infos))) {
+                self.list.borrow_mut().set(l);
+            }
+        }
+        if self.reading.is_none() && self.read.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
+            self.read = Some(Instant::now());
+            let (say, done) = channel();
+            let (f, w) = (self.folder.clone(), cx.waker.clone());
+            std::thread::spawn(move || {
+                let _ = say.send(read(&f));
+                w.wake();
+            });
+            self.reading = Some(done);
+        }
+        ui.ctx().request_repaint_after_secs(2.1);
+    }
+
+    fn board(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
+        let a = v.area;
+        let Some(b) = self.boards.get_mut(&a) else {
+            metalcore::show::nothing(ui, "triangle-alert", "It can't be opened", "The file is gone, or it isn't a drawdoo.");
+            return;
+        };
+        let room = ui.available_rect_before_wrap();
+        let r = ui.allocate_rect(room, Sense::click_and_drag());
+        if v.focus {
+            self.last = Some(a);
+        }
+        b.at(room);
+        if ui.input(|i| i.pointer.any_pressed()) && r.contains_pointer() {
+            // Whatever was being typed elsewhere is done.
+            ui.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
+        }
+        let typing = metalcore::is_writing(ui.ctx());
+        if v.focus && !typing { b.input(ui, &r, true, false) } else {
+            b.leave();
+            b.input(ui, &r, false, typing);
+        }
+        for f in ui.input(|i| i.raw.dropped_files.clone()) {
+            if r.contains_pointer() && f.path().is_file() {
+                b.add_file(f.path());
+            }
+        }
+        if let Some(l) = cx.dropped(&r, &["files", "items"]) {
+            l.items.iter().map(Path::new).filter(|p| p.is_file()).for_each(|p| b.add_file(p));
+        }
+        b.effects(cx, a);
+        if b.travel(ui.input(|i| i.stable_dt)) {
+            ui.ctx().request_repaint();
+        }
+        b.look_under(show::BOARD);
+        b.show(ui);
+        if b.ed.is_changing() && !ui.input(|i| i.pointer.any_down()) && !typing {
+            b.ed.settle();
+        }
+        if let Some(d) = b.due() {
+            ui.ctx().request_repaint_after(d);
+        }
+        if b.ed.toast.is_some() || b.ed.next_tick().is_some() {
+            ui.ctx().request_repaint_after_secs(0.1);
+        }
+        let title = b.title();
+        if b.said != title {
+            b.said = title.clone();
+            cx.title(a, title, "pencil");
+            cx.changed(a);
+        }
+    }
+
+    fn new_board(&mut self, cx: &mut Cx, from: Option<Area>, space: Option<String>) {
+        let state = space.map_or(json!({}), |s| json!({"space": s, "new": true}));
+        cx.open("board", How::Tab, from, state);
+    }
+
+    /// A command for free mode.
+    pub fn free(&self, cx: &mut Cx, what: usize) {
+        if let Err(e) = free::run(what, &self.folder, &cx.own()) {
+            cx.toast("triangle-alert", e);
+        }
+    }
+}
+
+impl App for Drawdoo {
+    fn manifest(&self) -> Manifest {
+        let mut sections = umodo_explore::sections();
+        let s = |n: &str, t: &str, i: &str, a: &str| Section::new(n, t, i, a);
+        sections.extend([
+            s("draw", "Draw", "pencil", "What is drawn where nothing is under the pointer"),
+            s("points", "Select", "square-dashed", "Points, and the circle that acts on them"),
+            s("edit", "Edit", "scissors", "What is done with what is selected"),
+            s("shape", "Shape", "spline", "Curvature, roundness, thickness, size and turn"),
+            s("color", "Color", "droplet", "Of lines and of insides"),
+            s("handles", "Handles and Corners", "spline-pointer", "The arms of points, and rounded corners"),
+            s("object", "Object", "shapes", "Settings of the active object"),
+            s("objects", "Objects", "layers", "All that is drawn, the topmost first").fills(),
+            s("drawdoo", "Drawdoo", "pencil-ruler", "The drawdoo and its space, and free mode"),
+            s("show", "Show", "eye", "What is shown besides the lines"),
+            s("magnifier", "Magnifier", "search", "What is under the pointer, larger"),
+            s("new-objects", "New Objects", "sparkles", "Where they take their settings from"),
+            s("recordings", "Recordings", "circle-dot", "What of Drawdoo and Mindoo shows in recordings of the screen, in snips, and in the magnifier"),
+            s("pointer", "Pointer", "crosshair", "What is under it"),
+        ]);
+        let c = |name: &str, title: &str, icon: &str, keys: &[&str]| Command::new(name, title, icon, keys).group("Drawdoo");
+        let mut commands = acts::commands();
+        commands.extend([
+            c("new", "New drawdoo", "plus", &["Ctrl+N"]).about("In a space of its own"),
+            c("new-here", "New drawdoo in this space", "file-plus", &["Ctrl+Shift+N"]).area("board"),
+            c("color", "Color", "droplet", &["4"]).area("board").about("Shows its panel"),
+            c("new-objects", "New Objects", "sparkles", &["F4"]).area("board").about("Shows its panel"),
+            c("recordings", "Recordings", "circle-dot", &["F6"]).about("What of Drawdoo and Mindoo shows in recordings of the screen"),
+            c("free", "Free mode: on or off", "monitor", &[]).about("Draws over the whole screen"),
+            c("free-hide", "Free mode: hide what is drawn", "eye-off", &[]),
+            c("free-screen", "Free mode: the screen as a picture", "camera", &[]),
+            c("snip", "Snip", "crop", &[]).about("Cuts a piece out of the screen, and leaves it there"),
+        ]);
+        commands.extend(umodo_explore::commands(&["explore"]));
+        let mut contexts = umodo_explore::contexts();
+        contexts.extend([
+            Context::new("drawdoo:on", "Free mode is on", ""),
+            Context::new("drawdoo:mode", "How Drawdoo draws", "Its value is board or free"),
+            Context::new("drawdoo:over", "What the pointer is on", "Its value is point, end, curve or nothing"),
+            Context::new("drawdoo:drawing", "Something new is being drawn", ""),
+            Context::new("drawdoo:changing", "Something is being changed", ""),
+            Context::new("drawdoo:circle", "The circle is on", ""),
+            Context::new("drawdoo:selected", "Points are selected", "Its value is how many"),
+            Context::new("drawdoo:snipping", "A snip is being cut out", ""),
+        ]);
+        let mut explore = umodo_explore::area("explore", "Explore", "pencil", "Everything that was drawn", &[], &[]).up();
+        for p in explore.panels.iter_mut().filter(|p| p.edge == Edge::Left) {
+            *p = std::mem::take(p).closed();
+        }
+        Manifest {
+            areas: vec![
+                explore,
+                AreaKind::new("board", "Board", "pencil", "Where a drawdoo is drawn")
+                    .panel(Panel::at(Edge::Left).with(Division::new(224.0, &["draw", "points", "edit"])))
+                    .panel(Panel::at(Edge::Right).with(Division::new(300.0, &["shape", "color", "handles"]).inactive(&["object", "objects"])))
+                    .panel(Panel::at(Edge::Top).with(Division::new(74.0, &["drawdoo", "show"]).inactive(&["magnifier"])))
+                    .panel(Panel::at(Edge::Bottom).with(Division::new(168.0, &["new-objects", "pointer"]).inactive(&["recordings"])).closed()),
+                AreaKind::new("recordings", "Recordings", "circle-dot", "What of Drawdoo and Mindoo shows in recordings of the screen").hidden().sized(420.0, 240.0),
+            ],
+            sections,
+            commands,
+            contexts,
+            tips: vec![
+                "Press on the empty board: a line begins. The wheel bends it, and a click ends it.".into(),
+                "Q draws by hand, S a square, D a rectangle, Z an arrow.".into(),
+                "The green dot adds a point to a curve, the blue one makes the line longer.".into(),
+                "Hold 1, 2 or 3 and move up or down: curvature, roundness, thickness of what is selected.".into(),
+            ],
+            ..Manifest::new("drawdoo", "Drawdoo", "pencil", 265.0, "Drawing by hand, with curves that stay editable")
+        }
+    }
+
+    fn start(&mut self, cx: &mut Cx) {
+        let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
+        self.folder = of("drawdoos").unwrap_or_else(|| cx.own().join("drawdoos"));
+        self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/drawdoo")).as_deref(), seeks());
+    }
+
+    fn open(&mut self, cx: &mut Cx, a: Area, kind: &str, state: &Value) {
+        if kind == "board" {
+            match Board::open(&self.folder, state, cx.now().at / 1000) {
+                Ok(b) => drop(self.boards.insert(a, b)),
+                Err(e) => cx.toast("triangle-alert", e),
+            }
+            return;
+        }
+        self.ex.open(a, kind, state);
+        if let Some(s) = state["seek"].as_str()
+            && let (Some(e), Some(s)) = (self.ex.get(a), seeks().into_iter().find(|x| x.name == s))
+        {
+            e.take(&s);
+        }
+    }
+
+    fn close(&mut self, cx: &mut Cx, a: Area) {
+        if let Some(mut b) = self.boards.remove(&a) {
+            b.close(cx, a);
+        }
+        self.ex.close(a);
+    }
+
+    fn save(&self, a: Area) -> Value {
+        self.boards.get(&a).map_or_else(|| self.ex.save(a), Board::state)
+    }
+
+    fn tick(&mut self, cx: &mut Cx) {
+        for (a, b) in &mut self.boards {
+            b.keep(cx, *a, false);
+        }
+        let Some(b) = self.last.and_then(|a| self.boards.get(&a)) else { return };
+        cx.context("mode/board");
+        let e = &b.ed;
+        if e.creating() {
+            cx.context("drawing");
+        } else if e.busy() || e.is_changing() {
+            cx.context("changing");
+        }
+        if e.batch.is_some() {
+            cx.context("circle");
+        }
+        if !e.selected().is_empty() {
+            cx.context(&format!("selected/{}", e.selected().len()));
+        }
+        cx.context(match e.hint {
+            Some(drawdoo_edit::editor::Hint::Extremity(_)) => "over/end",
+            Some(drawdoo_edit::editor::Hint::Curve(_)) => "over/curve",
+            _ if e.hovers() => "over/point",
+            _ => "over/nothing",
+        });
+    }
+
+    fn view(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
+        let a = v.area;
+        if v.kind == "recordings" {
+            panels::recordings(ui);
+            return;
+        }
+        if self.boards.contains_key(&a) || v.kind == "board" {
+            return if v.is_main() { self.board(ui, cx, v) } else { self.panel(ui, cx, a, v.section()) };
+        }
+        self.look(ui, cx);
+        self.ex.view(ui, cx, v);
+        for (area, d) in self.ex.did(cx) {
+            match d {
+                Did::Open(i, how) => cx.open("board", how, Some(area), json!({"path": i.id})),
+                Did::Act(n, _) if n == "new" => self.new_board(cx, Some(area), None),
+                Did::Act(n, l) if n == "delete" => {
+                    for i in &l {
+                        for p in [i.id.clone(), format!("{}.tcore", i.id)] {
+                            if Path::new(&p).exists() && let Err(e) = cx.call("trash", json!({"path": p})) {
+                                cx.toast("triangle-alert", e);
+                            }
+                        }
+                    }
+                    self.read = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run(&mut self, cx: &mut Cx, r: &Run) -> bool {
+        let at = r.area.filter(|a| self.boards.contains_key(a)).or(self.last.filter(|a| self.boards.contains_key(a)));
+        match r.command.as_str() {
+            "new" => self.new_board(cx, r.area, None),
+            "new-here" => {
+                let s = at.and_then(|a| self.boards.get(&a)).map(|b| b.store.idek.to_string_lossy().to_string());
+                self.new_board(cx, r.area, s);
+            }
+            "free" => self.free(cx, free::cmd::TOGGLE),
+            "free-hide" => self.free(cx, free::cmd::HIDE),
+            "free-screen" => self.free(cx, free::cmd::SCREEN),
+            "snip" => self.free(cx, free::cmd::SNIP),
+            // Without a board, as from Mindoo, it comes in a window of its own.
+            "recordings" if at.is_none() => cx.open("recordings", How::PopUp, None, Value::Null),
+            n @ ("color" | "new-objects" | "recordings") => {
+                let Some(area) = at else { return false };
+                cx.say(Say::Section { area, name: n.into(), show: None });
+            }
+            n => {
+                let Some(b) = at.and_then(|a| self.boards.get_mut(&a)) else { return self.ex.run(cx, r) };
+                match n {
+                    "show-all" => b.show_all(false),
+                    "zoom-one" => b.zoom_to(1.0),
+                    _ if acts::ACTS.iter().any(|a| a.name == n) || n.starts_with("align-") || n.starts_with("mirror-") => {
+                        b.ed.act(n);
+                        b.effects(cx, at.unwrap_or_default());
+                    }
+                    _ => return self.ex.run(cx, r),
+                }
+            }
+        }
+        true
+    }
+}

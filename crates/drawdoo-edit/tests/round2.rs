@@ -3,7 +3,7 @@
 
 use drawdoo_edit::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
 use drawdoo_edit::geom::{self, v};
-use drawdoo_edit::model::{Doc, ObjectExt, PointExt, Space};
+use drawdoo_edit::model::{Doc, PointExt, Space};
 
 fn ed() -> Editor {
     let doc = Doc::new("drawdoo-00001".into(), 0, Space::default());

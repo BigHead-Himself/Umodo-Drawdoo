@@ -3,7 +3,7 @@
 //! save, as the object's "looks".
 
 use crate::geom::{self, V, v};
-use crate::model::{Doc, Kind, Object, ObjectExt, PointExt};
+use crate::model::{Doc, Kind, Object, PointExt};
 use draw_core::form::{Looks, OnPicture};
 
 fn xy(p: V) -> String {

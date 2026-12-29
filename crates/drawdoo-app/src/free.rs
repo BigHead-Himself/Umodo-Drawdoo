@@ -1,0 +1,69 @@
+//! Free mode: drawing over the whole screen. A program of its own does that (`drawdoo`, Windows only so far); this talks to
+//! it. It comes in the same package, or runs already.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Tests leave a program that runs alone.
+pub static OFF: AtomicBool = AtomicBool::new(false);
+
+pub const ACTIVE: usize = 1;
+pub const VISIBLE: usize = 2;
+
+pub mod cmd {
+    pub const TOGGLE: usize = 1;
+    pub const HIDE: usize = 7;
+    pub const SHOW: usize = 8;
+    pub const QUIT: usize = 9;
+    pub const NEW: usize = 4;
+    pub const SCREEN: usize = 23;
+    pub const SNIP: usize = 24;
+    pub const STATE: usize = 10;
+    pub const CAPTURE: usize = 30;
+}
+
+fn off() -> bool {
+    OFF.load(Ordering::Relaxed) || std::env::var_os("UMODO_NO_FREE_MODE").is_some()
+}
+
+/// Whether this system has it.
+pub fn there() -> bool {
+    cfg!(windows) && !off()
+}
+
+#[cfg(windows)]
+pub fn ask(what: usize, with: isize) -> Option<usize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+    if off() {
+        return None;
+    }
+    let class: Vec<u16> = "Drawdoo\0".encode_utf16().collect();
+    let mut answer = 0;
+    unsafe {
+        let w = FindWindowW(class.as_ptr(), std::ptr::null());
+        (!w.is_null() && SendMessageTimeoutW(w, 0x8541, what, with, SMTO_ABORTIFHUNG, 200, &mut answer) != 0).then_some(answer)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn ask(_: usize, _: isize) -> Option<usize> {
+    None
+}
+
+/// Does it, and starts the program first if it doesn't run. `drawdoos`: where its files go.
+pub fn run(what: usize, drawdoos: &Path, own: &Path) -> Result<(), String> {
+    if !there() {
+        return Err("Free mode is only there on Windows so far".into());
+    }
+    if ask(what, 0).is_some() {
+        return Ok(());
+    }
+    if matches!(what, cmd::QUIT | cmd::HIDE) {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("drawdoo.exe");
+    if !exe.exists() {
+        return Err("The program for free mode isn't in this package".into());
+    }
+    std::process::Command::new(exe).args(["--cmd", &what.to_string(), "--dir"]).arg(drawdoos).arg("--app-dir").arg(own).spawn().map(drop).map_err(|e| e.to_string())
+}

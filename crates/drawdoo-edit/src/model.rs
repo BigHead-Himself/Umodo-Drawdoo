@@ -5,7 +5,7 @@
 //! The data is draw-core's (`draw_core::model`, the Umodo core service every
 //! app reads and writes drawdoos with), re-exported here; this module adds
 //! what Drawdoo does with it when the user edits by hand: `PointExt`,
-//! `ObjectExt`, the curvature rules, and cutting, joining and dissolving.
+//! the curvature rules, and cutting, joining and dissolving.
 
 pub use draw_core::model::*;
 
@@ -19,7 +19,6 @@ pub trait PointExt {
     fn at(id: Id, p: V, thickness: f64, curvature: f64, now: i64) -> Point;
     /// The point's settings from the geometry's (`gp`): place, thickness, curvature, corners, handles, roundness.
     fn take(&mut self, gp: &GPt);
-    fn gpt(&self) -> GPt;
     fn p(&self) -> V;
     fn set(&mut self, p: V);
     /// The curvature set by the user: a point is curved or rounded, never both, so its roundness goes, and
@@ -47,9 +46,6 @@ impl PointExt for Point {
         self.handles = gp.handles;
         self.round = gp.round;
     }
-    fn gpt(&self) -> GPt {
-        GPt { p: self.p(), thick: self.thickness, curv: self.curvature, even: self.even, handles: self.handles, round: self.round }
-    }
     fn p(&self) -> V {
         v(self.x, self.y)
     }
@@ -76,17 +72,6 @@ impl PointExt for Point {
     }
 }
 
-/// Drawdoo's ways with an object (the type is draw-core's).
-pub trait ObjectExt {
-    /// Its points as the geometry sees them.
-    fn gpts(&self) -> Vec<GPt>;
-}
-
-impl ObjectExt for Object {
-    fn gpts(&self) -> Vec<GPt> {
-        self.points.iter().map(|p| p.gpt()).collect()
-    }
-}
 
 /// A curvature as stored: within [-1, 1], with what is left of a wheel's many small steps near 0 made 0
 /// (shown as 0.00, it must be a sharp corner, or a roundness would not show).

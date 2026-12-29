@@ -1,7 +1,7 @@
 //! The plan's gestures, fed to the editor as input events.
 
 use drawdoo_edit::editor::{Art, Btn, Config, CursorShape, Defaults, Effect, Editor, Group, Input, Loupe, PointState, RecentFile, Ui, vary_color, vk};
-use drawdoo_edit::model::{Doc, Kind, ObjectExt, PointExt, Space};
+use drawdoo_edit::model::{Doc, Kind, PointExt, Space};
 
 fn ed() -> Editor {
     let doc = Doc::new("drawdoo-00001".into(), 0, Space::default());
@@ -1213,7 +1213,7 @@ fn f2_renames_and_f3s_menu_lists_the_recent_files() {
     // The recent ideks: F3's menu, R (F1 until 2026-12-04).
     tap(&mut e, vk::F3);
     let Ui::Context(m) = &e.ui else { panic!("F3's menu") };
-    assert!(m.menu.items.iter().any(|i| i.key == 'r' && i.label == "Recent ideks"));
+    assert!(m.menu.items.iter().any(|i| i.key == 'r' && i.label == "Recent spaces"));
     tap(&mut e, vk::R);
     assert_eq!(e.effects, vec![Effect::ListRecent]);
     e.effects.clear();
@@ -2731,7 +2731,7 @@ fn f1_toggles_the_magnifier_and_f2_f3_with_the_wheel_set_its_size_and_zoom() {
     tap(&mut e, vk::F1);
     assert!(!e.mag.on);
     tap(&mut e, vk::F3);
-    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Idek")));
+    assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Space")));
 }
 
 #[test]

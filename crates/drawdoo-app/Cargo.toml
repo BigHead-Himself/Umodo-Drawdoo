@@ -1,0 +1,31 @@
+[package]
+name = "umodo-drawdoo"
+description = "Drawdoo, a main app of Umodo: drawing by hand, with curves that stay editable"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "umodo-drawdoo"
+path = "src/main.rs"
+
+[dependencies]
+drawdoo-edit = { path = "../drawdoo-edit" }
+draw-core = { workspace = true, features = ["egui"] }
+umodo-formats.workspace = true
+umodo-sdk.workspace = true
+umodo-explore.workspace = true
+metalcore.workspace = true
+egui = "0.37"
+serde_json = { version = "1", features = ["preserve_order"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+umodo-try.workspace = true
+umodo-shell.workspace = true

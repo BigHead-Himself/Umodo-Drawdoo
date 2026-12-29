@@ -8,11 +8,14 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-# The drawdoo data and files: the core service in Umodo-Core, pinned to a release (see its README, "Versions").
-# For now a commit of draw-core 0.3.0 (the file formats of all of Umodo) on Umodo-Core's branch
-# umodex-and-file-formats: pin tag = "draw-core-v0.3.0" once that branch is merged and tagged.
-draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "7ae61ca969af2d1a78f35bc99a933ed2b86ebf17" }
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "7ae61ca969af2d1a78f35bc99a933ed2b86ebf17" }
+# What all of Umodo shares, pinned to a commit of Umodo-Core's branch umodo-alpha: pin a release once there is one.
+draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-explore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+metalcore = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
+umodo-shell = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "436e6de65c2498d5f5d3945860b6a2d82cfa1151" }
 
 # Debug builds: light optimisation for our code, full for dependencies.
 [profile.dev]

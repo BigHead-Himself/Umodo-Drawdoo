@@ -19,7 +19,7 @@
 //! one it would have replaced as it was.
 
 use crate::geom;
-use crate::model::{DEFAULT_COLOR, Id, Kind, Object, ObjectExt};
+use crate::model::{DEFAULT_COLOR, Id, Kind, Object};
 use std::collections::BTreeMap;
 
 /// What kind of object (as created) a new one is, for its settings (F4).

@@ -130,8 +130,8 @@ unsafe fn run(what: Dialog, folder: &std::path::Path, name: &str) -> windows::co
         let out = match what {
             Dialog::SaveIdekAs => {
                 let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
-                d.SetTitle(&HSTRING::from("Save the idek as (a new folder of that name)"))?;
-                d.SetFileNameLabel(&HSTRING::from("Idek name:"))?;
+                d.SetTitle(&HSTRING::from("Save the space as (a new folder of that name)"))?;
+                d.SetFileNameLabel(&HSTRING::from("Space name:"))?;
                 d.SetFileName(&HSTRING::from(name))?;
                 let opts = d.GetOptions()?;
                 d.SetOptions(opts | FOS_FORCEFILESYSTEM)?;
@@ -147,8 +147,8 @@ unsafe fn run(what: Dialog, folder: &std::path::Path, name: &str) -> windows::co
                 let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
                 let mut opts = d.GetOptions()? | FOS_FORCEFILESYSTEM;
                 let (title, filters): (&str, Vec<(&str, &str)>) = match what {
-                    Dialog::OpenIdek => ("Open an idek (a folder)", Vec::new()),
-                    Dialog::ImportIdek => ("Import an idek: its drawdoos and pictures added to this one", Vec::new()),
+                    Dialog::OpenIdek => ("Open a space (a folder)", Vec::new()),
+                    Dialog::ImportIdek => ("Import a space: its drawdoos and pictures added to this one", Vec::new()),
                     Dialog::ImportDrawdoos => ("Import drawdoos: their objects added to this drawdoo", vec![("Drawdoos", "*.draw")]),
                     _ => ("Import pictures", vec![("Pictures", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.ico"), ("All files", "*.*")]),
                 };

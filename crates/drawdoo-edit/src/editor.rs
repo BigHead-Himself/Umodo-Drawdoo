@@ -20,14 +20,16 @@
 //! its end while the values go on moving.
 
 use crate::freehand::Freehand;
-use crate::geom::{self, GPt, Handles, Sample, V, v};
-use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, ObjectExt, Point, PointExt, PointsAt};
+use crate::geom::{self, GPt, Handles, V, v};
+use crate::model::{self, Born, DEFAULT_COLOR, Doc, Id, Kind, Object, Point, PointExt, PointsAt};
 use crate::ops::{self, History, Op};
 use crate::readout::ColorFormat;
 use crate::stored::{self, Make};
 use crate::tips;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+pub mod panel;
 
 /// Windows virtual-key codes (other systems map theirs to these).
 pub mod vk {
@@ -414,7 +416,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("", "Points always lie on the curve. Curvature runs from -1 to 1: 1 smooth, 0 a sharp corner, below 0 pinched into a spike (a funnel); on its way across, it stops at 0. Each point has two handles, automatic (a pale purple ring round the point) unless set by hand (pale orange; LWin)."),
     ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
     ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
-    ("", "Drawdoo is the app; a drawdoo is a file of drawings. An idek is a folder holding drawdoos and pictures: one is open at a time."),
+    ("", "Drawdoo is the app; a drawdoo is a file of drawings. A space is a folder holding drawdoos and pictures: one is open at a time."),
     ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet. At its right end: the length of the curve, in pixels, from the active point to the selected point of the same object farthest from it along the curve (a closed shape: the shorter way round), and the colour under the pointer (F6: how it is written)."),
     ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
     ("#", "Drawing"),
@@ -442,7 +444,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points as you draw)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new idek, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
+    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new space, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
     ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
     ("#", "Changing the selected points"),
     ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
@@ -473,7 +475,7 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Space+C", "A comment for the active point's object (Enter adds it; Shift+Enter: a new line). Shown below its lowest point, stacked, three at most then \"...\"; Rmouse on the object: delete them"),
     ("Tab+C", "Comments on / off"),
     ("Space+M", "The mirror menu: Duplicate on / off (on: a copy of the selected points is mirrored; the menu stays), Mirror X (left-right) or Y (upside down) on their centre, on the active point, or on the pointer (press 5 or 6 with the pointer there)"),
-    ("Space+N or Insert", "A menu: rename the drawdoo (D) or the idek (I)"),
+    ("Space+N or Insert", "A menu: rename the drawdoo (D) or the space (I)"),
     ("T", "The objects with a selected point become children of the active point's object (centre to centre): they move, turn and scale with it"),
     ("Alt+T", "The objects with a selected point lose their parent and their children"),
     ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
@@ -504,34 +506,25 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("#", "Other"),
     ("C", "Batch mode: a circle round the pointer (Wheel: its size); hold A to select, Q to deselect, X to delete points, Alt to dissolve points, S to delete segments under it; C or Esc: leave"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
-    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, an idek folder merged into this idek, else the copied points centred on the pointer"),
+    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, a space folder merged into this space, else the copied points centred on the pointer"),
     ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
     ("vkc0+C", "Copy the colour under the pointer as text (\"210, 45, 80\": its HSV, unless F6 chose RGB, HEX or HSL), whatever is under way"),
     ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
     ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
     ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
     ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
-    ("F3", "A menu: open an idek, save it as a new one, import an idek, drawdoos or pictures (Windows dialogs); R: the recent ideks (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
+    ("F3", "A menu: open a space, save it as a new one, import a space, drawdoos or pictures (Windows dialogs); R: the recent spaces (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
     ("Menus", "A click or an item's letter (or digit) chooses; a click outside or Esc closes"),
     ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
     ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
     ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
-    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new idek with a new drawdoo"),
-    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip idek of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
+    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new space with a new drawdoo"),
+    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip space of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
     ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
 ];
 
 /// An object's curve, cached until it changes.
-#[derive(Clone, Debug)]
-pub struct Geo {
-    /// The whole curve (hit testing).
-    pub samples: Vec<Sample>,
-    /// The curve to draw: cut short under an arrow's head.
-    pub shaft: Vec<Sample>,
-    pub head: Option<geom::Head>,
-    /// Left, top, right, bottom, with the stroke's width.
-    pub bbox: [f64; 4],
-}
+pub use draw_core::shape::Geo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointState {
@@ -1265,6 +1258,10 @@ pub struct Editor {
     alt_tap: Option<(u16, i64, V)>,
     /// F1 or F2 down (their own job comes when let go alone): which, and whether a key went with it.
     fkey: Option<(u16, bool)>,
+    /// What a panel is changing (`panel`).
+    changing: Option<panel::Changing>,
+    /// The scale that what is drawn goes by (the head of an arrow), if it isn't the screen's: on a board that zooms.
+    pub look: Option<f64>,
 }
 
 /// A handle's tip or a tick under the pointer.
@@ -1391,6 +1388,8 @@ impl Editor {
             menu_pt: None,
             alt_tap: None,
             fkey: None,
+            changing: None,
+            look: None,
         }
     }
 
@@ -1608,7 +1607,7 @@ impl Editor {
     /// An object's centre: the middle of its curve's box.
     pub fn centre_of(&self, id: Id) -> Option<V> {
         let o = self.doc.get(id)?;
-        let g = make_geo(o, self.scale);
+        let g = make_geo(o, self.look.unwrap_or(self.scale));
         let b = if g.samples.is_empty() { o.point_bounds() } else { geom::bounds(&g.samples) };
         Some(v((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0))
     }
@@ -1701,7 +1700,7 @@ impl Editor {
 
     fn build_geo(&mut self, id: Id) {
         let Some(o) = self.doc.get(id) else { return };
-        let g = make_geo(o, self.scale);
+        let g = make_geo(o, self.look.unwrap_or(self.scale));
         self.geo.insert(id, g);
     }
 
@@ -1987,7 +1986,7 @@ impl Editor {
     /// and middle, a point itself.
     pub fn probe_points(&self, id: Id) -> Vec<(String, V)> {
         let Some(o) = self.doc.get(id) else { return Vec::new() };
-        let Some(g) = self.geo.get(&id).cloned().or_else(|| Some(make_geo(o, self.scale))) else { return Vec::new() };
+        let Some(g) = self.geo.get(&id).cloned().or_else(|| Some(make_geo(o, self.look.unwrap_or(self.scale)))) else { return Vec::new() };
         let n = o.points.len();
         if n == 1 {
             return vec![("start".into(), o.points[0].p())];
@@ -5145,7 +5144,7 @@ impl Editor {
             if o.points.len() < 2 {
                 continue;
             }
-            let g = make_geo(o, self.scale);
+            let g = make_geo(o, self.look.unwrap_or(self.scale));
             let (lo, hi) = (v(a.x.min(b.x), a.y.min(b.y)), v(a.x.max(b.x), a.y.max(b.y)));
             if hi.x < g.bbox[0] - cz || lo.x > g.bbox[2] + cz || hi.y < g.bbox[1] - cz || lo.y > g.bbox[3] + cz {
                 continue;
@@ -5293,7 +5292,7 @@ impl Editor {
                     if o.points.len() < 2 {
                         continue;
                     }
-                    let g = make_geo(o, self.scale);
+                    let g = make_geo(o, self.look.unwrap_or(self.scale));
                     if c.x < g.bbox[0] - r || c.x > g.bbox[2] + r || c.y < g.bbox[1] - r || c.y > g.bbox[3] + r {
                         continue;
                     }
@@ -6811,20 +6810,20 @@ impl Editor {
             return self.open_capture_menu(p);
         }
         if kind == MenuKind::File {
-            title = format!("Idek {}", self.idek_name);
-            labels.push(item('o', "Open an idek...", true, "Another idek (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
-            labels.push(item('s', "Save as...", true, "This idek saved as a new one: a new folder of the name given, which is then the one open."));
-            labels.push(item('i', "Import an idek...", true, "Another idek's drawdoos and pictures added to this one."));
+            title = format!("Space {}", self.idek_name);
+            labels.push(item('o', "Open a space...", true, "Another space (a folder of drawdoos and their pictures) in its place, chosen in a Windows dialog."));
+            labels.push(item('s', "Save as...", true, "This space saved as a new one: a new folder of the name given, which is then the one open."));
+            labels.push(item('i', "Import a space...", true, "Another space's drawdoos and pictures added to this one."));
             labels.push(item('d', "Import drawdoos...", true, "The objects of drawdoo files added to this drawdoo."));
             labels.push(item('p', "Import pictures...", true, "Picture files added to this drawdoo."));
-            labels.push(item('r', "Recent ideks", true, "The ideks changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
+            labels.push(item('r', "Recent spaces", true, "The spaces changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
             labels.push(item('t', format!("Tips bar: {}", on_off(self.tips)), true, "The keys that matter now, in a bar along the bottom of the screen."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Rename {
             title = "Rename".into();
             labels.push(item('d', format!("Drawdoo: {}", self.doc.name), true, "This drawing's file gets a new name."));
-            labels.push(item('i', format!("Idek: {}", self.idek_name), true, "The idek's folder gets a new name."));
+            labels.push(item('i', format!("Space: {}", self.idek_name), true, "The space's folder gets a new name."));
             return self.show_menu(kind, title, labels, target, p);
         }
         if kind == MenuKind::Mirror {
@@ -6935,8 +6934,8 @@ impl Editor {
                 labels.push(item('a', "Select all (Ctrl+A)", !self.doc.objects.is_empty(), "Every point of every object selected."));
                 labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
                 labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
-                labels.push(item('r', "Recent ideks", true, "The ideks changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
-                labels.push(item('o', "Idek (F3)", true, "F3's menu: open an idek, save it as a new one, import, the recent ideks, the tips bar."));
+                labels.push(item('r', "Recent spaces", true, "The spaces changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
+                labels.push(item('o', "Space (F3)", true, "F3's menu: open a space, save it as a new one, import, the recent spaces, the tips bar."));
                 labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
             }
         }
@@ -7284,7 +7283,7 @@ impl Editor {
         if o.points.len() < 2 {
             return o.point_bounds();
         }
-        make_geo(o, self.scale).bbox
+        make_geo(o, self.look.unwrap_or(self.scale)).bbox
     }
 
     /// Whether at least half of a box is on the desktop each way: its centre is on it.
@@ -7953,7 +7952,7 @@ impl Editor {
     /// F1: the host's list of the most recent files, newest first, as a menu.
     pub fn show_recent(&mut self, files: Vec<RecentFile>) {
         if files.is_empty() {
-            self.toast("No ideks yet", 1200);
+            self.toast("No spaces yet", 1200);
             return;
         }
         let s = self.scale;
@@ -7966,7 +7965,7 @@ impl Editor {
         let list = [x + 4.0 * s, y + head, w - 8.0 * s, list_h];
         let at = files.iter().position(|f| f.current).unwrap_or(0);
         let max_scroll = (files.len() as f64 * row_h - list_h).max(0.0);
-        let mut m = RecentMenu { title: format!("Recent ideks ({})", files.len()), rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
+        let mut m = RecentMenu { title: format!("Recent spaces ({})", files.len()), rect: [x, y, w, h], list, row_h, files, scroll: 0.0, max_scroll, at, scale: s };
         recent_into_view(&mut m);
         self.ui = Ui::Recent(m);
         self.dirty = true;
@@ -8066,14 +8065,14 @@ impl Editor {
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
         let text = self.idek_name.clone();
         let caret = text.chars().count();
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the idek".into(), text, caret, all: true, target: RenameTarget::Idek });
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the space".into(), text, caret, all: true, target: RenameTarget::Idek });
         self.dirty = true;
     }
 
     /// The host renamed the idek.
     pub fn idek_renamed(&mut self, from: &str, to: &str) {
         self.idek_name = to.to_string();
-        self.toast(format!("Idek {from} renamed {to}"), 1800);
+        self.toast(format!("Space {from} renamed {to}"), 1800);
     }
 
     fn finish_text(&mut self, keep: bool) {
@@ -8316,20 +8315,7 @@ pub fn image_scale(o: &Object) -> f64 {
 }
 
 pub fn make_geo(o: &Object, scale: f64) -> Geo {
-    let g: Vec<GPt> = o.gpts();
-    let samples = geom::samples(&g, o.closed, 0.2);
-    let mut shaft = samples.clone();
-    let head = if o.arrow && !o.is_closed_shape() && samples.len() > 2 { geom::arrow_head(&mut shaft, o.points.last().map(|p| p.thickness).unwrap_or(2.0), scale) } else { None };
-    let mut bbox = if samples.is_empty() { [0.0; 4] } else { geom::bounds(&samples) };
-    if let Some(h) = head {
-        for p in [h.tip, h.left, h.right] {
-            bbox[0] = bbox[0].min(p.x);
-            bbox[1] = bbox[1].min(p.y);
-            bbox[2] = bbox[2].max(p.x);
-            bbox[3] = bbox[3].max(p.y);
-        }
-    }
-    Geo { samples, shaft, head, bbox }
+    o.geo(scale)
 }
 
 

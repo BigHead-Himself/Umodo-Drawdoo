@@ -220,7 +220,7 @@ unsafe fn read_open() -> Option<Clip> {
                     let mut buf = vec![0u16; len + 1];
                     windows_sys::Win32::UI::Shell::DragQueryFileW(drop, i, buf.as_mut_ptr(), (len + 1) as u32);
                     let p = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
-                    if p.is_dir() && crate::store::is_idek(&p) {
+                    if p.is_dir() && drawdoo_edit::store::is_idek(&p) {
                         return Some(Clip::Idek(p));
                     }
                     if is_picture(&p) {

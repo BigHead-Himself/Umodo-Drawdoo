@@ -8,6 +8,7 @@ drawdoos an AI can read (Mindoo's recodoos use them).
 |---|---|
 | `crates/drawdoo` | The Windows program: hooks, see-through windows, Skia drawing, files, UI Automation lookups. Its README is the manual. |
 | `crates/drawdoo-edit` | How drawdoos are drawn and edited by hand: geometry, gestures, undo and redo, looks, the descriptions for an AI reader. No Windows code, no Skia. |
+| `crates/drawdoo-app` | Drawdoo as a main app of Umodo (`umodo-drawdoo.exe`): the areas Board, Boards and Recordings in Umodo's windows, with the same editor, on every system. It starts `drawdoo.exe`, which draws over the whole screen, on Windows only. |
 | `tools/` | The feasibility tests before it, and explorations. |
 | `install.ps1` | Release build, installed as `%LOCALAPPDATA%\Umodo\Drawdoo\drawdoo.exe` (AutoHotkey starts it there). |
 
@@ -36,3 +37,15 @@ History: built 2026-11-29 in the Umodo repository (`crates/drawdoo`, `crates/dra
 history on 2026-12-03, when its data and files became draw-core.
 
 BigHead™ name and images © BigHead-Himself, all rights reserved.
+
+## In Umodo
+
+`pack.ps1 -To <main folder> -Pack <umodo-pack.exe>` puts the app into Umodo's main folder
+(`packages/apps/main/drawdoo/<version>`), with `drawdoo.exe` beside it. Without that program, a Drawdoo that is
+installed on its own is used for free mode.
+
+- A board is a drawdoo, a page of notes and what was recorded about it. A drawdoo opens in a pane, a window or a box of a
+  space, and Umodo's menus, hotkeys and doos reach all of its commands.
+- Drawdoos of a home are in `your-stuff/Base/Drawdoos`; the settings of the app have more folders.
+- Known gaps: free mode's own switches can't be seen from Umodo yet, there is no context for "something is drawn just
+  now", and free mode is only there on Windows.
