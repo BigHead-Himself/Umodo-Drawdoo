@@ -29,3 +29,30 @@ fn opening() {
     run(&mut q, "drawdoo", "names", json!({}));
     until(&mut q, "names are on the board", |q| q.says("Seed") && q.says("Leaf"));
 }
+
+#[test]
+fn the_window_for_recordings() {
+    umodo_drawdoo::free::OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    let w = World::with("drawdoo-recordings", vec![umodo_drawdoo::app]);
+    let mut q = w.window("drawdoo", "explore", json!({}));
+    run(&mut q, "drawdoo", "recordings", json!({}));
+    until(&mut q, "it is open", |q| q.shell.windows.iter().any(|w| w.popup));
+    let id = q.shell.windows.iter().find(|w| w.popup).unwrap().id;
+    let size = q.shell.sizes[&id];
+    q.win = id;
+    q.size(size.x, size.y);
+    rest(&mut q);
+    // As it opens, all of it is there, with nothing around it that is much too large.
+    let ends = |q: &umodo_shell::quiet::Quiet| {
+        let of = |s: &str| q.need(s);
+        (of("Record Drawdoo"), of("windows"), of("The magnifier shows"))
+    };
+    let (record, windows, magnifier) = ends(&q);
+    assert!(record.min.y > 36.0 && windows.max.x < size.x - 20.0 && windows.max.x > size.x - 60.0, "{windows:?} in {size:?}");
+    assert!(magnifier.max.y < size.y - 12.0 && magnifier.max.y > size.y - 60.0, "{magnifier:?} in {size:?}");
+    // As small as it gets, its title ends before its buttons.
+    q.size(220.0, 120.0);
+    rest(&mut q);
+    let title = q.stage.texts.iter().filter(|t| t.1.max.y < 32.0 && t.0.starts_with("Re")).map(|t| t.1).next().expect("the title");
+    assert!(title.max.x <= 220.0 - 132.0, "{title:?}");
+}

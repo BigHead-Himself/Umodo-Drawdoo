@@ -24,6 +24,11 @@ pub mod cmd {
     pub const SNIP: usize = 24;
     pub const STATE: usize = 10;
     pub const CAPTURE: usize = 30;
+
+    /// For `mindoo`: its windows are in recordings from now on (1), or not (0).
+    pub const RECORD_MINDOO: usize = 30;
+    /// For `mindoo`: whether they are. It answers with 1, and 2 more if they are.
+    pub const MINDOO_RECORDED: usize = 31;
 }
 
 fn off() -> bool {
@@ -35,22 +40,32 @@ pub fn there() -> bool {
     cfg!(windows) && !off()
 }
 
-#[cfg(windows)]
+/// Asks the program of free mode for something, or to do it. None: it doesn't run.
 pub fn ask(what: usize, with: isize) -> Option<usize> {
+    send("Drawdoo", 0x8541, what, with)
+}
+
+/// The same for the program of Mindoo that records.
+pub fn mindoo(what: usize, with: isize) -> Option<usize> {
+    send(if std::env::var_os("MINDOO_TEST").is_some() { "S2T_Daemon_Test" } else { "S2T_Daemon" }, 0x8531, what, with)
+}
+
+#[cfg(windows)]
+fn send(class: &str, message: u32, what: usize, with: isize) -> Option<usize> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW};
     if off() {
         return None;
     }
-    let class: Vec<u16> = "Drawdoo\0".encode_utf16().collect();
+    let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
     let mut answer = 0;
     unsafe {
         let w = FindWindowW(class.as_ptr(), std::ptr::null());
-        (!w.is_null() && SendMessageTimeoutW(w, 0x8541, what, with, SMTO_ABORTIFHUNG, 200, &mut answer) != 0).then_some(answer)
+        (!w.is_null() && SendMessageTimeoutW(w, message, what, with, SMTO_ABORTIFHUNG, 200, &mut answer) != 0).then_some(answer)
     }
 }
 
 #[cfg(not(windows))]
-pub fn ask(_: usize, _: isize) -> Option<usize> {
+fn send(_: &str, _: u32, _: usize, _: isize) -> Option<usize> {
     None
 }
 

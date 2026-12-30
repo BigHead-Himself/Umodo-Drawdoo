@@ -14,7 +14,8 @@
 //! - Snips copy the screen without any of Drawdoo's windows (they are left out for that moment, as before), then add
 //!   the objects, widgets and magnifier wanted; Mindoo is asked to show or hide its widgets for that moment.
 //!
-//! "Record Drawdoo" off leaves Drawdoo out of everything: the items under it are greyed and count as off.
+//! "Record Drawdoo" off leaves Drawdoo out of everything: its objects, widgets and magnifier are greyed and count as off,
+//! in recordings, snips and the magnifier alike. Mindoo's windows don't depend on it.
 
 /// The settings (kept in Drawdoo's settings). Defaults: as Drawdoo was before the menu (objects recorded,
 /// widgets and magnifier not; the magnifier shows the objects; snips are the screen alone).
@@ -154,8 +155,20 @@ impl Capture {
         self.record && self.snip_magnifier
     }
 
+    /// Mindoo's windows aren't Drawdoo's: "Record Drawdoo" doesn't matter.
     pub fn snip_mindoo(&self) -> bool {
-        self.record && self.snip_mindoo
+        self.snip_mindoo
+    }
+
+    /// How a switch looks in a menu: on or off, and whether it does something now. One that doesn't is greyed.
+    /// `mindoo`: as for `mag_forced`.
+    pub fn shows(&self, bit: usize, mindoo: Option<bool>) -> (bool, bool) {
+        match (bit, self.mag_forced(bit, mindoo)) {
+            (_, Some(on)) => (on, false),
+            (0, _) => (self.record, true),
+            (10, _) => (self.snip_mindoo, mindoo.is_some()),
+            _ => (self.get(bit), self.record),
+        }
     }
 }
 
@@ -183,6 +196,24 @@ mod tests {
     fn record_drawdoo_off_turns_the_rest_off() {
         let c = Capture { record: false, snip_objects: true, mag_widgets: true, ..Default::default() };
         assert!(!c.objects_recorded() && !c.mag_shows_objects() && !c.mag_shows_widgets() && !c.snip_objects());
+    }
+
+    #[test]
+    fn what_is_greyed_has_no_effect() {
+        let on = Capture { rec_widgets: true, snip_objects: true, snip_mindoo: true, ..Default::default() };
+        assert_eq!((on.shows(0, None), on.shows(1, None), on.shows(7, None)), ((true, true), (true, true), (true, true)));
+        // Recorded, so always in the magnifier.
+        assert_eq!((on.shows(4, None), on.shows(5, None)), ((true, false), (true, false)));
+        let off = Capture { record: false, ..on };
+        for bit in [1, 2, 3, 4, 5, 7, 8, 9] {
+            assert!(!off.shows(bit, Some(true)).1, "{}", BITS[bit]);
+        }
+        // Mindoo's windows are none of Drawdoo's: only whether Mindoo runs matters, and whether they are recorded.
+        for c in [on, off] {
+            assert!(c.snip_mindoo() && c.shows(0, None).1);
+            assert_eq!((c.shows(10, Some(false)), c.shows(10, None)), ((true, true), (true, false)));
+            assert_eq!((c.shows(6, Some(true)), c.shows(6, Some(false)), c.shows(6, None)), ((true, false), (false, false), (false, false)));
+        }
     }
 
     #[test]

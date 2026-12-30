@@ -4,6 +4,7 @@ pub mod acts;
 pub mod board;
 pub mod free;
 pub mod panels;
+pub mod recordings;
 pub mod show;
 
 use crate::board::Board;
@@ -250,7 +251,7 @@ impl App for Drawdoo {
                     .panel(Panel::at(Edge::Right).with(Division::new(300.0, &["shape", "color", "handles"]).inactive(&["object", "objects"])))
                     .panel(Panel::at(Edge::Top).with(Division::new(74.0, &["drawdoo", "show"]).inactive(&["magnifier"])))
                     .panel(Panel::at(Edge::Bottom).with(Division::new(168.0, &["new-objects", "pointer"]).inactive(&["recordings"])).closed()),
-                AreaKind::new("recordings", "Recordings", "circle-dot", "What of Drawdoo and Mindoo shows in recordings of the screen").hidden().sized(420.0, 240.0),
+                AreaKind::new("recordings", "Recordings", "circle-dot", "What of Drawdoo and Mindoo shows in recordings of the screen").hidden().sized(500.0, 240.0),
             ],
             sections,
             commands,
@@ -354,7 +355,9 @@ impl App for Drawdoo {
     fn view(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
         let a = v.area;
         if v.kind == "recordings" {
-            panels::recordings(ui);
+            // The bars can be seen as long as there is more than fits.
+            ui.spacing_mut().scroll.dormant_handle_opacity = 0.7;
+            egui::ScrollArea::both().id_salt("recordings").auto_shrink([false, false]).show(ui, recordings::show);
             return;
         }
         if self.boards.contains_key(&a) || v.kind == "board" {

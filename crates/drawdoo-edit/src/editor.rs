@@ -7075,7 +7075,7 @@ impl Editor {
             Some(r) => labels.push(item('1', format!("Record Mindoo: {}", on_off(r)), true, format!("Mindoo's widgets (its menu, the recodoo widget, its tooltips) in screen recordings: Mindoo's own and every other program's.{now}"))),
             None => labels.push(item('1', "Record Mindoo (not running)", false, "Mindoo's widgets in screen recordings: Mindoo isn't running.")),
         }
-        labels.push(item('2', format!("Record Drawdoo: {}", on_off(dd)), true, format!("Drawdoo in screen recordings, the magnifier and snips. Off: in none of them (everything below greyed).{now}")));
+        labels.push(item('2', format!("Record Drawdoo: {}", on_off(dd)), true, format!("Drawdoo in screen recordings, the magnifier and snips. Off: in none of them (all that is Drawdoo's below is greyed).{now}")));
         labels.push(section(1, "Recorded", dd, "What screen recordings show of Drawdoo (every recorder: Mindoo's, OBS...)."));
         labels.push(sub_item(2, 'q', format!("Objects: {}", on_off(c.rec_objects)), dd, format!("The drawing.{now}")));
         labels.push(sub_item(2, 'w', format!("Widgets: {}", on_off(c.rec_widgets)), dd, format!("Points, handles, menus, toasts, names, comments, parenting lines, the tips bar and the cheat sheet, as they show on the screen (hidden ones stay hidden).{now}")));
@@ -7094,12 +7094,12 @@ impl Editor {
         labels.push(sub_item(2, 's', l, dd && free, "Drawdoo's widgets in the magnifier. While widgets are recorded they are in the screen it copies, so they always show."));
         let (l, _) = mag(6, c.mag_mindoo, "Mindoo widgets");
         labels.push(sub_item(2, 'd', l, false, "Mindoo's widgets in the magnifier: as Record Mindoo says. Windows can't take a recorded window out of the screen the magnifier copies, nor copy a window left out of recordings."));
-        labels.push(section(1, "Snipped", dd, "What a snip (LWin+Rmouse) takes besides the screen. For the moment of the snip Drawdoo's windows (and, if needed, Mindoo's) step out of or into the screen copy: a recording may miss or catch them for that instant."));
+        labels.push(section(1, "Snipped", dd || mindoo.is_some(), "What a snip (LWin+Rmouse) takes besides the screen. For the moment of the snip Drawdoo's windows (and, if needed, Mindoo's) step out of or into the screen copy: a recording may miss or catch them for that instant."));
         labels.push(sub_item(2, 'z', format!("Objects: {}", on_off(c.snip_objects)), dd, "Drawdoo's drawing under the snip (the snip's own frame never)."));
         labels.push(sub_item(2, 'x', format!("Widgets: {}", on_off(c.snip_widgets)), dd, "Drawdoo's widgets under the snip, as they show."));
         labels.push(sub_item(2, 'c', format!("Magnifier: {}", on_off(c.snip_magnifier)), dd, "F1's magnifier, if it is on and over the snip."));
         match mindoo {
-            Some(_) => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {}", on_off(c.snip_mindoo)), dd, "Mindoo's widgets under the snip.")),
+            Some(_) => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {}", on_off(c.snip_mindoo)), true, "Mindoo's widgets under the snip, whether Drawdoo is recorded or not.")),
             None => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {} (not running)", on_off(c.snip_mindoo)), false, "Mindoo's widgets under the snip: Mindoo isn't running.")),
         }
         let r = self.readout;

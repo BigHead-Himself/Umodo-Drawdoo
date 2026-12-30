@@ -2,8 +2,7 @@
 
 use crate::acts::get;
 use crate::board::{Board, Click, Ends};
-use crate::{Drawdoo, free};
-use drawdoo_edit::capture::BITS;
+use crate::{Drawdoo, free, recordings};
 use drawdoo_edit::editor::panel::{Axis, Flag, Part, Side};
 use drawdoo_edit::editor::{Art, Group, HSVA_MAX, WheelMode, vk};
 use drawdoo_edit::model::PicMode;
@@ -107,8 +106,8 @@ impl Drawdoo {
             "magnifier" => magnifier(ui, b),
             "new-objects" => new_objects(ui, b, &mut todo),
             "recordings" => {
-                if let Some(bits) = recordings(ui) {
-                    b.ed.capture.set_bits(0x7ff, bits);
+                if let Some(c) = egui::ScrollArea::horizontal().id_salt("recordings").auto_shrink([false, true]).show(ui, recordings::show).inner {
+                    b.ed.capture = c;
                 }
             }
             "pointer" => pointer(ui, b, &mut todo),
@@ -599,40 +598,6 @@ fn new_objects(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
             b.ed.first_defaults();
         }
     });
-}
-
-/// What of Drawdoo shows in recordings, for free mode. It says what is chosen, as far as free mode runs.
-pub fn recordings(ui: &mut Ui) -> Option<u32> {
-    let Some(mut bits) = free::ask(free::cmd::CAPTURE, 0) else {
-        ui.faint(if free::there() { "Free mode doesn't run. It is what recordings, snips and the magnifier show." } else { "Free mode, and with it recordings of it, are only there on Windows so far." });
-        return None;
-    };
-    let was = bits;
-    let mut bit = |ui: &mut Ui, name: &str, text: &str, on: bool| {
-        let Some(n) = BITS.iter().position(|b| *b == name) else { return };
-        let mut v = bits & 1 << n != 0;
-        ui.add_enabled_ui(on, |ui| if toggle::check(ui, &mut v, text).changed() { bits ^= 1 << n });
-    };
-    bit(ui, "record", "Record Drawdoo", true);
-    let rec = was & 1 != 0;
-    egui::Grid::new("recordings").spacing(vec2(14.0, 6.0)).show(ui, |ui| {
-        for t in ["", "Objects", "Drawdoo's widgets", "Magnifier", "Mindoo"] {
-            ui.faint(t);
-        }
-        ui.end_row();
-        for (t, l, on) in [("Recordings", ["rec_objects", "rec_widgets", "rec_magnifier", ""], rec), ("Snips", ["snip_objects", "snip_widgets", "snip_magnifier", "snip_mindoo"], true), ("The magnifier shows", ["mag_objects", "mag_widgets", "", "mag_mindoo"], true)] {
-            ui.label(t);
-            for n in l {
-                if n.is_empty() { ui.label(""); } else { bit(ui, n, "", on) }
-            }
-            ui.end_row();
-        }
-    });
-    let changed = bits ^ was;
-    if changed & 0x7ff != 0 {
-        let _ = free::ask(free::cmd::CAPTURE, ((changed & 0x7ff) << 16 | bits & 0x7ff) as isize);
-    }
-    Some(bits as u32)
 }
 
 fn pointer(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
