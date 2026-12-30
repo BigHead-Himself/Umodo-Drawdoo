@@ -68,11 +68,25 @@ pub fn run(what: usize, drawdoos: &Path, own: &Path) -> Result<(), String> {
     start(what, drawdoos, own)
 }
 
+/// This app's input and output are its link to Umodo, which has to end when the app ends: no other program gets them.
+fn alone() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 /// Starts the program. It ends when this app does: the hotkeys of free mode come from here.
 pub fn start(what: usize, drawdoos: &Path, own: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("drawdoo.exe");
     if !exe.exists() {
         return Err("The program for free mode isn't in this package".into());
     }
-    std::process::Command::new(exe).args(["--cmd", &what.to_string(), "--with", &std::process::id().to_string(), "--dir"]).arg(drawdoos).arg("--app-dir").arg(own).spawn().map(drop).map_err(|e| e.to_string())
+    alone();
+    let nothing = std::process::Stdio::null;
+    std::process::Command::new(exe).stdin(nothing()).stdout(nothing()).stderr(nothing()).args(["--cmd", &what.to_string(), "--with", &std::process::id().to_string(), "--dir"]).arg(drawdoos).arg("--app-dir").arg(own).spawn().map(drop).map_err(|e| e.to_string())
 }
