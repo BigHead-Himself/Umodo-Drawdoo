@@ -13,6 +13,7 @@ $with = Join-Path ([IO.Path]::GetTempPath()) "drawdoo-package-$PID"
 try {
     New-Item -ItemType Directory -Force (Join-Path $with 'code\windows-x64') | Out-Null
     Copy-Item (Join-Path $built 'drawdoo.exe') (Join-Path $with 'code\windows-x64')
+    Copy-Item (Join-Path $PSScriptRoot 'assets') $with -Recurse
     & $Pack (Join-Path $built 'umodo-drawdoo.exe') --to $To --with $with --version $Version
     if ($LASTEXITCODE) { throw "umodo-pack failed ($LASTEXITCODE)" }
 } finally { Remove-Item $with -Recurse -Force -ErrorAction Ignore }

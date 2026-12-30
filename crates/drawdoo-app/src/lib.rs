@@ -16,11 +16,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use umodo_explore::{Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
-use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, View};
+use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, View};
 
 pub struct Drawdoo {
     ex: Explores,
@@ -32,6 +32,9 @@ pub struct Drawdoo {
     /// The board that was used last.
     last: Option<Area>,
     pub folder: PathBuf,
+    /// Free mode is to be ready: until then it is started if it isn't there.
+    ready: Option<Instant>,
+    tried: Option<Instant>,
 }
 
 fn list() -> Listed {
@@ -93,6 +96,8 @@ pub fn app() -> Box<dyn App> {
         boards: BTreeMap::new(),
         last: None,
         folder: PathBuf::new(),
+        ready: None,
+        tried: None,
     })
 }
 
@@ -211,10 +216,15 @@ impl App for Drawdoo {
             c("color", "Color", "droplet", &["4"]).area("board").about("Shows its panel"),
             c("new-objects", "New Objects", "sparkles", &["F4"]).area("board").about("Shows its panel"),
             c("recordings", "Recordings", "circle-dot", &["F6"]).about("What of Drawdoo and Mindoo shows in recordings of the screen"),
-            c("free", "Free mode: on or off", "monitor", &[]).about("Draws over the whole screen"),
+            c("free", "Free mode: on or off", "monitor", &["CapsLock+F"]).everywhere().about("Draws over the whole screen"),
+            c("free-new", "Free mode: new drawdoo", "file-plus", &["CapsLock+G"]).everywhere().about("An empty one, over the whole screen"),
+            c("free-screen", "Free mode: the screen as a picture", "camera", &["CapsLock+D"]).everywhere().about("The screen stands still, to be drawn on"),
             c("free-hide", "Free mode: hide what is drawn", "eye-off", &[]),
-            c("free-screen", "Free mode: the screen as a picture", "camera", &[]),
-            c("snip", "Snip", "crop", &[]).about("Cuts a piece out of the screen, and leaves it there"),
+            // The two of them have CapsLock+H, when it is pressed and when it is let go: assets/hotkeys/Drawdoo.ukeys.
+            c("free-peek", "Free mode: hide or show", "eye", &[]).about("What is drawn. While free mode is on, it is only hidden until the key is let go"),
+            c("free-peek-end", "Free mode: show again", "eye", &[]),
+            c("free-help", "Free mode: its hotkeys", "keyboard", &["CapsLock"]).everywhere().when("drawdoo:on").about("Shows them beside what is drawn, or hides them"),
+            c("snip", "Snip", "crop", &["LWin+RMouse"]).everywhere().about("Cuts a piece out of the screen, and leaves it there"),
         ]);
         commands.extend(umodo_explore::commands(&["explore"]));
         let mut contexts = umodo_explore::contexts();
@@ -245,6 +255,8 @@ impl App for Drawdoo {
             sections,
             commands,
             contexts,
+            settings: vec![Setting::new("Free mode", "free-ready", "Ready at once", "Its program starts with Umodo, so that its hotkeys don't have to wait for it. Pictures that were left on the screen are there again", SetBy::Switch, true)],
+            awake: true,
             tips: vec![
                 "Press on the empty board: a line begins. The wheel bends it, and a click ends it.".into(),
                 "Q draws by hand, S a square, D a rectangle, Z an arrow.".into(),
@@ -258,6 +270,10 @@ impl App for Drawdoo {
     fn start(&mut self, cx: &mut Cx) {
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("drawdoos").unwrap_or_else(|| cx.own().join("drawdoos"));
+        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
+        if free::there() && on(json!({"name": "free-ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"})) {
+            self.ready = Some(Instant::now() + Duration::from_secs(10));
+        }
         self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/drawdoo")).as_deref(), seeks());
     }
 
@@ -286,6 +302,27 @@ impl App for Drawdoo {
 
     fn save(&self, a: Area) -> Value {
         self.boards.get(&a).map_or_else(|| self.ex.save(a), Board::state)
+    }
+
+    fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
+        if !free::there() {
+            return None;
+        }
+        let state = free::ask(free::cmd::STATE, 0);
+        if state.is_some_and(|s| s & free::ACTIVE != 0) {
+            cx.context("on");
+        }
+        // One that came with another Umodo may still be on its way out.
+        if self.ready.is_some_and(|t| Instant::now() > t) {
+            self.ready = None;
+        }
+        if state.is_none() && self.ready.is_some() && self.tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.tried = Some(Instant::now());
+            if let Err(e) = free::start(free::cmd::HELLO, &self.folder, &cx.own()) {
+                eprintln!("free mode: {e}");
+            }
+        }
+        Some(0.3)
     }
 
     fn tick(&mut self, cx: &mut Cx) {
@@ -353,7 +390,11 @@ impl App for Drawdoo {
                 self.new_board(cx, r.area, s);
             }
             "free" => self.free(cx, free::cmd::TOGGLE),
+            "free-new" => self.free(cx, free::cmd::NEW),
             "free-hide" => self.free(cx, free::cmd::HIDE),
+            "free-peek" => self.free(cx, free::cmd::PEEK),
+            "free-peek-end" => drop(free::ask(free::cmd::PEEK_END, 0)),
+            "free-help" => drop(free::ask(free::cmd::CHEAT_SHEET, 0)),
             "free-screen" => self.free(cx, free::cmd::SCREEN),
             "snip" => self.free(cx, free::cmd::SNIP),
             // Without a board, as from Mindoo, it comes in a window of its own.

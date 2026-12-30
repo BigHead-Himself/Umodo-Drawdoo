@@ -11,7 +11,11 @@ pub const ACTIVE: usize = 1;
 pub const VISIBLE: usize = 2;
 
 pub mod cmd {
+    pub const HELLO: usize = 0;
     pub const TOGGLE: usize = 1;
+    pub const PEEK: usize = 2;
+    pub const PEEK_END: usize = 3;
+    pub const CHEAT_SHEET: usize = 11;
     pub const HIDE: usize = 7;
     pub const SHOW: usize = 8;
     pub const QUIT: usize = 9;
@@ -61,9 +65,14 @@ pub fn run(what: usize, drawdoos: &Path, own: &Path) -> Result<(), String> {
     if matches!(what, cmd::QUIT | cmd::HIDE) {
         return Ok(());
     }
+    start(what, drawdoos, own)
+}
+
+/// Starts the program. It ends when this app does: the hotkeys of free mode come from here.
+pub fn start(what: usize, drawdoos: &Path, own: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("drawdoo.exe");
     if !exe.exists() {
         return Err("The program for free mode isn't in this package".into());
     }
-    std::process::Command::new(exe).args(["--cmd", &what.to_string(), "--dir"]).arg(drawdoos).arg("--app-dir").arg(own).spawn().map(drop).map_err(|e| e.to_string())
+    std::process::Command::new(exe).args(["--cmd", &what.to_string(), "--with", &std::process::id().to_string(), "--dir"]).arg(drawdoos).arg("--app-dir").arg(own).spawn().map(drop).map_err(|e| e.to_string())
 }

@@ -26,7 +26,8 @@
 //! mask << 16 | values over the 11 bits of `capture::BITS`; answered at once with all 11 as they are now, and bit 15
 //! (mask 0: only asks). Mindoo's recodoo menu uses it; any program may.
 //!
-//! `drawdoo.exe [--cmd N] [--ahk HWND] [--test] [--dir DATA] [--app-dir DIR]
+//! `--with PID`: it ends when that program does.
+//! `drawdoo.exe [--cmd N] [--ahk HWND] [--with PID] [--test] [--dir DATA] [--app-dir DIR]
 //! [--replay SCRIPT --shots DIR]`.
 
 #![windows_subsystem = "windows"]
@@ -162,6 +163,7 @@ fn log(what: &str) {
 struct Args {
     cmd: Option<usize>,
     ahk: isize,
+    with: u32,
     test: bool,
     dir: Option<PathBuf>,
     app_dir: Option<PathBuf>,
@@ -172,8 +174,22 @@ struct Args {
     out: Option<PathBuf>,
 }
 
+/// Asks for the end (command 9: everything is written down first) once another program has ended.
+fn end_with(pid: u32, me: F::HWND) {
+    let me = me as isize;
+    std::thread::spawn(move || unsafe {
+        let p = T::OpenProcess(T::PROCESS_SYNCHRONIZE, 0, pid);
+        if !p.is_null() {
+            T::WaitForSingleObject(p, T::INFINITE);
+            F::CloseHandle(p);
+        }
+        log(&format!("the program it came with has ended (pid {pid})"));
+        W::PostMessageW(me as F::HWND, MSG_CMD, 9, 0);
+    });
+}
+
 fn args() -> Args {
-    let mut a = Args { cmd: None, ahk: 0, test: false, dir: None, app_dir: None, replay: None, shots: None, describe: None, until: None, out: None };
+    let mut a = Args { cmd: None, ahk: 0, with: 0, test: false, dir: None, app_dir: None, replay: None, shots: None, describe: None, until: None, out: None };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -189,6 +205,10 @@ fn args() -> Args {
                     Some(h) => isize::from_str_radix(h, 16).unwrap_or(0),
                     None => next.parse().unwrap_or(0),
                 };
+                i += 1;
+            }
+            "--with" => {
+                a.with = next.parse().unwrap_or(0);
                 i += 1;
             }
             "--test" => a.test = true,
@@ -3075,6 +3095,9 @@ fn main() {
     app.sync_pins();
     if let Some(cmd) = a.cmd {
         app.command(cmd, a.ahk);
+    }
+    if a.with != 0 {
+        end_with(a.with, app.msg_hwnd);
     }
     app.run();
     app.deactivate(false);
