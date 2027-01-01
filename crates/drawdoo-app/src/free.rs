@@ -252,7 +252,7 @@ impl Free {
             }
             cx.waker.wake();
         }
-        let now = Over { kind: "board".into(), state: json!({ "free": true }), at: s.at, scale: s.scale, hidden: s.hidden, tips: s.tips.then(|| self.bar.clone()), raised: s.raised };
+        let now = Over { kind: "board".into(), state: json!({ "free": true }), at: s.at, scale: s.scale, hidden: s.hidden, tips: s.tips.then(|| self.bar.clone()), raised: s.raised, ..Over::default() };
         if self.over.as_ref() != Some(&now) {
             cx.say(Say::Over(Some(now.clone())));
             self.over = Some(now);
