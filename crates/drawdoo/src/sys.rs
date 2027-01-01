@@ -14,6 +14,12 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Whatever other threads have sent to windows of this one is answered. Nothing else is done.
+pub fn answer() {
+    let mut m: W::MSG = unsafe { std::mem::zeroed() };
+    unsafe { W::PeekMessageW(&mut m, null_mut(), 0, 0, W::PM_NOREMOVE | W::PM_QS_SENDMESSAGE) };
+}
+
 pub fn dpi_aware() {
     unsafe { D::SetProcessDpiAwarenessContext(D::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }

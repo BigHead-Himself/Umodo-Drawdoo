@@ -50,6 +50,9 @@
 //! button ups it did not swallow (the RButton of LWin+RButton) are handed over
 //! too, passing on as well.
 //!
+//! Umodo's panels over the screen (`set_panels`): the mouse is theirs where one of them lies, unless it belongs to what is
+//! being drawn. Nothing of it is taken or handed over there, but that the pointer has gone onto one.
+//!
 //! The main thread proves it is alive (`alive`); if it stops for 3 seconds the
 //! hooks let everything through, so a stuck Drawdoo can never trap the
 //! keyboard. The hooks prove they are called (`uncovered_input`): if input goes by them
@@ -62,7 +65,7 @@ use drawdoo_edit::editor::Btn;
 use std::collections::{HashMap, HashSet};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering::SeqCst};
 use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
@@ -78,6 +81,8 @@ pub enum Raw {
     /// How far the pointer would have moved (its moves are swallowed: `set_relative`).
     Delta { dx: i32, dy: i32 },
     Wheel { notches: f64 },
+    /// The pointer has gone onto one of Umodo's panels.
+    OnPanel,
     /// The main thread stopped answering and the hooks let go.
     FailSafe,
     /// Input kept going by the hooks, set again or not (the guard): Drawdoo turns off.
@@ -116,6 +121,15 @@ static EMERGENCY: AtomicBool = AtomicBool::new(false);
 /// When a hook was last called (`sys::tick_ms`): input that goes by them while on means they are gone
 /// (`uncovered_input`).
 static LAST_CALL: AtomicU64 = AtomicU64::new(0);
+/// Umodo's panels are over the screen, in windows of this class.
+static PANELS: AtomicBool = AtomicBool::new(false);
+static PANEL_CLASS: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+/// The mouse belongs to what is being drawn or dragged, wherever it is.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// The buttons that went down on a panel, a bit each: until they are up, the mouse is the panel's.
+static THEIRS: AtomicU8 = AtomicU8::new(0);
+/// The pointer was on a panel last.
+static ON_PANEL: AtomicBool = AtomicBool::new(false);
 
 struct State {
     caps: bool,
@@ -275,16 +289,14 @@ pub fn give_up() {
 pub fn set_active(on: bool) {
     if on {
         REFUSE.store(false, SeqCst);
+        ON_PANEL.store(false, SeqCst);
     }
+    THEIRS.store(0, SeqCst);
     ACTIVE.store(on, SeqCst);
     let t = HOOK_THREAD.load(SeqCst);
     if t != 0 {
         unsafe { W::PostThreadMessageW(t, if on { CMD_HOOK } else { CMD_UNHOOK }, 0, 0) };
     }
-}
-
-pub fn is_active() -> bool {
-    ACTIVE.load(SeqCst)
 }
 
 /// Pins: Drawdoo takes the input only inside `region` (unless `grab`: everywhere, for a moment); off:
@@ -306,7 +318,29 @@ fn in_region(x: i32, y: i32) -> bool {
 
 /// Drawdoo takes a click or the wheel at (x, y).
 fn takes_at(x: i32, y: i32) -> bool {
-    !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y)
+    (!CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y)) && !panel_at(x, y)
+}
+
+/// What the windows are called that take the mouse for Umodo's panels.
+pub fn panels_in(class: &str) {
+    let _ = PANEL_CLASS.set(crate::sys::wide(class));
+}
+
+/// Whether the panels are there, and whether the mouse belongs to what is being drawn.
+pub fn set_panels(there: bool, busy: bool) {
+    PANELS.store(there, SeqCst);
+    BUSY.store(busy, SeqCst);
+}
+
+/// One of Umodo's panels lies there, and the mouse is for it.
+fn panel_at(x: i32, y: i32) -> bool {
+    if THEIRS.load(SeqCst) != 0 {
+        return true;
+    }
+    let Some(class) = PANEL_CLASS.get().filter(|_| PANELS.load(SeqCst) && !BUSY.load(SeqCst)) else { return false };
+    let mut name = [0u16; 64];
+    let n = unsafe { W::GetClassNameW(W::WindowFromPoint(F::POINT { x, y }), name.as_mut_ptr(), name.len() as i32) };
+    n as usize + 1 == class.len() && name[..n as usize] == class[..n as usize]
 }
 
 /// Drawdoo is off but for its sticky objects (no snip being drawn, no menu open, nothing dragged).
@@ -592,6 +626,16 @@ fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let constrained = CONSTRAINED.load(SeqCst);
+        // On a panel, and nothing of the drawing is held: all of it is the panel's, until the last button is up.
+        let bit = 1 << code;
+        if down && ACTIVE.load(SeqCst) && s.buttons.is_empty() && panel_at(x, y) {
+            THEIRS.fetch_or(bit, SeqCst);
+            return false;
+        }
+        if !down && THEIRS.load(SeqCst) & bit != 0 {
+            THEIRS.fetch_and(!bit, SeqCst);
+            return false;
+        }
         let swallow = if down {
             if !ACTIVE.load(SeqCst) || s.caps || !takes_at(x, y) {
                 if constrained {
@@ -627,6 +671,32 @@ fn button(b: Btn, code: u8, down: bool, x: i32, y: i32) -> bool {
     })
 }
 
+/// The pointer is here now, and isn't steered.
+/// For tests: the mouse is there now, with its left button pressed or let go.
+pub fn act(pressed: Option<bool>, x: i32, y: i32) {
+    moved(x, y);
+    if let Some(down) = pressed {
+        push(Raw::Button { b: Btn::L, down, x, y });
+    }
+}
+
+fn moved(x: i32, y: i32) {
+    if STATE.with(|s| s.borrow().buttons.is_empty()) && panel_at(x, y) {
+        if !ON_PANEL.swap(true, SeqCst) {
+            push(Raw::OnPanel);
+        }
+        return;
+    }
+    ON_PANEL.store(false, SeqCst);
+    if !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y) {
+        INSIDE.store(true, SeqCst);
+        push(Raw::Move { x, y });
+    } else if INSIDE.swap(false, SeqCst) {
+        // The first move out of the pins: what was under the pointer is left.
+        push(Raw::Move { x, y });
+    }
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
     LAST_CALL.store(crate::sys::tick_ms(), SeqCst);
     if code == W::HC_ACTION as i32 {
@@ -650,12 +720,8 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: F::WPARAM, lparam: F::LP
                         push(Raw::Delta { dx: x - c.x, dy: y - c.y });
                         return 1;
                     }
-                } else if !CONSTRAINED.load(SeqCst) || GRAB.load(SeqCst) || in_region(x, y) {
-                    INSIDE.store(true, SeqCst);
-                    push(Raw::Move { x, y });
-                } else if INSIDE.swap(false, SeqCst) {
-                    // The first move out of the pins: what was under the pointer is left.
-                    push(Raw::Move { x, y });
+                } else if counts || !TEST_ONLY.load(SeqCst) {
+                    moved(x, y);
                 }
             }
         } else if counts {
@@ -696,7 +762,7 @@ pub fn start(main_thread: u32, test_only: bool) {
     alive();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("hooks".into())
+        .name("drawdoo hooks".into())
         .spawn(move || unsafe {
             let mut msg: W::MSG = std::mem::zeroed();
             W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_NOREMOVE);
@@ -757,12 +823,8 @@ pub fn stop() {
     }
 }
 
-pub fn installed() -> bool {
-    hooked()
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -780,7 +842,7 @@ mod tests {
     }
 
     /// Tests that turn Drawdoo on go one after the other: all of them share `ACTIVE`.
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -829,6 +891,63 @@ mod tests {
         assert!(seen > 80, "{seen}");
         ACTIVE.store(false, SeqCst);
         take();
+    }
+
+    /// Beside all screens, where nobody sees it.
+    fn window(class: &str, at: [i32; 4]) -> F::HWND {
+        unsafe extern "system" fn nothing(h: F::HWND, m: u32, w: F::WPARAM, l: F::LPARAM) -> F::LRESULT {
+            unsafe { W::DefWindowProcW(h, m, w, l) }
+        }
+        let name = crate::sys::wide(class);
+        unsafe {
+            let c = W::WNDCLASSEXW { cbSize: size_of::<W::WNDCLASSEXW>() as u32, lpfnWndProc: Some(nothing), hInstance: crate::sys::module(), lpszClassName: name.as_ptr(), ..std::mem::zeroed() };
+            W::RegisterClassExW(&c);
+            let style = W::WS_EX_TOPMOST | W::WS_EX_NOACTIVATE | W::WS_EX_TOOLWINDOW;
+            let h = W::CreateWindowExW(style, name.as_ptr(), name.as_ptr(), W::WS_POPUP, at[0], at[1], at[2] - at[0], at[3] - at[1], null_mut(), null_mut(), crate::sys::module(), null());
+            W::ShowWindow(h, W::SW_SHOWNOACTIVATE);
+            h
+        }
+    }
+
+    #[test]
+    fn on_a_panel_the_mouse_is_the_panels() {
+        let _alone = alone();
+        let (drawing, panel) = (window("TestDrawing", [-9000, 0, -8000, 800]), window("TestPanel", [-9000, 0, -8800, 800]));
+        panels_in("TestPanel");
+        ACTIVE.store(true, SeqCst);
+        alive();
+        take();
+        let (on, beside) = ((-8900, 400), (-8400, 400));
+        let click = |at: (i32, i32), down| button(Btn::L, 1, down, at.0, at.1);
+        // As long as there are none, everything is the drawing's.
+        assert!(click(on, true) && click(on, false));
+        set_panels(true, false);
+        take();
+        moved(beside.0, beside.1);
+        moved(on.0, on.1);
+        moved(on.0 + 1, on.1);
+        assert_eq!(take(), [Raw::Move { x: beside.0, y: beside.1 }, Raw::OnPanel], "it is told once");
+        // A click there passes, and what is dragged from there is the panel's also beside it.
+        assert!(!click(on, true) && !takes_at(beside.0, beside.1));
+        moved(beside.0, beside.1);
+        assert!(!click(beside, false) && take().is_empty() && takes_at(beside.0, beside.1));
+        // What is dragged on the drawing goes on over a panel.
+        moved(beside.0, beside.1);
+        assert!(click(beside, true));
+        moved(on.0, on.1);
+        assert!(click(on, false));
+        assert_eq!(take().len(), 4);
+        // So does a line that goes on with a key held.
+        set_panels(true, true);
+        moved(on.0, on.1);
+        assert!(takes_at(on.0, on.1) && click(on, true) && click(on, false));
+        assert_eq!(take().len(), 3);
+        set_panels(false, false);
+        ACTIVE.store(false, SeqCst);
+        unsafe {
+            W::DestroyWindow(panel);
+            W::DestroyWindow(drawing);
+        }
     }
 
     #[test]

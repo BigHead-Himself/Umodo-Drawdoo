@@ -1,7 +1,8 @@
 //! A slower mouse, to aim under the magnifier (F4 held and the wheel). Windows has one speed for all programs, so it has to be
-//! back to normal however Drawdoo ends: a second drawdoo.exe (`--mouse-back`) waits for that and sets it back, whatever ended
-//! this one. If both are ended at once, the next start does it, from a note in Drawdoo's folder.
+//! back to normal however Drawdoo ends: this program a second time (`--mouse-back`) waits for that and sets it back, whatever
+//! ended the first. If both are ended at once, the next start does it, from a note in Drawdoo's folder.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
@@ -104,7 +105,8 @@ fn keep(normal: i32) {
     let Some(note) = NOTE.get() else { return };
     let _ = std::fs::write(note, normal.to_string());
     let Ok(exe) = std::env::current_exe() else { return };
-    match Command::new(exe).args(["--mouse-back", &normal.to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    // Without a console of its own.
+    match Command::new(exe).creation_flags(0x0800_0000).args(["--mouse-back", &normal.to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(c) => {
             if let Ok(mut k) = KEEPER.lock() {
                 *k = Some(c);
@@ -125,17 +127,18 @@ pub fn keeper() -> bool {
     true
 }
 
-/// For a replay to look at.
-pub fn now() -> (i32, i32) {
-    (speed(), NORMAL.load(SeqCst))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// How fast it is, and what it goes back to.
+    fn now() -> (i32, i32) {
+        (speed(), NORMAL.load(SeqCst))
+    }
+
     #[test]
     fn slower_in_steps_and_back() {
+        let _alone = crate::hooks::tests::alone();
         PRETEND.store(true, SeqCst);
         PRETENDED.store(10, SeqCst);
         assert_eq!(turn(1.0), "Mouse: its normal speed");

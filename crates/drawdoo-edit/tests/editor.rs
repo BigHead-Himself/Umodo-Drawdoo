@@ -749,18 +749,6 @@ fn unselected_points_show_near_the_pointer_only() {
 }
 
 #[test]
-fn the_cheat_sheet_goes_on_the_side_with_less_drawing() {
-    let mut e = ed();
-    e.screen = [0.0, 0.0, 1920.0, 1040.0];
-    drag_btn(&mut e, Btn::L, (1500.0, 100.0), (1800.0, 300.0));
-    e.toggle_cheat();
-    assert!(e.cheat);
-    assert!(!e.cheat_right, "the drawing is on the right");
-    e.toggle_cheat();
-    assert!(!e.cheat);
-}
-
-#[test]
 fn selecting_redraws_the_drawing_only_while_names_are_on() {
     let mut e = ed();
     drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 100.0));

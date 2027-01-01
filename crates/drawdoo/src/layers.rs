@@ -17,9 +17,13 @@ use skia_safe::{Canvas, Color, IRect, ImageInfo, Surface, surfaces};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::Win32::Foundation as F;
 use windows_sys::Win32::Graphics::Gdi as G;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
+
+/// Nothing of this program is seen on the screen: a replay only makes pictures of it.
+pub static UNSEEN: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn layer_proc(hwnd: F::HWND, msg: u32, wparam: F::WPARAM, lparam: F::LPARAM) -> F::LRESULT {
     if msg == W::WM_MOUSEACTIVATE {
@@ -153,6 +157,9 @@ impl Layer {
     }
 
     pub fn show(&mut self) {
+        if !self.shown && UNSEEN.load(Relaxed) {
+            self.shown = true;
+        }
         if !self.shown {
             unsafe { W::SetWindowPos(self.hwnd, top(), 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE | W::SWP_SHOWWINDOW) };
             self.shown = true;
@@ -161,7 +168,7 @@ impl Layer {
 
     /// Back on top of other topmost windows (they may have come up since); while a dialog is open, just below it.
     pub fn raise(&self) {
-        if self.shown {
+        if self.shown && !UNSEEN.load(Relaxed) {
             unsafe { W::SetWindowPos(self.hwnd, top(), 0, 0, 0, 0, W::SWP_NOMOVE | W::SWP_NOSIZE | W::SWP_NOACTIVATE) };
         }
     }
@@ -285,17 +292,5 @@ impl Painter {
     /// The next paint draws everything again.
     pub fn invalidate(&mut self) {
         self.key = u64::MAX;
-    }
-
-    /// The layer's picture as PNG bytes (tests).
-    pub fn png(layer: &mut Layer) -> Option<Vec<u8>> {
-        let info = ImageInfo::new_n32_premul((layer.w, layer.h), None);
-        let row = (layer.w * 4) as usize;
-        let (w, h) = (layer.w, layer.h);
-        let px = layer.pixels();
-        let pm = skia_safe::Pixmap::new(&info, px, row)?;
-        let mut out = Vec::new();
-        let _ = (w, h);
-        skia_safe::png_encoder::encode(&pm, &mut out, &skia_safe::png_encoder::Options::default()).then_some(out)
     }
 }

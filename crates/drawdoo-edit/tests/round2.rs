@@ -1,7 +1,7 @@
 //! Round 2 of the point-on-curve branch: curvature or roundness, handles and ticks, sticky bars, mirror,
 //! paste in place, comments (`crates/drawdoo/POINT_ON_CURVE.md`).
 
-use drawdoo_edit::editor::{Btn, Config, CursorShape, Editor, Input, Ui, vk};
+use drawdoo_edit::editor::{Btn, Config, CursorShape, Editor, Effect, Input, Ui, vk};
 use drawdoo_edit::geom::{self, v};
 use drawdoo_edit::model::{Doc, PointExt, Space};
 
@@ -412,7 +412,7 @@ fn rmouse_on_a_tick_a_handle_or_a_point_brings_their_menus() {
 }
 
 #[test]
-fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
+fn the_tips_bar_follows_the_context() {
     let mut e = ed();
     // F3's menu: the tips bar on; menus and bars keep above it.
     tap(&mut e, vk::F3);
@@ -420,8 +420,8 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
     assert!(e.tips);
     e.set_screen([0.0, 0.0, 1920.0, 1040.0], [0.0, 0.0, 1920.0, 1080.0], 1.0);
     let bar = e.tips_rect().unwrap();
-    assert_eq!(bar, [0.0, 1036.0, 1920.0, 1080.0]);
-    assert_eq!(e.screen[3], 1036.0);
+    assert_eq!(bar, [0.0, 1058.0, 1920.0, 1080.0]);
+    assert_eq!(e.screen[3], 1040.0, "it lies over the taskbar");
     // Nothing under way: drawing first; on a point: what a press does there.
     mv(&mut e, 300.0, 300.0);
     assert_eq!(e.tips_now()[0].text, "Draw a line (or what F1 chose); a click: a point");
@@ -440,18 +440,18 @@ fn the_tips_bar_follows_the_context_and_its_more_opens_the_cheat_sheet() {
     assert_eq!(e.tips_now()[0].text, "Done: the new object ends here");
     key(&mut e, vk::D, false);
     end_creating(&mut e);
-    // A click on the bar draws nothing; on "More on cheat sheet" the cheat sheet opens.
+    // A click on the bar draws nothing. The menu of the screen asks for the cheat sheet.
     let n = e.doc.objects.len();
-    e.tips_more = Some([1700.0, 1060.0, 1840.0, 1078.0]);
-    mv(&mut e, 900.0, 1060.0);
+    mv(&mut e, 900.0, 1070.0);
     assert_eq!(e.cursor_shape(), CursorShape::Arrow);
     click(&mut e, Btn::L);
     end_creating(&mut e);
     assert_eq!(e.doc.objects.len(), n);
-    assert!(!e.cheat);
-    mv(&mut e, 1750.0, 1070.0);
-    click(&mut e, Btn::L);
-    assert!(e.cheat);
+    e.effects.clear();
+    mv(&mut e, 900.0, 800.0);
+    click(&mut e, Btn::R);
+    tap(&mut e, b'K' as u16);
+    assert!(e.effects.contains(&Effect::CheatSheet));
 }
 
 /// The object of a drawdoo, with these numbers for its points.
@@ -717,7 +717,7 @@ fn vkc0_c_copies_the_colour_and_f6_says_how_it_is_written() {
     key(&mut e, vk::OEM3, false);
     // vkC0 held: the bar says so.
     key(&mut e, vk::OEM3, true);
-    assert!(e.tips_now().iter().any(|t| t.text.starts_with("Copy the colour under the pointer")));
+    assert!(e.tips_now().iter().any(|t| t.text.starts_with("Copy the color under the pointer")));
     key(&mut e, vk::OEM3, false);
     // F6: T shows HEX too, R takes RGB out, J: HSL is copied; the menu stays, recordings are left as they were.
     if !matches!(e.ui, Ui::None) {

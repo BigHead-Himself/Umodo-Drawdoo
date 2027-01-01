@@ -2,54 +2,19 @@
 //! editor's zones, marks and menus keep their size on the screen, whatever the zoom is.
 
 use draw_core::paint::Place;
-use drawdoo_edit::editor::panel::Way;
 use drawdoo_edit::editor::{Btn, Config, Dialog, Editor, Effect, Input, Ui as Open, vk};
 use drawdoo_edit::geom::{V, v};
+use drawdoo_edit::lend::Loan;
 use drawdoo_edit::model::{On, Space};
 use drawdoo_edit::readout::ColorFormat;
 use drawdoo_edit::store::{Store, why_other};
+pub use drawdoo_edit::tools::{Click, Ends, Tools};
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use umodo_sdk::{Area, Cx, How};
-
-/// What a click on a point does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Click {
-    #[default]
-    Only,
-    Add,
-    Path,
-}
-
-/// What new points in a curve are like.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Ends {
-    #[default]
-    Usual,
-    Sharp,
-    Smooth,
-}
-
-/// What the panels have turned on for the pointer, so that nobody has to hold a key for it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Tools {
-    pub click: Click,
-    pub ends: Ends,
-    /// Lines keep to an axis.
-    pub axis: bool,
-    /// Something new begins also on top of a point or a curve.
-    pub ignore: bool,
-    /// Dragging moves the nearest object.
-    pub nearest: bool,
-    /// The key of what the circle does.
-    pub circle: u16,
-    pub way: Way,
-    /// Which parts of a color stay as they are: of the line, and of the inside.
-    pub kept: [[bool; 4]; 2],
-}
+use umodo_sdk::{Area, Cx, How, Reading, TipsBar};
 
 pub struct Board {
     pub ed: Editor,
@@ -127,6 +92,21 @@ fn space() -> Space {
     Space { on: On::Canvas, ..Default::default() }
 }
 
+/// What the tips bar says: what the keys do at this moment, and what is measured.
+pub fn bar(ed: &mut Editor) -> TipsBar {
+    let mut read = vec![];
+    if let Some(l) = ed.length_now() {
+        let about = "Of the curve, from the active point to the farthest one of its object that is selected";
+        read.push(Reading { name: "Length".into(), value: format!("{l:.0}"), room: "00000".into(), color: None, about: about.into() });
+    }
+    if let Some(c) = ed.pixel {
+        let about = format!("The color under the pointer. `+C copies it as {}", ed.readout.copy.label());
+        let all = ed.readout.shown().into_iter().enumerate();
+        read.extend(all.map(|(n, f)| Reading { name: f.label().into(), value: f.text(c), room: f.widest().into(), color: (n == 0).then_some(c), about: about.clone() }));
+    }
+    TipsBar { does: ed.tips_now().iter().map(|t| (t.read(), t.text.into())).collect(), read }
+}
+
 impl Board {
     pub fn open(folder: &Path, state: &Value, now: i64) -> Result<Board, String> {
         let mut store = Store::new(folder.to_path_buf())?;
@@ -149,7 +129,8 @@ impl Board {
         ed.screens = vec![FAR];
         ed.desktop = FAR;
         ed.look = Some(1.0);
-        ed.tips = state["tips"].as_bool().unwrap_or(false);
+        // Umodo's tips bar has them.
+        ed.tips = false;
         let n = |k: usize| state["at"][k].as_f64();
         let at = n(0).zip(n(1)).zip(n(2));
         let ((x, y), zoom) = at.unwrap_or(((0.0, 0.0), 1.0));
@@ -178,9 +159,18 @@ impl Board {
     }
 
     pub fn state(&self) -> Value {
-        let mut s = json!({ "at": [self.middle.x.round(), self.middle.y.round(), (self.zoom * 1000.0).round() / 1000.0], "tips": self.ed.tips });
+        let mut s = json!({ "at": [self.middle.x.round(), self.middle.y.round(), (self.zoom * 1000.0).round() / 1000.0] });
         if self.ed.doc.on_disk { s["path"] = json!(self.store.path_of(&self.ed.doc.name)) } else { s["space"] = json!(self.store.idek); s["new"] = json!(true) }
         s
+    }
+
+    /// What free mode lends comes in, or goes back.
+    pub fn swap(&mut self, l: &mut Loan) {
+        use std::mem::swap;
+        swap(&mut self.ed, &mut l.ed);
+        swap(&mut self.store, &mut l.store);
+        swap(&mut self.tools, &mut l.tools);
+        swap(&mut self.pick, &mut l.pick);
     }
 
     pub fn title(&self) -> String {
@@ -406,7 +396,7 @@ impl Board {
     /// It zooms, unless something is being drawn or changed: then it does what the editor has for it.
     fn wheel(&mut self, ui: &Ui, notches: f64, m: Modifiers, by: Vec2) {
         let held = [vk::TAB, vk::V, vk::F2, vk::F3].iter().any(|k| self.ed.is_held(*k));
-        if self.ed.busy() || self.ed.batch.is_some() || held || self.ed.cheat || matches!(self.ed.ui, Open::Recent(_)) || self.ed.hot_grip().is_some() {
+        if self.ed.busy() || self.ed.batch.is_some() || held || matches!(self.ed.ui, Open::Recent(_)) || self.ed.hot_grip().is_some() {
             self.hold(m);
             return self.send(Input::Wheel { notches });
         }
@@ -431,22 +421,15 @@ impl Board {
             if self.pan.take().is_some_and(|p| p.1) {
                 return;
             }
-            let held = std::mem::take(&mut self.with_button);
-            // The circle's own keys, and Space, do what the button does.
-            match held.first() {
-                Some(k) if *k != vk::LCTRL => self.key(*k, false),
-                _ => self.send(Input::Button { b: to, down: false }),
+            if self.with_button.is_empty() {
+                return self.send(Input::Button { b: to, down: false });
             }
-            for k in held.iter().filter(|k| **k == vk::LCTRL) {
-                self.key(*k, false);
-            }
+            self.tools.press(&mut self.ed, &mut self.with_button, false);
             return;
         }
         if let Some(fill) = self.pick.take() {
-            if b == PointerButton::Primary && let (Some([r, g, bl]), Some(t)) = (self.ed.pixel, self.ed.tints().into_iter().find(|t| t.fill == fill)) {
-                let [h, s, v] = drawdoo_edit::editor::rgb_to_hsv(r, g, bl);
-                self.ed.put_color(&t, [h, s, v, if t.hsva[3] > 0.0 { t.hsva[3] } else { 100.0 }], [false; 4]);
-                self.ed.settle();
+            if b == PointerButton::Primary {
+                Tools::take_color(&mut self.ed, fill);
             }
             return;
         }
@@ -458,36 +441,7 @@ impl Board {
         if b != PointerButton::Primary || !quiet {
             return self.send(Input::Button { b: to, down });
         }
-        let t = self.tools;
-        if self.ed.batch.is_some() {
-            self.with_button = vec![t.circle];
-            return self.key(t.circle, true);
-        }
-        if t.nearest {
-            self.with_button = vec![vk::SPACE];
-            return self.key(vk::SPACE, true);
-        }
-        let on_point = matches!(self.ed.hit(self.ed.cursor, true), drawdoo_edit::editor::Hit::Point { .. });
-        let on_nothing = matches!(self.ed.hit(self.ed.cursor, true), drawdoo_edit::editor::Hit::Outer);
-        let first = match (on_point, on_nothing) {
-            _ if t.ignore => Some(vk::SPACE),
-            (true, _) if t.click == Click::Add => Some(vk::LCTRL),
-            (true, _) if t.click == Click::Path => Some(vk::LSHIFT),
-            (false, false) if t.ends == Ends::Sharp => Some(vk::LCTRL),
-            (false, false) if t.ends == Ends::Smooth => Some(vk::LSHIFT),
-            _ => None,
-        };
-        if let Some(k) = first {
-            self.key(k, true);
-        }
-        self.send(Input::Button { b: to, down: true });
-        if let Some(k) = first {
-            self.key(k, false);
-        }
-        if t.axis && self.ed.busy() {
-            self.key(vk::LCTRL, true);
-            self.with_button = vec![vk::LCTRL];
-        }
+        self.tools.press(&mut self.ed, &mut self.with_button, true);
     }
 
     /// The drawdoo, or the space that it is in, gets another name. What it is called then.
@@ -527,6 +481,7 @@ impl Board {
                     }
                     Err(e) => self.ed.toast(format!("It could not be renamed. {e}"), 4000),
                 },
+                Effect::CheatSheet => cx.run("", "cheat-sheet", Value::Null),
                 Effect::ListRecent => cx.open("explore", How::Tab, Some(area), json!({})),
                 Effect::Dialog(Dialog::OpenIdek) => cx.open("explore", How::Tab, Some(area), json!({"seek": "By Space"})),
                 Effect::Dialog(Dialog::SaveIdekAs) => cx.toast("info", "Copy the space in Explorer: it is a folder"),

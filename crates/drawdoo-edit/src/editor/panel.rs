@@ -570,10 +570,7 @@ impl Editor {
                 self.edit_changed();
             }
             "points-shown" => self.toggle_draw_points(),
-            "tips" => {
-                self.tips = !self.tips;
-                self.dirty = true;
-            }
+            "tips" => self.set_tips(!self.tips),
             "magnifier" => self.toggle_magnifier(),
             "circle" => {
                 let on = self.batch.is_none();

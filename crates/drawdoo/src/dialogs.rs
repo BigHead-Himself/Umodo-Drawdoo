@@ -55,7 +55,7 @@ pub fn take() -> Option<(Dialog, Vec<PathBuf>)> {
 /// (Save As).
 pub fn start(what: Dialog, main_thread: u32, folder: PathBuf, name: String) {
     begin();
-    let spawned = std::thread::Builder::new().name("dialog".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("drawdoo dialog".into()).spawn(move || {
         let paths = unsafe { run(what, &folder, &name) }.unwrap_or_default();
         if let Ok(mut d) = DONE.lock() {
             *d = Some((what, paths));
@@ -105,7 +105,7 @@ unsafe fn owner() -> HWND {
 /// Watches for the dialog `owner` is about to show (its thread is inside `Show` then), and once it is there makes it
 /// topmost and puts it in front with the focus; Drawdoo's layers then go just below it (`front`).
 fn watch(owner: isize) {
-    let _ = std::thread::Builder::new().name("dialog watch".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("drawdoo dialog watch".into()).spawn(move || {
         for _ in 0..200 {
             if !OPEN.load(SeqCst) || FRONT.load(SeqCst) != owner {
                 return;

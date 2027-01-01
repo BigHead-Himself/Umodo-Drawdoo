@@ -30,6 +30,8 @@ pub mod freehand;
 /// The curves are draw-core's: every app draws drawdoos with them.
 pub use draw_core::geom;
 pub mod glitch;
+pub mod keys;
+pub mod lend;
 pub mod model;
 pub mod ops;
 pub mod readout;
@@ -37,4 +39,5 @@ pub mod scribble;
 pub mod store;
 pub mod stored;
 pub mod tips;
+pub mod tools;
 pub mod written;

@@ -175,6 +175,8 @@ pub enum Effect {
     RenameIdek(String),
     /// Insert: the file gets this name (the host renames it, then calls `file_renamed`).
     RenameFile(String),
+    /// F3's menu: all the keys are to be shown.
+    CheatSheet,
     /// F6's menu changed `capture`: the host puts its windows in or out of recordings and keeps the settings.
     CaptureChanged,
     /// F6's menu: Mindoo's widgets in screen recordings (true) or not; the host tells Mindoo.
@@ -376,8 +378,6 @@ pub enum CursorShape {
     Hidden,
 }
 
-/// The cheat sheet (CapsLock while Drawdoo is on): sections ("#" first) and
-/// keys with what they do, in the plan's way of writing keys.
 /// The source of a CapsLock+D picture (the screen under everything): `Editor::is_screen_background`.
 pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
 /// F1's magnifier (2026-12-04): a circle round the pointer showing what is under it (programs and drawings)
@@ -415,123 +415,6 @@ impl Magnifier {
 
 /// A snip's `source` (LWin+RButton): what makes a picture a snip, Sticky on or off.
 pub const SNIP_SOURCE: &str = "a snip of the screen (LWin+RButton)";
-
-pub const CHEAT_SHEET: &[(&str, &str)] = &[
-    ("#", "Basics"),
-    ("", "Press within 18 px of a point (16 px at a line's end) to select it; drag to move the selected points."),
-    ("", "Blue dot (within 36 px of a line's end): a press extends the line from that end. Green dot (within 36 px of a curve): a press inserts a point there; all that object's points show."),
-    ("", "A press starts an action, letting go ends it (creating an object goes on until an Lmouse click), Esc before that cancels it. Space, Tab, vkC0, Alt, Ctrl and Shift count when held as the main key goes down; after that they can be let go."),
-    ("", "Selected points are bright, the active one (the last selected) yellow. Unselected points show only near the pointer."),
-    ("", "Points always lie on the curve. Curvature runs from -1 to 1: 1 smooth, 0 a sharp corner, below 0 pinched into a spike (a funnel); on its way across, it stops at 0. Each point has two handles, automatic (a pale purple ring round the point) unless set by hand (pale orange; LWin)."),
-    ("", "Roundness (2) rounds a sharp corner with an arc that can be taken back: its would-be points show as ticks. Even: both sides alike (pale purple); free: each side by itself (pale orange; a rectangle rounded all the way is an ellipse). D and S start even and sharp."),
-    ("", "A point is curved or rounded, never both: setting its roundness sets its curvature to 0, setting its curvature takes its roundness off. Either makes hand-set handles automatic again."),
-    ("", "Drawdoo is the app; a drawdoo is a file of drawings. A space is a folder holding drawdoos and pictures: one is open at a time."),
-    ("", "The tips bar (F3: on / off) along the bottom of the screen shows the keys that matter now, the likeliest first: a small mouse for Lmouse, Mmouse, Rmouse and the wheel (an up / down arrow); Q a quick press, H held, D dragged. More on cheat sheet (a click) opens this sheet. At its right end: the length of the curve, in pixels, from the active point to the selected point of the same object farthest from it along the curve (a closed shape: the shorter way round), and the colour under the pointer (F6: how it is written)."),
-    ("Ctrl+Shift+Alt+PrintScreen", "The emergency key: Drawdoo and AutoHotkey end at once (start Master AHK V1 again afterwards). Drawdoo never covers Task Manager (Ctrl+Shift+Esc): in front of it, and on other virtual desktops, it is hidden and off."),
-    ("#", "Drawing"),
-    ("A (drag)", "On a point: move the selected points (a point not selected yet is selected alone first). In a blue dot zone: extend. In a green dot zone: insert a point (the curve kept as it was as far as it can be; the pointer goes onto the point). Inside a closed shape whose points are all selected: move it. Elsewhere: a new point (click twice), or a line (sharp at both ends unless the wheel bent it)"),
-    ("Lmouse (drag)", "Same as above; on the empty screen it draws what F1 chose (a line unless changed)."),
-    ("Creating (A, Lmouse, S, D, Q, Z, G)", "Goes on when the key or button is let go: moving grows or moves the new object, 1/2/3/4/E/R give the wheel another job; an Lmouse click ends it"),
-    ("Ctrl+Lmouse (drag)", "In a blue / green dot zone: extend / insert with a sharp point (curvature 0). Elsewhere: a new line held to the X or Y axis while Ctrl is held"),
-    ("Shift+Lmouse (drag)", "In a blue / green dot zone: extend / insert with a smooth point (curvature 1)"),
-    ("Space+A", "A new point or line where you are, even on a point or in a dot zone"),
-    ("Space+Lmouse", "Same as above."),
-    ("Wheel (while drawing)", "A line or an arrow being drawn, a line being extended, or a line's end being dragged: bends that segment (a middle point, to the left of the drawing direction for wheel up). A point just inserted: its curvature"),
-    ("Ctrl (after the press)", "Pressed after the main key (or let go and pressed again): keeps the new segment, or the moved points, on the X or Y axis"),
-    ("Space (while drawing)", "The new object follows the pointer without growing; let Space go and it grows again"),
-    ("Tab+H", "Points and handles show / hide while an object is being drawn, on the screen, in the magnifier and in recordings (hidden at first); pressed before or while drawing. They always show when nothing is being drawn"),
-    ("1/2/3/4/E/R (while drawing)", "Tapped: the wheel changes the whole new object's curvature / roundness / thickness / hue / size / turn instead of its usual job; the same key again: the usual job"),
-    ("2 (while the wheel rounds)", "Switches between even and free roundness (D and S: the wheel rounds from the start)"),
-    ("LAlt / LWin + Wheel", "One side only: LAlt a point's incoming handle (towards the point before it), LWin its outgoing one (they stay set by hand, also for a point just inserted and dragged on); a tick's own side; a rectangle's horizontal sides (LAlt) or vertical ones (LWin); even goes free"),
-    ("Z (drag)", "An arrow: its tail where you press, its head where you let go"),
-    ("D", "A rectangle growing from its centre; Wheel: roundness (even: up to a stadium; free: up to an ellipse); S while drawing: a square; Shift held: the other one while held; V held + Wheel: 3 to 12 points"),
-    ("S", "A square growing from its centre, as round as the last square; Wheel: up to a circle; D while drawing: a rectangle"),
-    ("Space+D / Space+S", "The same, growing from the corner where you press (F2+D / F2+S swap the two)"),
-    ("Ctrl+D / Ctrl+S", "A rectangle / a square, as D / S; Ctrl let go and pressed again while drawing holds the scaling to an axis"),
-    ("F2+D / F2+S", "D / S grow from a corner and Space+D / Space+S from the centre (again: back)"),
-    ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
-    ("Space+G", "The same from a corner instead of its centre (F2+D turns that round)"),
-    ("Rmouse on a closed shape, G", "Fill with the screen: it becomes a picture of the screen under it (without the drawdoo), squares and rectangles in Clip mode, other shapes in Mirror mode"),
-    ("Q (drag)", "A free-hand line (smoothed and fitted to few points as you draw)"),
-    ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
-    ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new space, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
-    ("Rmouse (click)", "A menu for the object under the pointer (a picture: Clip (on its points; corners dragged with the aspect ratio free distort it), Mirror or Edge (in place: moving points shows mirrored tiles or edge pixels), its padlocks...), or for the empty screen"),
-    ("#", "Changing the selected points"),
-    ("1 (hold, move up / down)", "Their curvature (-1 pinched to 1 smooth)"),
-    ("2 (hold, move up / down)", "Their roundness (0 sharp to 1 rounded all the way)"),
-    ("3 (hold, move up / down)", "Their thickness"),
-    ("R (hold) / Tab+R", "Turn them round their centre / round the active point; one point selected: turn its handles"),
-    ("E (hold) / Tab+E", "Spread them from their centre / from the active point; one point selected: scale its handles (a rounded corner: its roundness); Ctrl held: X only or Y only, as the pointer moves (right / up: bigger)"),
-    ("1/2/3/E/R (tapped)", "The bar stays, following the pointer, until a click (or Enter) confirms it; Esc cancels. 2 again: even / free; E again: X only (move left / right), again Y only, again both; 1, 3, R again: done"),
-    ("1/2/3/4/E/R (Lmouse held)", "On points pressed or dragged, or a point being extended or inserted: the wheel changes the selected points' curvature / roundness / thickness / their objects' hue / size / turn (held: while held; tapped: until tapped again)"),
-    ("Wheel (Lmouse held on points)", "Several points dragged (or one not at a line's end): their curvature (LAlt or LWin: one side). One line end: bends its segment"),
-    ("LAlt+1/2/3/4/E/R (quick tap)", "Back to what it was when the object was made: curvature and handles / roundness / thickness / colour / size / turn"),
-    ("LWin (tap / hold)", "The handles of the points near the pointer show (tapped: until tapped again); a sharp point's (length 0) as short stubs to pull out. Drag a tip: on a smooth point the other handle turns with it, on a corner or pinch it stays where it was; LWin+drag or LAlt+drag: alone (broken); Ctrl: held to the X or Y axis. On a tip or a tick the pointer hides and it grows. LWin with a keyboard key goes to Windows (Win+D, Win+Shift+S)"),
-    ("LWin+Lmouse (click)", "Wherever it is: the selected points' hand-set handles aligned again"),
-    ("LWin+Rmouse (click)", "Wherever it is: the selected points' curvature 0 (sharp), their hand-set handles aligned"),
-    ("Ticks", "A rounded corner's would-be points. Click: select; drag or Wheel: that side's roundness (both if even); Shift+drag: that side alone (free); Ctrl+drag: both sides alike (even); Shift / Ctrl before or after the press. X: that side's roundness off; LWin+click: the corner becomes two points"),
-    ("Rmouse on a tick, a tip or a point", "Its menu: even / free, roundness off, the corner as two points; align, automatic, a handle's length 0, sharp, smooth; on a point (the selected ones, when it is one of them) its handles and roundness too"),
-    ("vkc0+1 / 2 / 3", "Give every selected point the active point's curvature / roundness / thickness"),
-    ("4", "The colour panel for the objects with a selected point: the line's colour, and the inside's when one is a closed shape; an eyedropper picks a colour off the screen; S, V, A locked until the padlock is opened"),
-    ("Colour panel", "Drag a slider, or click its value and type one (Enter). The eyedropper: a click takes the framed pixel's colour, the arrow keys move the pointer one pixel, Esc or Rmouse go back to the panel"),
-    ("vkc0+4", "Give every object with a selected point the colour of the active point's object"),
-    ("vkc0", "The align menu"),
-    ("Tab+1 / Tab+2", "Move the objects with a selected point one layer up / down"),
-    ("Space (drag)", "Move the object whose curve is nearest the pointer, whatever is selected"),
-    ("Space+Z", "The active point's line becomes an arrow (its head at the end nearest the active point), or its arrow a line"),
-    ("F or Ctrl+F", "An end selected on each of two lines: join them. Otherwise: close the active point's object; its curve stays, only the closing segment is new"),
-    ("N or F2", "Rename the active point's object"),
-    ("Tab+N", "Names on / off: while on, objects with a selected point show their names (kept on the screen when the object goes off it)"),
-    ("Space+C", "A comment for the active point's object (Enter adds it; Shift+Enter: a new line). Shown below its lowest point, stacked, three at most then \"...\"; Rmouse on the object: delete them"),
-    ("Tab+C", "Comments on / off"),
-    ("Space+M", "The mirror menu: Duplicate on / off (on: a copy of the selected points is mirrored; the menu stays), Mirror X (left-right) or Y (upside down) on their centre, on the active point, or on the pointer (press 5 or 6 with the pointer there)"),
-    ("Space+N or Insert", "A menu: rename the drawdoo (D) or the space (I)"),
-    ("T", "The objects with a selected point become children of the active point's object (centre to centre): they move, turn and scale with it"),
-    ("Alt+T", "The objects with a selected point lose their parent and their children"),
-    ("Tab+T", "The dotted lines from children to their parents show / hide (grey-green: the parent has the active point)"),
-    ("F4", "Settings of new objects: 1 the active object's as its kind's defaults, 2 as every kind's, 3 its kind copies the previous one of its kind (on/off), 4 every kind copies the previous object of any kind (on/off), the colour's variation, R reset"),
-    ("F5", "The looks: D default (smooth strokes), G glitch pixels, S scribbles (a pencil sketch)"),
-    ("F6", "What screen recordings, the magnifier and snips show: 1 Mindoo recorded, 2 Drawdoo recorded; Q W E its objects, widgets, magnifier recorded; A S D the magnifier shows objects, widgets, Mindoo; Z X C V snips hold objects, widgets, magnifier, Mindoo. Switches take effect at once, even while recording. The tips bar's colour: R T Y RGB, HEX, HSL beside HSV; F G H J vkc0+C copies HSV, RGB, HEX, HSL"),
-    ("#", "Selecting"),
-    ("Ctrl+Lmouse", "On a point: add it to the selection, or take it out"),
-    ("Shift+Lmouse", "On a point: add the points from the active one to it (the shorter way round); the others stay selected"),
-    ("Ctrl+A", "Select every point of every object"),
-    ("Alt+A", "On a point: select that point only. Elsewhere: select nothing"),
-    ("Alt+Lmouse", "Same as above."),
-    ("Alt+Q", "Only the active object's selected points remain selected"),
-    ("Tab+A", "Select every point of the object nearest the pointer, and nothing else"),
-    ("Tab+Lmouse", "Same as above."),
-    ("Tab+Mmouse", "Select every point of each object that has a selected point"),
-    ("Tab+Wheel", "Up: also select the neighbours of the selected points; down: drop the selected points at the selection's edges"),
-    ("Tab+Y", "In the objects with a selected point: the selected points unselected and the others selected"),
-    ("vkc0+H", "Hide the selected points: their curves stay, but nothing selects them, extends from them or puts a point between two of them (an object with every point hidden can be drawn over as if it were not there). With no point selected: all hidden points back"),
-    ("#", "Deleting"),
-    ("X or Delete (drag)", "Delete the selected points, or, on an unselected point, only that point; dragging deletes every point crossed (an object may split)"),
-    ("Mmouse (drag)", "Same as above."),
-    ("Alt+X or Alt+Delete (drag)", "Dissolve those points instead: their neighbours stay joined, the curve kept as close to what it was as it can be. On a rounded corner: it becomes its two ticks as points"),
-    ("Alt+Mmouse (drag)", "Same as above."),
-    ("Space+X or Space+Delete (drag)", "Delete the segment nearest the pointer, and every segment the drag crosses"),
-    ("Space+Mmouse (drag)", "Same as above."),
-    ("Shift+X (hold) + Wheel", "Down: dissolve the active object's least useful point (one a notch); up: bring the last one back (never more than it had). Pressed and let go alone: nothing"),
-    ("#", "Other"),
-    ("C", "Batch mode: a circle round the pointer (Wheel: its size); hold A to select, Q to deselect, X to delete points, Alt to dissolve points, S to delete segments under it; C or Esc: leave"),
-    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo (Ctrl+Y: redo too)"),
-    ("Ctrl+C / Ctrl+V", "Copy the selected points / paste: picture files or an image on the clipboard as pictures, a space folder merged into this space, else the copied points centred on the pointer"),
-    ("Ctrl+Shift+V", "The copied points pasted where they were copied, on top"),
-    ("vkc0+C", "Copy the colour under the pointer as text (\"210, 45, 80\": its HSV, unless F6 chose RGB, HEX or HSL), whatever is under way"),
-    ("F1", "The magnifier on / off: a circle round the pointer, what is under it enlarged (only a view: clicks and drawing happen at the pointer)"),
-    ("F2 (hold) + Wheel", "The magnifier's size (while it is on; F2 alone renames again once it is off)"),
-    ("F3 (hold) + Wheel", "The magnifier's zoom (while it is on; F3 alone opens its menu again once it is off)"),
-    ("F1+Q / A / Z / S / D", "What an Lmouse drag on the empty screen draws: a free-hand line / a line / an arrow / a square / a rectangle"),
-    ("F3", "A menu: open a space, save it as a new one, import a space, drawdoos or pictures (Windows dialogs); R: the recent spaces (the latest 100: Wheel scrolls; a click, or Up / Down and Enter, opens one); T: the tips bar on / off"),
-    ("Menus", "A click or an item's letter (or digit) chooses; a click outside or Esc closes"),
-    ("Text fields", "Enter: done; Esc: cancel (a comment: Shift+Enter, a new line)"),
-    ("CapsLock", "This sheet (Wheel over it: scrolls; the tips bar keeps the bottom of the screen)"),
-    ("Notes at the top", "Show for 6 seconds at least (a key pressed after that hides them; moving the mouse does not), 12 at most"),
-    ("CapsLock+F / H / G", "On or off / hide (hold to peek) / a new space with a new drawdoo"),
-    ("LWin+Rmouse (Drawdoo off, or on a sticky object)", "The snip: its first corner where the pointer is; the rectangle follows the pointer (Space moves it); a Lmouse click sets the opposite corner and the screen under it becomes a sticky picture in a snip space of its own (snips\\snip-#####). Esc or Rmouse: none. A sticky object pressed (Drawdoo off): dragged; a point of it: that point (a snip's corner scales it, aspect ratio locked); Rmouse: its menu (Sticky: Off makes it an ordinary object). Elsewhere Drawdoo stays off; Esc over one hides them (CapsLock+H shows them)"),
-    ("Esc", "Cancel what is under way; else close the open menu; else leave batch mode; else leave Drawdoo"),
-];
 
 /// An object's curve, cached until it changes.
 pub use draw_core::shape::Geo;
@@ -1167,9 +1050,7 @@ pub struct Editor {
     exact_edit: bool,
     /// The screen under the pointer: its work area and the whole monitor (the host sets them, `set_screen`).
     work: [f64; 4],
-    monitor: [f64; 4],
-    /// Where the host put the tips bar's "More on cheat sheet" (a click opens the cheat sheet).
-    pub tips_more: Option<[f64; 4]>,
+    pub monitor: [f64; 4],
     /// The tips' context last seen (when it changes the bar is drawn again).
     tips_seen: u64,
     pub hint: Option<Hint>,
@@ -1191,12 +1072,6 @@ pub struct Editor {
     warped: Option<(i32, i32)>,
     /// The last absolute position given (a replay's moves count as deltas from it while relative).
     input_pos: V,
-    /// The cheat sheet (CapsLock) is shown; how far it is scrolled (pixels) and can be.
-    pub cheat: bool,
-    pub cheat_scroll: f64,
-    pub cheat_max_scroll: f64,
-    /// Where the host drew it (the wheel scrolls it there).
-    pub cheat_rect: Option<[f64; 4]>,
     /// The snip (LWin+RButton, `begin_snip`): a rectangle from the pointer, following it, that a click makes a
     /// sticky picture of the screen under it; `snip_obj`, that rectangle until the host's capture comes back
     /// (`grabbed`).
@@ -1204,8 +1079,6 @@ pub struct Editor {
     snip_obj: Option<Id>,
     /// The gesture began on a pinned picture: its points are let go when it ends (a pin shows no handles).
     pin_grip: bool,
-    /// On the right of the screen (the side with less drawing).
-    pub cheat_right: bool,
     /// Space+N: the names of the objects with a selected point are shown above them (in the drawing).
     pub names: bool,
     /// F5 / F6: the drawing shown as glitchy pixels (`glitch`) or pencil strokes (`scribble`).
@@ -1354,7 +1227,6 @@ impl Editor {
             exact_edit: false,
             work: [0.0, 0.0, 1920.0, 1080.0],
             monitor: [0.0, 0.0, 1920.0, 1080.0],
-            tips_more: None,
             tips_seen: 0,
             hint: None,
             clipboard: Vec::new(),
@@ -1366,14 +1238,9 @@ impl Editor {
             relative_on: false,
             warped: None,
             input_pos: v(0.0, 0.0),
-            cheat: false,
-            cheat_scroll: 0.0,
-            cheat_max_scroll: 0.0,
-            cheat_rect: None,
             snip: false,
             snip_obj: None,
             pin_grip: false,
-            cheat_right: true,
             names: false,
             art: Art::None,
             defaults,
@@ -1538,33 +1405,6 @@ impl Editor {
         out
     }
 
-    /// CapsLock: the cheat sheet on or off, on the side of the screen with less drawing.
-    pub fn toggle_cheat(&mut self) {
-        self.cheat = !self.cheat;
-        if self.cheat {
-            let mid = (self.screen[0] + self.screen[2]) / 2.0;
-            let (mut left, mut right) = (0.0, 0.0);
-            for o in &self.doc.objects {
-                for p in &o.points {
-                    if p.y >= self.screen[1] && p.y <= self.screen[3] && p.x >= self.screen[0] && p.x <= self.screen[2] {
-                        if p.x < mid { left += 1.0 } else { right += 1.0 }
-                    }
-                }
-                if let Some(g) = self.geo.get(&o.id) {
-                    let b = g.bbox;
-                    // Long strokes count by their extent too.
-                    let w = (b[2] - b[0]).max(0.0);
-                    let lw = (mid.min(b[2]) - b[0]).clamp(0.0, w);
-                    left += lw / 100.0;
-                    right += (w - lw) / 100.0;
-                }
-            }
-            self.cheat_right = right <= left;
-            self.cheat_scroll = 0.0;
-        }
-        self.edit_changed();
-    }
-
     /// The object whose curve's insert zone the pointer is in (its points all show).
     pub fn hover_curve(&self) -> Option<Id> {
         self.hover_curve
@@ -1689,6 +1529,11 @@ impl Editor {
         !matches!(self.gesture, Gesture::None)
     }
 
+    /// A key is down.
+    pub fn held_any(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// Whether keys should come as characters too (a text field is open).
     pub fn wants_text(&self) -> bool {
         matches!(&self.ui, Ui::Text(_)) || matches!(&self.ui, Ui::Color(c) if c.editing.is_some())
@@ -1811,7 +1656,7 @@ impl Editor {
         }
     }
 
-    /// The part of the screen menus, bars and the cheat sheet use: the work area, above the tips bar.
+    /// The part of the screen that menus and bars use: the work area, above the tips bar.
     fn fit_screen(&mut self) {
         let mut sc = self.work;
         if let Some(t) = self.tips_rect() {
@@ -1834,7 +1679,6 @@ impl Editor {
     /// The tips bar on or off (F3's menu, prefs).
     pub fn set_tips(&mut self, on: bool) {
         self.tips = on;
-        self.tips_more = None;
         self.fit_screen();
         self.edit_changed();
     }
@@ -1915,9 +1759,6 @@ impl Editor {
         }
         if self.show_handles || self.lwin.is_some() {
             c |= HANDLES;
-        }
-        if self.cheat {
-            c |= CHEAT;
         }
         if self.mag.on {
             c |= MAGNIFIER;
@@ -2102,7 +1943,7 @@ impl Editor {
         self.dirty = true;
     }
 
-    /// Only the editing layer (points, menus, the cheat sheet).
+    /// Only the editing layer (points, menus).
     fn edit_changed(&mut self) {
         self.base_version += 1;
         self.dirty = true;
@@ -3178,13 +3019,6 @@ impl Editor {
                     }
                 } else if self.held.contains(&vk::TAB) && matches!(self.ui, Ui::None) {
                     if notches > 0.0 { self.grow_selection() } else { self.shrink_selection() }
-                } else if self.cheat && self.cheat_rect.is_some_and(|r| in_rect(r, self.cursor)) {
-                    // The cheat sheet scrolls under the pointer.
-                    let s = (self.cheat_scroll - notches * 60.0 * self.scale).clamp(0.0, self.cheat_max_scroll.max(0.0));
-                    if s != self.cheat_scroll {
-                        self.cheat_scroll = s;
-                        self.edit_changed();
-                    }
                 }
             }
             _ => {}
@@ -3643,10 +3477,7 @@ impl Editor {
                 *used = true;
             }
             if self.in_tips(self.cursor) {
-                // The tips bar: "More on cheat sheet" opens the cheat sheet; nothing else is done there.
-                if m == Main::Btn(Btn::L) && self.tips_more.is_some_and(|r| self.cursor.x >= r[0] && self.cursor.x < r[2] && self.cursor.y >= r[1] && self.cursor.y < r[3]) {
-                    self.toggle_cheat();
-                }
+                // Nothing is drawn on the tips bar. The host has it.
                 return;
             }
         }
@@ -5149,7 +4980,7 @@ impl Editor {
             }
             Gesture::VarySlider { .. } => {
                 let pc = (self.defaults.vary * 100.0).round();
-                self.toast(format!("New objects' colours vary up to {pc} % from their kind's default"), 1600);
+                self.toast(format!("New objects' colors vary up to {pc} % from their kind's default"), 1600);
             }
             Gesture::Handle { .. } | Gesture::Tick { .. } => {}
             Gesture::None => {}
@@ -6841,7 +6672,7 @@ impl Editor {
             let now = |a: Art| if self.art == a { " (on)" } else { "" };
             let rec = " While a recodoo records, recordings get smooth strokes; the look comes back when it ends.";
             labels.push(item('d', format!("Default{}", now(Art::None)), true, format!("Smooth strokes, as drawn.{rec}")));
-            labels.push(item('g', format!("Glitch{}", now(Art::Glitch)), true, format!("The drawing as glitchy flat-colour pixels.{rec}")));
+            labels.push(item('g', format!("Glitch{}", now(Art::Glitch)), true, format!("The drawing as glitchy flat-color pixels.{rec}")));
             labels.push(item('s', format!("Scribbles{}", now(Art::Scribbles)), true, format!("The drawing as a pencil sketch.{rec}")));
             return self.show_menu(kind, title, labels, target, p);
         }
@@ -6885,10 +6716,10 @@ impl Editor {
             if kind == MenuKind::Handle {
                 title = format!("A handle of {}", o.name);
                 let custom = q.handles.is_some();
-                labels.push(item('a', "Align the handles (LWin+Lmouse)", q.handles.is_some_and(|h| !h.aligned()), "This point's two handles on one line, so the curve goes smoothly through it (LWin+Lmouse: the selected points')."));
+                labels.push(item('a', "Align the handles (Left Win+Click)", q.handles.is_some_and(|h| !h.aligned()), "This point's two handles on one line, so the curve goes smoothly through it (Left Win+Click: the selected points')."));
                 labels.push(item('u', "Automatic handles", custom, "The handles set by hand go: Drawdoo sets them from the curvature again."));
                 labels.push(item('z', "Length 0", true, "This handle's length 0: the curve leaves the point straight on this side."));
-                labels.push(item('k', "Sharp (LWin+Rmouse)", custom || q.curvature != 0.0, "Curvature 0, handles automatic: a corner."));
+                labels.push(item('k', "Sharp (Left Win+Right-click)", custom || q.curvature != 0.0, "Curvature 0, handles automatic: a corner."));
                 labels.push(item('m', "Smooth", custom || q.curvature != 1.0, "Curvature 1, handles automatic: the curve rounds through the point."));
             } else {
                 title = format!("A rounded corner of {}", o.name);
@@ -6896,7 +6727,7 @@ impl Editor {
                 labels.push(item('f', "Free (Shift+drag)", q.even, "Each side rounded by itself."));
                 labels.push(item('x', "This side off (X)", true, "This side's roundness 0."));
                 labels.push(item('o', "Roundness off", true, "The corner sharp again, both sides."));
-                labels.push(item('b', "As two points (LWin+click)", true, "The rounded corner becomes two points, where its curve begins and ends."));
+                labels.push(item('b', "As two points (Left Win+Click)", true, "The rounded corner becomes two points, where its curve begins and ends."));
             }
             return self.show_menu(kind, title, labels, target, p);
         }
@@ -6915,7 +6746,7 @@ impl Editor {
             if self.over_screen {
                 labels.push(item('g', "Fill with the screen", true, "What is on the screen under it becomes its picture (without the drawdoo): a square or rectangle shows it as it is, another shape mirrors it round its edges."));
             }
-            labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centred, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
+            labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centered, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
             let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
             labels.push(item('l', format!("Clip{}", on(model::PicMode::Clip)), true, "The image on its points, distorted with them."));
             labels.push(item('m', format!("Mirror{}", on(model::PicMode::Mirror)), true, "The image in place, mirrored round it: moving the points shows more or less of the mirrored copies."));
@@ -6923,7 +6754,7 @@ impl Editor {
             labels.push(item('e', format!("Selectable: {}", on_off(pic.selectable)), true, "Off: Drawdoo acts as if it were not there (clicks pass it, Ctrl+A skips it); turned on again, all its padlocks lock."));
             labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
             labels.push(item('w', "Comment (Space+C)", true, "A text that shows below it (Tab+C: on or off), and in the drawdoo's description."));
-            labels.push(item('c', "Colours (4)", pic.selectable, "Hue, saturation, value and opacity, as Blender's Hue/Saturation/Value node."));
+            labels.push(item('c', "Colors (4)", pic.selectable, "Hue, saturation, value and opacity, as Blender's Hue/Saturation/Value node."));
             labels.push(item('1', "Layer up (Tab+1)", pic.selectable, "One layer up: over the object above it."));
             labels.push(item('2', "Layer down (Tab+2)", pic.selectable, "One layer down: under the object below it."));
             labels.push(item('x', "Delete", pic.selectable, "It goes (Ctrl+Z brings it back)."));
@@ -6935,7 +6766,7 @@ impl Editor {
                 let open = !o.is_closed_shape();
                 labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
                 labels.push(item('w', "Comment (Space+C)", true, "A text that shows below it (Tab+C: on or off), and in the drawdoo's description."));
-                labels.push(item('c', "Colour (4)", true, "Its line's colour, and the inside's for a closed shape."));
+                labels.push(item('c', "Color (4)", true, "Its line's color, and the inside's for a closed shape."));
                 labels.push(item('a', "Select all (Tab+A)", true, "All its points selected."));
                 labels.push(item('l', format!("Aspect ratio: {}", if o.lock_aspect { "locked" } else { "free" }), true, "Locked: dragging some of its points scales it whole, its proportions kept."));
                 labels.push(item('p', format!("Parent new objects here: {}", on_off(o.parent_here)), true, "On: new objects drawn inside it (a closed shape) or near it (an open line) become its children."));
@@ -6963,9 +6794,9 @@ impl Editor {
                     let whose = if many { format!(" ({} points)", pts.len()) } else { String::new() };
                     let to = if many { format!("The {} selected points'", pts.len()) } else { "This point's".to_string() };
                     let any = |f: &dyn Fn(&Point) -> bool| pts.iter().filter_map(|id| self.point(*id)).any(f);
-                    labels.push(item('h', format!("Align handles{whose} (LWin+Lmouse)"), any(&|p| p.handles.is_some_and(|h| !h.aligned())), format!("{to} two handles on one line, so the curve goes smoothly through.")));
+                    labels.push(item('h', format!("Align handles{whose} (Left Win+Click)"), any(&|p| p.handles.is_some_and(|h| !h.aligned())), format!("{to} two handles on one line, so the curve goes smoothly through.")));
                     labels.push(item('u', format!("Automatic handles{whose}"), any(&|p| p.handles.is_some()), format!("{to} handles set by hand go: Drawdoo sets them from the curvature again.")));
-                    labels.push(item('k', format!("Sharp{whose} (LWin+Rmouse)"), true, format!("{to} curvature 0, handles automatic: corners.")));
+                    labels.push(item('k', format!("Sharp{whose} (Left Win+Right-click)"), true, format!("{to} curvature 0, handles automatic: corners.")));
                     labels.push(item('m', format!("Smooth{whose}"), true, format!("{to} curvature 1, handles automatic: the curve rounds through.")));
                     labels.push(item('o', format!("Roundness off{whose}"), any(&|p| p.round != [0.0; 2]), format!("{to} rounded corners sharp again.")));
                     labels.push(item('e', format!("Even roundness{whose}"), any(&|p| !p.even), format!("{to} two sides rounded as much as each other.")));
@@ -6977,15 +6808,15 @@ impl Editor {
             }
             None => {
                 title = "Drawdoo".into();
-                labels.push(item('v', "Paste points (Ctrl+V)", !self.clipboard.is_empty(), "The points copied with Ctrl+C, pasted centred on the pointer."));
-                labels.push(item('p', "Paste a picture (Ctrl+V)", true, "The picture (or picture files) on the clipboard, pasted centred on the pointer."));
+                labels.push(item('v', "Paste points (Ctrl+V)", !self.clipboard.is_empty(), "The points copied with Ctrl+C, pasted centered on the pointer."));
+                labels.push(item('p', "Paste a picture (Ctrl+V)", true, "The picture (or picture files) on the clipboard, pasted centered on the pointer."));
                 labels.push(item('a', "Select all (Ctrl+A)", !self.doc.objects.is_empty(), "Every point of every object selected."));
                 labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
-                labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
+                labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's color, thickness, curvature."));
                 labels.push(item('r', "Recent spaces", true, "The spaces changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
                 labels.push(item('n', "Rename... (Space+N)", true, "The drawdoo, or its space, gets another name."));
                 labels.push(item('o', "Space (F3)", true, "F3's menu: open a space, save it as a new one, import, the recent spaces, the tips bar."));
-                labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
+                labels.push(item('k', "Cheat sheet (Esc+Alt)", true, "Every key, and what it does."));
             }
         }
         self.show_menu(kind, title, labels, target, p);
@@ -7125,7 +6956,7 @@ impl Editor {
             Some(r) => labels.push(item('1', format!("Record Mindoo: {}", on_off(r)), true, format!("Mindoo's widgets (its menu, the recodoo widget, its tooltips) in screen recordings: Mindoo's own and every other program's.{now}"))),
             None => labels.push(item('1', "Record Mindoo (not running)", false, "Mindoo's widgets in screen recordings: Mindoo isn't running.")),
         }
-        labels.push(item('2', format!("Record Drawdoo: {}", on_off(dd)), true, format!("Drawdoo in screen recordings, the magnifier and snips. Off: in none of them (all that is Drawdoo's below is greyed).{now}")));
+        labels.push(item('2', format!("Record Drawdoo: {}", on_off(dd)), true, format!("Drawdoo in screen recordings, the magnifier and snips. Off: in none of them (all that is Drawdoo's below is grayed).{now}")));
         labels.push(section(1, "Recorded", dd, "What screen recordings show of Drawdoo (every recorder: Mindoo's, OBS...)."));
         labels.push(sub_item(2, 'q', format!("Objects: {}", on_off(c.rec_objects)), dd, format!("The drawing.{now}")));
         labels.push(sub_item(2, 'w', format!("Widgets: {}", on_off(c.rec_widgets)), dd, format!("Points, handles, menus, toasts, names, comments, parenting lines, the tips bar and the cheat sheet, as they show on the screen (hidden ones stay hidden).{now}")));
@@ -7144,7 +6975,7 @@ impl Editor {
         labels.push(sub_item(2, 's', l, dd && free, "Drawdoo's widgets in the magnifier. While widgets are recorded they are in the screen it copies, so they always show."));
         let (l, _) = mag(6, c.mag_mindoo, "Mindoo widgets");
         labels.push(sub_item(2, 'd', l, false, "Mindoo's widgets in the magnifier: as Record Mindoo says. Windows can't take a recorded window out of the screen the magnifier copies, nor copy a window left out of recordings."));
-        labels.push(section(1, "Snipped", dd || mindoo.is_some(), "What a snip (LWin+Rmouse) takes besides the screen. For the moment of the snip Drawdoo's windows (and, if needed, Mindoo's) step out of or into the screen copy: a recording may miss or catch them for that instant."));
+        labels.push(section(1, "Snipped", dd || mindoo.is_some(), "What a snip (Left Win+Right-click) takes besides the screen. For the moment of the snip Drawdoo's windows (and, if needed, Mindoo's) step out of or into the screen copy: a recording may miss or catch them for that instant."));
         labels.push(sub_item(2, 'z', format!("Objects: {}", on_off(c.snip_objects)), dd, "Drawdoo's drawing under the snip (the snip's own frame never)."));
         labels.push(sub_item(2, 'x', format!("Widgets: {}", on_off(c.snip_widgets)), dd, "Drawdoo's widgets under the snip, as they show."));
         labels.push(sub_item(2, 'c', format!("Magnifier: {}", on_off(c.snip_magnifier)), dd, "F1's magnifier, if it is on and over the snip."));
@@ -7153,7 +6984,7 @@ impl Editor {
             None => labels.push(sub_item(2, 'v', format!("Mindoo widgets: {} (not running)", on_off(c.snip_mindoo)), false, "Mindoo's widgets under the snip: Mindoo isn't running.")),
         }
         let r = self.readout;
-        labels.push(section(0, "Colour in the tips bar", true, "The colour under the pointer, at the right end of the tips bar (F3: the bar on / off). HSV always shows; these show beside it."));
+        labels.push(section(0, "Color in the tips bar", true, "The color under the pointer, at the right end of the tips bar (F3: the bar on / off). HSV always shows; these show beside it."));
         for (key, f, what) in [
             ('r', ColorFormat::Rgb, "Red, green and blue, 0 to 255."),
             ('t', ColorFormat::Hex, "The same as #rrggbb."),
@@ -7161,12 +6992,12 @@ impl Editor {
         ] {
             labels.push(sub_item(1, key, format!("{}: {}", f.label(), on_off(r.shows(f))), true, what));
         }
-        labels.push(section(0, "vkC0+C copies it as", true, "What vkC0+C (vkC0: the key left of 1) puts on the clipboard for the colour under the pointer, as text. It needn't show in the bar."));
+        labels.push(section(0, "`+C copies it as", true, "What `+C (`: the key left of 1) puts on the clipboard for the color under the pointer, as text. It needn't show in the bar."));
         for (key, f) in COPY_KEYS {
             let on = if r.copy == f { " (on)" } else { "" };
             labels.push(sub_item(1, key, format!("{}{on}", f.label()), true, format!("For example {}.", f.text([112, 160, 204]))));
         }
-        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips, colour (F6)".into(), labels, None, p);
+        self.show_menu(MenuKind::Capture, "Recordings, magnifier, snips, color (F6)".into(), labels, None, p);
     }
 
     /// One of F6's switches (by its key).
@@ -7327,7 +7158,7 @@ impl Editor {
             (None, 'r') => self.effects.push(Effect::ListRecent),
             (None, 'n') => self.open_menu(MenuKind::Rename, None, at),
             (None, 'o') => self.open_menu(MenuKind::File, None, at),
-            (None, 'k') => self.toggle_cheat(),
+            (None, 'k') => self.effects.push(Effect::CheatSheet),
             _ => {}
         }
     }
@@ -7545,7 +7376,7 @@ impl Editor {
     fn open_color_panel(&mut self) {
         let objs = self.selected_objects();
         if objs.is_empty() {
-            self.toast("Select points first: the colour goes to their objects", 1500);
+            self.toast("Select points first: the color goes to their objects", 1500);
             return;
         }
         let src = self.active.and_then(|a| self.owner(a)).unwrap_or(objs[0]);
@@ -7947,7 +7778,7 @@ impl Editor {
             _ => {
                 if p.armed {
                     self.defaults = Defaults::factory(self.cfg.thickness, self.cfg.arrow_thickness, self.cfg.free_thickness, self.cfg.free_end_thickness, self.cfg.rect_curvature);
-                    self.toast("Every default is as Drawdoo came, copying on, colours not varied", 2400);
+                    self.toast("Every default is as Drawdoo came, copying on, colors not varied", 2400);
                     if let Ui::Defaults(p) = &mut self.ui {
                         p.armed = false;
                     }
@@ -8075,12 +7906,17 @@ impl Editor {
             };
             (format!("Rename {}", o.name), o.name.clone(), RenameTarget::Object(o.id))
         };
-        let s = self.scale;
-        let (w, h) = (380.0 * s, 70.0 * s);
-        let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
-        let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, line: Written::new(&text), target });
+        let rect = self.place_field(380.0);
+        self.ui = Ui::Text(TextField { rect, title, line: Written::new(&text), target });
         self.dirty = true;
+    }
+
+    /// Where a text field opens: by the pointer, on the screen, and no short note lies over it.
+    fn place_field(&mut self, w: f64) -> [f64; 4] {
+        let (c, sc, s) = (self.cursor, self.screen, self.scale);
+        let (w, h) = (w * s, 70.0 * s);
+        self.toast = None;
+        [(c.x + 8.0 * s).min(sc[2] - w).max(sc[0]), (c.y + 8.0 * s).min(sc[3] - h).max(sc[1]), w, h]
     }
 
     /// Space+C: a comment for the active point's object, in a text field (Enter adds it; Shift+Enter: a new
@@ -8090,12 +7926,9 @@ impl Editor {
             self.toast("No active point: its object gets the comment", 1500);
             return;
         };
-        let s = self.scale;
-        let (w, h) = (440.0 * s, 70.0 * s);
-        let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
-        let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        let title = format!("A comment for {} (Enter: add it; Shift+Enter: a new line)", o.name);
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, line: Written::default(), target: RenameTarget::Comment(o.id) });
+        let (id, title) = (o.id, format!("A comment for {} (Enter: add it; Shift+Enter: a new line)", o.name));
+        let rect = self.place_field(440.0);
+        self.ui = Ui::Text(TextField { rect, title, line: Written::default(), target: RenameTarget::Comment(id) });
         self.dirty = true;
     }
 
@@ -8114,12 +7947,9 @@ impl Editor {
 
     /// The idek's name in a text field.
     fn open_rename_idek(&mut self) {
-        let s = self.scale;
-        let (w, h) = (380.0 * s, 70.0 * s);
-        let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
-        let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
+        let rect = self.place_field(380.0);
         let text = self.idek_name.clone();
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the space".into(), line: Written::new(&text), target: RenameTarget::Idek });
+        self.ui = Ui::Text(TextField { rect, title: "Rename the space".into(), line: Written::new(&text), target: RenameTarget::Idek });
         self.dirty = true;
     }
 
@@ -8846,7 +8676,7 @@ impl Editor {
         let sel = self.sel.clone();
         let needs = sel.iter().filter_map(|id| self.point(*id)).any(|p| p.handles.is_some_and(|h| !h.aligned()) || (sharpen && p.curvature != 0.0));
         if !needs {
-            self.toast(if sharpen { "Sharp already, the handles aligned" } else { "The handles are aligned already (LWin+Rmouse: curvature 0)" }, 1400);
+            self.toast(if sharpen { "Sharp already, the handles aligned" } else { "The handles are aligned already (Left Win+Right-click: curvature 0)" }, 1400);
             return;
         }
         let now = self.now;

@@ -276,7 +276,7 @@ pub fn is_autohotkey(exe: &str) -> bool {
     e.starts_with("autohotkey") && e.ends_with(".exe")
 }
 
-/// The emergency key: AutoHotkey first (it starts Drawdoo again), then the other drawdoo.exe, then this one; at
+/// The emergency key: AutoHotkey first (it starts Drawdoo again), then the other programs with a free mode, then this one; at
 /// once, without saving (the drawdoo's operations are on disk already). Tests (--test with
 /// DRAWDOO_EMERGENCY_SCOPE=<folder>): only programs in that folder end, so the user's own AutoHotkey keeps running.
 pub fn emergency(how: &str) -> ! {
@@ -293,7 +293,7 @@ pub fn emergency(how: &str) -> ! {
     for (pid, exe) in all.iter().filter(|(p, e)| *p != me && is_autohotkey(e)) {
         ended.push(format!("{exe} {pid}{}", if kill(*pid) { "" } else { " (could not)" }));
     }
-    for (pid, exe) in all.iter().filter(|(p, e)| *p != me && e.eq_ignore_ascii_case("drawdoo.exe")) {
+    for (pid, exe) in all.iter().filter(|(p, e)| *p != me && ["drawdoo.exe", "umodo-drawdoo.exe"].iter().any(|n| e.eq_ignore_ascii_case(n))) {
         ended.push(format!("{exe} {pid}{}", if kill(*pid) { "" } else { " (could not)" }));
     }
     crate::log(&format!("{how}: the emergency key; ended {}, and this Drawdoo", if ended.is_empty() { "nothing else".to_string() } else { ended.join(", ") }));
@@ -320,7 +320,7 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
         *h = current_desktop();
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("guard".into()).spawn(move || unsafe {
+    let spawned = std::thread::Builder::new().name("drawdoo guard".into()).spawn(move || unsafe {
         let mut msg: W::MSG = std::mem::zeroed();
         W::PeekMessageW(&mut msg, null_mut(), 0, 0, W::PM_NOREMOVE);
         GUARD_THREAD.store(crate::sys::thread_id(), SeqCst);
@@ -424,6 +424,14 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
         let _ = rx.recv();
     } else {
         crate::log("the guard thread did not start");
+    }
+}
+
+/// Free mode is over.
+pub fn stop() {
+    let t = GUARD_THREAD.swap(0, SeqCst);
+    if t != 0 {
+        unsafe { W::PostThreadMessageW(t, W::WM_QUIT, 0, 0) };
     }
 }
 

@@ -3,6 +3,7 @@
 //! thread of its own looks: when the pointer moved, and ten times a second for what changes under it. It holds up
 //! neither the drawing nor the windows' updates (measured too).
 
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::UI::WindowsAndMessaging as W;
@@ -21,11 +22,14 @@ static WANT: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static WAKE: Condvar = Condvar::new();
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 static STARTED: OnceLock<()> = OnceLock::new();
+/// Who is told.
+static MAIN: AtomicU32 = AtomicU32::new(0);
 
 /// The main thread says where the pointer is (often: only a change wakes the thread).
 pub fn watch(at: Option<(i32, i32)>) {
     if at.is_some() {
-        STARTED.get_or_init(|| start(crate::sys::thread_id()));
+        MAIN.store(crate::sys::thread_id(), SeqCst);
+        STARTED.get_or_init(start);
     }
     if let Ok(mut w) = WANT.lock() {
         if *w != at {
@@ -45,7 +49,7 @@ pub fn look(at: (i32, i32)) -> Option<[u8; 3]> {
     crate::sys::screen_pixels(at.0, at.1, 1)?.first().copied()
 }
 
-fn start(main_thread: u32) {
+fn start() {
     let run = move || {
         let mut last: Option<Seen> = None;
         loop {
@@ -59,7 +63,7 @@ fn start(main_thread: u32) {
                 if let Ok(mut s) = SEEN.lock() {
                     *s = seen;
                 }
-                unsafe { W::PostThreadMessageW(main_thread, WM_PIXEL, 0, 0) };
+                unsafe { W::PostThreadMessageW(MAIN.load(SeqCst), WM_PIXEL, 0, 0) };
             }
             // Until the pointer moves, or a moment later.
             let Ok(want) = WANT.lock() else { return };
@@ -69,5 +73,5 @@ fn start(main_thread: u32) {
             }
         }
     };
-    let _ = std::thread::Builder::new().name("pixel".into()).spawn(run);
+    let _ = std::thread::Builder::new().name("drawdoo pixel".into()).spawn(run);
 }

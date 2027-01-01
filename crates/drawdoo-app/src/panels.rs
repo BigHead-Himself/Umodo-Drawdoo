@@ -4,7 +4,7 @@ use crate::acts::get;
 use crate::board::{Board, Click, Ends};
 use crate::{Drawdoo, free, recordings};
 use drawdoo_edit::editor::panel::{Axis, Flag, Part, Side};
-use drawdoo_edit::editor::{Art, Group, HSVA_MAX, WheelMode, vk};
+use drawdoo_edit::editor::{Art, Dialog, Effect, Group, HSVA_MAX, WheelMode, vk};
 use drawdoo_edit::model::PicMode;
 use drawdoo_edit::readout::ColorFormat;
 use drawdoo_edit::stored::Make;
@@ -89,19 +89,24 @@ impl Drawdoo {
     pub fn panel(&mut self, ui: &mut Ui, cx: &mut Cx, a: Area, name: &str) {
         let mut todo: Vec<String> = vec![];
         let mut free: Vec<usize> = vec![];
-        let folder = self.folder.clone();
+        // It is beside free mode, over the screen.
+        let lent = self.free.area == Some(a);
+        if lent && !self.free.has() {
+            return drop(ui.faint("Free mode doesn't answer"));
+        }
+        let state = if lent { Some(free::ACTIVE | free::VISIBLE) } else if name == "drawdoo" { self.free.state() } else { None };
         let Some(b) = self.boards.get_mut(&a) else { return };
         match name {
-            "draw" => draw(ui, b, &mut todo),
+            "draw" => draw(ui, b, lent),
             "points" => select(ui, b, &mut todo),
             "edit" => edit(ui, b, &mut todo),
             "shape" => shape(ui, b, &mut todo),
             "color" => color(ui, b, &mut todo),
             "handles" => handles(ui, b, &mut todo),
-            "object" => object(ui, b, &mut todo),
+            "object" => object(ui, b, lent, &mut todo),
             "objects" => objects(ui, b),
-            "drawdoo" => drawdoo(ui, cx, a, b, &mut todo, &mut free),
-            "show" => shown(ui, b, &mut todo),
+            "drawdoo" => drawdoo(ui, cx, a, b, (lent, state), &mut free),
+            "show" => shown(ui, b, lent, &mut todo),
             "magnifier" => magnifier(ui, b),
             "new-objects" => new_objects(ui, b, &mut todo),
             "recordings" => {
@@ -113,21 +118,22 @@ impl Drawdoo {
             _ => {}
         }
         for t in todo {
-            if t == "color" { cx.run("drawdoo", "color", serde_json::Value::Null) } else if !b.ed.act(&t) { cx.toast("triangle-alert", format!("{t} is not known")) }
+            if t == "color" { cx.run("drawdoo", "color", serde_json::json!({"from": a})) } else if !b.ed.act(&t) { cx.toast("triangle-alert", format!("{t} is not known")) }
         }
-        b.effects(cx, a);
+        if !lent {
+            b.effects(cx, a);
+        }
         if b.ed.is_changing() && !ui.input(|i| i.pointer.any_down()) {
             b.ed.settle();
         }
         for f in free {
-            if let Err(e) = free::run(f, &folder, &cx.own()) {
-                cx.toast("triangle-alert", e);
-            }
+            self.free(cx, f);
         }
     }
 }
 
-fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
+/// `lent`: it is beside free mode, over the screen.
+fn draw(ui: &mut Ui, b: &mut Board, lent: bool) {
     let makes = [
         (Make::Free, "pencil", "Free hand", "F1+Q"),
         (Make::Line, "slash", "Line", "F1+A"),
@@ -137,11 +143,14 @@ fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
     ];
     wrapped(ui, |ui| {
         for (m, icon, title, hot) in makes {
-            if ui.add(Btn::new(title).icon(icon).tip(format!("What a drag on the empty board draws. {} alone draws one from the pointer", &hot[3..])).hot(hot).on(b.ed.defaults.lmouse == m)).clicked() {
-                b.ed.defaults.lmouse = m;
+            if ui.add(Btn::new(title).icon(icon).tip(format!("What a drag on the empty board draws. {} alone draws one from the pointer", &hot[3..])).hot(hot).on(b.ed.defaults.lmouse == m && !b.tools.screen)).clicked() {
+                (b.ed.defaults.lmouse, b.tools.screen) = (m, false);
             }
         }
-        ui.add_enabled(false, Btn::new("Picture of the screen").icon("camera").tip("In free mode only").hot("G"));
+        let tip = if lent { "What a drag on the empty board draws: a rectangle that becomes what is under it. G alone draws one from the pointer" } else { "In free mode only" };
+        if ui.add_enabled(lent, Btn::new("Picture of the screen").icon("camera").tip(tip).hot("G").on(b.tools.screen)).clicked() {
+            b.tools.screen = !b.tools.screen;
+        }
     });
     ui.add_space(4.0);
     wrapped(ui, |ui| {
@@ -155,7 +164,7 @@ fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
             }
         }
         let mut n = b.tools.ends as usize;
-        if toggle::cycle(ui, &mut n, &[("spline", "Points as they fit", "New points in a curve keep its shape"), ("chevron-up", "Sharp points", "Once: Ctrl+Lmouse"), ("spline", "Smooth points", "Once: Shift+Lmouse")]).changed() {
+        if toggle::cycle(ui, &mut n, &[("spline", "Points as they fit", "New points in a curve keep its shape"), ("chevron-up", "Sharp points", "Once: Ctrl+Click"), ("spline", "Smooth points", "Once: Shift+Click")]).changed() {
             b.tools.ends = [Ends::Usual, Ends::Sharp, Ends::Smooth][n];
         }
     });
@@ -170,7 +179,7 @@ fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
     if busy {
         ui.add_space(4.0);
         wrapped(ui, |ui| {
-            if ui.add(Btn::new("End").icon("check").tip("What is being drawn is done").hot("Lmouse").main()).clicked() {
+            if ui.add(Btn::new("End").icon("check").tip("What is being drawn is done").hot("Click").main()).clicked() {
                 b.ed.end(true);
             }
             if ui.add(Btn::new("Give up").icon("x").tip("Takes it away again").hot("Esc")).clicked() {
@@ -197,7 +206,7 @@ fn select(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     wrapped(ui, |ui| {
         button(ui, "hide-points", true, b.ed.hidden_count() > 0, todo);
         let mut n = b.tools.click as usize;
-        if toggle::cycle(ui, &mut n, &[("mouse-pointer", "Only that one", "What clicking a point does. Lmouse"), ("mouse-pointer-click", "Add it", "What clicking a point does. Ctrl+Lmouse"), ("route", "All up to it", "What clicking a point does. Shift+Lmouse")]).changed() {
+        if toggle::cycle(ui, &mut n, &[("mouse-pointer", "Only that one", "What clicking a point does"), ("mouse-pointer-click", "Add it", "What clicking a point does. Ctrl+Click"), ("route", "All up to it", "What clicking a point does. Shift+Click")]).changed() {
             b.tools.click = [Click::Only, Click::Add, Click::Path][n];
         }
     });
@@ -361,7 +370,7 @@ fn handles(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     });
 }
 
-fn object(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
+fn object(ui: &mut Ui, b: &mut Board, lent: bool, todo: &mut Vec<String>) {
     let Some(o) = b.ed.active_object().cloned() else {
         ui.faint("Select an object to see its settings.");
         return;
@@ -398,6 +407,9 @@ fn object(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     }
     if !o.comments.is_empty() {
         button(ui, "delete-comments", true, false, todo);
+    }
+    if lent && (o.closed || o.picture.is_some()) && ui.add(Btn::new("Fill with the screen").icon("camera").tip("What is on the screen under it becomes its picture, without the drawdoo")).clicked() {
+        b.ed.effects.push(Effect::Grab(o.id));
     }
     if let Some(p) = &o.picture {
         nest("image", "Picture").id("picture").show(ui, |ui| {
@@ -475,7 +487,7 @@ fn objects(ui: &mut Ui, b: &mut Board) {
     }
 }
 
-fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<String>, run: &mut Vec<usize>) {
+fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, (lent, s): (bool, Option<usize>), run: &mut Vec<usize>) {
     let names = ui.available_width() > 860.0;
     let name = |s: &'static str| if names { s } else { "" };
     let tip = |s: &'static str, more: &str| if names { more.to_string() } else { format!("{s}. {more}") };
@@ -489,12 +501,21 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
         pop::menu(&m, |ui| {
             pop::menu_title(ui, "Spaces used last");
             for (n, p, k) in ui.data(|d| d.get_temp::<Vec<(String, String, usize)>>(key)).unwrap_or_default() {
-                if pop::menu_item(ui, "folder", &n, &k.to_string()).clicked() {
+                if !pop::menu_item(ui, "folder", &n, &k.to_string()).clicked() {
+                } else if lent {
+                    b.ed.effects.push(Effect::OpenPath(p));
+                } else {
                     cx.open("board", umodo_sdk::How::Here, Some(a), serde_json::json!({"space": p}));
                 }
             }
             pop::menu_line(ui);
-            if pop::menu_item(ui, "layout-grid", "All of them", "").clicked() {
+            if lent {
+                for (icon, text, what) in [("folder-open", "Open another one…", Dialog::OpenIdek), ("copy-plus", "Save it as a new one…", Dialog::SaveIdekAs)] {
+                    if pop::menu_item(ui, icon, text, "").clicked() {
+                        b.ed.effects.push(Effect::Dialog(what));
+                    }
+                }
+            } else if pop::menu_item(ui, "layout-grid", "All of them", "").clicked() {
                 cx.open("explore", umodo_sdk::How::Tab, Some(a), serde_json::json!({"seek": "By Space"}));
             }
             if pop::menu_item(ui, "type", "Rename the drawdoo", "Space+N").clicked() {
@@ -505,18 +526,30 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
             }
         });
         if ui.add(Btn::new(name("New drawdoo")).icon("plus").tip(tip("New drawdoo", "In a space of its own")).hot("Ctrl+N")).clicked() {
-            cx.run("drawdoo", "new", serde_json::Value::Null);
+            cx.run("drawdoo", "new", serde_json::json!({"from": a}));
+        }
+        if lent {
+            let m = ui.add(Btn::new(name("Import")).icon("import").tip(tip("Import", "Everything in it comes into this drawdoo")).hot("F3").arrow());
+            pop::menu(&m, |ui| {
+                for (icon, text, what) in [("image", "Pictures…", Dialog::ImportPictures), ("pencil", "Drawdoos…", Dialog::ImportDrawdoos), ("folder", "A space…", Dialog::ImportIdek)] {
+                    if pop::menu_item(ui, icon, text, "").clicked() {
+                        b.ed.effects.push(Effect::Dialog(what));
+                    }
+                }
+            });
         }
         if ui.add(Btn::new("").icon("folder-search").tip("Show it in its folder")).clicked() {
-            let p = b.store.path_of(&b.ed.doc.name);
+            let p = if b.ed.doc.on_disk { b.store.path_of(&b.ed.doc.name) } else { b.store.idek.clone() };
             cx.run("", "run", serde_json::json!({"does": {"do": "show-in-folder", "with": {"path": p}}}));
+            // That window is to be seen, and used.
+            if lent {
+                run.push(free::cmd::OFF);
+            }
         }
-        let _ = &todo;
         ui.separator();
-        if free::there() {
-            let s = free::ask(free::cmd::STATE, 0);
+        if lent || free::there() {
             let mut on = s.is_some_and(|s| s & free::ACTIVE != 0);
-            if toggle::switch(ui, &mut on, "Free mode").tip("Draws over the whole screen, with every program under it").changed() {
+            if toggle::switch(ui, &mut on, "Free mode").tip(if lent { "Off: what is drawn stays, and the mouse is for the programs under it again" } else { "Draws over the whole screen, with every program under it" }).changed() {
                 run.push(free::cmd::TOGGLE);
             }
             let hidden = s.is_some_and(|s| s & free::VISIBLE == 0);
@@ -528,11 +561,11 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
             if ui.add(Btn::new(name("Screen as picture")).icon("camera").tip(tip("Screen as picture", "In free mode, under everything else"))).clicked() {
                 run.push(free::cmd::SCREEN);
             }
-            if ui.add(Btn::new(name("Snip")).icon("crop").tip(tip("Snip", "Cuts a piece out of the screen, and leaves it there")).hot("Win+Rmouse")).clicked() {
+            if ui.add(Btn::new(name("Snip")).icon("crop").tip(tip("Snip", "Cuts a piece out of the screen, and leaves it there")).hot("Win+Right-click")).clicked() {
                 run.push(free::cmd::SNIP);
             }
             ui.add_enabled_ui(s.is_some(), |ui| {
-                if ui.add(Btn::new(name("Quit")).icon("power").tip(tip("Quit", "Ends the program of free mode. Ctrl+Shift+Alt+PrintScreen does it wherever you are"))).clicked() {
+                if ui.add(Btn::new(name("Quit")).icon("power").tip(tip("Quit", "Ends free mode, until it is used again"))).clicked() {
                     run.push(free::cmd::QUIT);
                 }
             });
@@ -542,16 +575,22 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
     });
 }
 
-fn shown(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
+fn shown(ui: &mut Ui, b: &mut Board, lent: bool, todo: &mut Vec<String>) {
     // Beside the board, one row has to do.
     let names = ui.available_width() > 640.0;
     wrapped(ui, |ui| {
         for (n, on) in [("names", b.ed.names), ("comments", b.ed.comments), ("links", b.ed.parent_lines), ("points-shown", b.ed.draw_points), ("tips", b.ed.tips), ("magnifier", b.ed.mag.on)] {
-            button(ui, n, names, on, todo);
+            if lent || n != "tips" {
+                button(ui, n, names, on, todo);
+            }
         }
         let mut n = Some([Art::None, Art::Glitch, Art::Scribbles].iter().position(|a| *a == b.ed.art).unwrap_or(0));
         Drop::new(vec![Choice::new("brush", "Default"), Choice::new("grid-2x2", "Glitch"), Choice::new("pencil-line", "Scribbles")]).tip("How lines look. F5").show(ui, &mut n);
         b.ed.set_art([Art::None, Art::Glitch, Art::Scribbles][n.unwrap_or(0)]);
+        // Over the screen, everything is as large as it is.
+        if lent {
+            return;
+        }
         if ui.add(Btn::new(format!("{:.0} %", b.zoom * 100.0)).icon("zoom-in").tip("A click: actual size. The wheel zooms, the right button moves the board").hot("Ctrl+1")).clicked() {
             b.zoom_to(1.0);
         }

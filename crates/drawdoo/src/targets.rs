@@ -59,7 +59,7 @@ fn window_at(x: i32, y: i32, to: &mut PointsAt) {
 pub fn start(main_thread: u32) -> Sender<Job> {
     let (tx, rx): (Sender<Job>, Receiver<Job>) = channel();
     std::thread::Builder::new()
-        .name("targets".into())
+        .name("drawdoo targets".into())
         .spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let uia: Option<IUIAutomation> = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();

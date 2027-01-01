@@ -2,15 +2,14 @@
 
 use crate::board::Board;
 use draw_core::paint::{self, Place, color, line};
-use drawdoo_edit::editor::{Art, CHEAT_SHEET, CursorShape, Hint, Menu, PointState, Ui as Open};
+use drawdoo_edit::editor::{Art, CursorShape, Hint, Menu, PointState, Ui as Open};
 use drawdoo_edit::geom::{V, v};
 use drawdoo_edit::model::Object;
-use drawdoo_edit::tips::{MouseKey, TipKey};
 use drawdoo_edit::{glitch, scribble};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, CursorIcon, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 use metalcore::theme::mix;
-use metalcore::{Theme, icons, th};
+use metalcore::{Theme, th};
 
 /// It is dark under every theme, since what is drawn starts out white.
 pub const BOARD: [u8; 3] = [32, 34, 38];
@@ -120,11 +119,6 @@ impl Board {
             self.ed.wide = Some(std::sync::Arc::new(move |s| ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x) as f64));
         }
         self.popups(ui, &p, &t, &to);
-        if self.ed.cheat {
-            self.cheats(ui, &p, &t);
-        } else if self.ed.tips {
-            self.tips(&p, &t);
-        }
         let shape = match self.ed.cursor_shape() {
             CursorShape::Cross => CursorIcon::Crosshair,
             CursorShape::Point => CursorIcon::PointingHand,
@@ -341,63 +335,5 @@ impl Board {
             q.line_segment(l, Stroke::new(1.0, Color32::from_white_alpha(150)));
         }
         p.rect_stroke(r, 2.0, Stroke::new(1.5, t.c.border_strong), StrokeKind::Outside);
-    }
-
-    fn tips(&self, p: &Painter, t: &Theme) {
-        let r = Rect::from_min_max(pos2(self.room.min.x, self.room.max.y - 26.0), self.room.max);
-        p.rect_filled(r, 0.0, t.c.panel.gamma_multiply(0.94));
-        let mut x = r.min.x + 10.0;
-        for tip in self.ed.tips_now() {
-            let text = p.layout_no_wrap(tip.text.into(), t.small(), t.c.text_2);
-            let keys: Vec<_> = tip.keys.iter().map(|k| match k {
-                TipKey::Key(k) => (*k, ""),
-                TipKey::Mouse(MouseKey::Wheel) => ("", "mouse"),
-                TipKey::Mouse(MouseKey::Left) => ("Lm", ""),
-                TipKey::Mouse(MouseKey::Middle) => ("Mm", ""),
-                TipKey::Mouse(MouseKey::Right) => ("Rm", ""),
-            }).collect();
-            let boxes: Vec<_> = keys.iter().map(|k| p.layout_no_wrap(k.0.into(), t.small(), t.c.text)).collect();
-            let wide = boxes.iter().map(|b| b.size().x.max(8.0) + 12.0).sum::<f32>() + text.size().x + 18.0;
-            if x + wide > r.max.x {
-                break;
-            }
-            for (k, g) in keys.iter().zip(boxes) {
-                let b = Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(g.size().x.max(8.0) + 8.0, 18.0));
-                p.rect(b, 4.0, t.c.raised, Stroke::new(1.0, t.c.border), StrokeKind::Inside);
-                if k.1.is_empty() { p.galley(b.center() - g.size() / 2.0, g, t.c.text) } else { icons::paint(p, b.center(), k.1, 12.0, t.c.text) }
-                x = b.max.x + 4.0;
-            }
-            let y = r.center().y - text.size().y / 2.0;
-            let w = text.size().x;
-            p.galley(pos2(x + 2.0, y), text, t.c.text_2);
-            x += w + 18.0;
-        }
-    }
-
-    /// All keys, as the editor describes them.
-    fn cheats(&mut self, ui: &Ui, p: &Painter, t: &Theme) {
-        let r = Rect::from_center_size(self.room.center(), vec2((self.room.width() - 40.0).min(980.0), self.room.height() - 40.0));
-        self.frame(p, t, r);
-        let q = p.with_clip_rect(r.shrink(8.0).intersect(p.clip_rect()));
-        let mut y = r.min.y + 14.0 - (self.ed.cheat_scroll * self.zoom) as f32;
-        let from = y;
-        for (k, s) in CHEAT_SHEET {
-            if *k == "#" {
-                q.text(pos2(r.min.x + 16.0, y + 14.0), Align2::LEFT_CENTER, *s, t.strong(), t.c.accent);
-                y += 30.0;
-                continue;
-            }
-            let a = q.layout((*k).into(), t.small(), t.c.text, 170.0);
-            let b = q.layout((*s).into(), t.small(), t.c.text_2, (r.width() - 220.0).max(80.0));
-            let h = a.size().y.max(b.size().y) + 6.0;
-            q.galley(pos2(r.min.x + 16.0, y), a, t.c.text);
-            q.galley(pos2(r.min.x + 196.0, y), b, t.c.text_2);
-            y += h;
-        }
-        self.ed.cheat_max_scroll = ((y - from) - r.height() + 30.0).max(0.0) as f64 / self.zoom;
-        let to = self.place();
-        let (a, b) = (to.back(r.min), to.back(r.max));
-        self.ed.cheat_rect = Some([a.x, a.y, b.x, b.y]);
-        ui.ctx().set_cursor_icon(CursorIcon::Default);
     }
 }

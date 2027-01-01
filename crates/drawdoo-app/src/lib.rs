@@ -7,7 +7,8 @@ pub mod panels;
 pub mod recordings;
 pub mod show;
 
-use crate::board::Board;
+use crate::board::{Board, bar};
+use crate::free::Free;
 use drawdoo_edit::describe;
 use drawdoo_edit::store::{Store, why_other};
 use egui::{Sense, Ui, pos2};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use umodo_explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
-use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, View};
+use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, Taken, View};
 
 pub struct Drawdoo {
     ex: Explores,
@@ -40,6 +41,11 @@ pub struct Drawdoo {
     tried: Option<Instant>,
     /// The space of this drawdoo is being renamed: in which area, and what is typed.
     naming: Option<(Area, String, String, bool)>,
+    /// A board has the keyboard, not the list of drawdoos.
+    drawing: bool,
+    free: Free,
+    /// When that was started.
+    began: Option<Instant>,
 }
 
 fn list() -> Listed {
@@ -86,9 +92,20 @@ pub fn read(folder: &Path) -> Vec<Item> {
 }
 
 pub fn app() -> Box<dyn App> {
+    Box::new(drawdoo())
+}
+
+/// The app beside a free mode that belongs to somebody else, as in tests.
+pub fn beside(b: drawdoo_edit::lend::Borrower) -> Box<dyn App> {
+    let mut d = drawdoo();
+    d.free = Free::beside(b);
+    Box::new(d)
+}
+
+fn drawdoo() -> Drawdoo {
     let l: Shared = Rc::new(RefCell::new(list()));
     let shared = l.clone();
-    Box::new(Drawdoo {
+    Drawdoo {
         ex: Explores::new(&["explore"], move |_, shelf, pics| {
             let mut e = Explorer::new(Box::new(shared.clone()), shelf, pics);
             e.new = Some(("New drawdoo".into(), "In a space of its own".into()));
@@ -105,7 +122,18 @@ pub fn app() -> Box<dyn App> {
         ready: None,
         tried: None,
         naming: None,
-    })
+        drawing: false,
+        free: Free::default(),
+        began: None,
+    }
+}
+
+impl std::ops::Drop for Drawdoo {
+    /// Free mode gets back what it has lent, also when something went wrong here, and writes everything down.
+    fn drop(&mut self) {
+        self.free.give_back(&mut self.boards);
+        self.free.stop();
+    }
 }
 
 impl Drawdoo {
@@ -203,7 +231,7 @@ impl Drawdoo {
             cx.toast("info", why);
         }
         self.boards.iter_mut().for_each(|(a, b)| b.follow(cx, *a));
-        free::ask(free::cmd::RENAMED, 0);
+        self.free.tell(free::cmd::RENAMED);
         // The list has it at once. The folders are read again all the same.
         let folder = path.parent().unwrap_or(Path::new(""));
         let mut l = self.list.borrow().items().to_vec();
@@ -245,11 +273,17 @@ impl Drawdoo {
         cx.open("board", How::Tab, from, state);
     }
 
-    /// A command for free mode.
-    pub fn free(&self, cx: &mut Cx, what: usize) {
-        if let Err(e) = free::run(what, &self.folder, &cx.own()) {
+    /// A command for free mode, which is started first if it isn't there.
+    pub fn free(&mut self, cx: &mut Cx, what: usize) {
+        if let Err(e) = self.free.run(what, cx, &self.folder) {
             cx.toast("triangle-alert", e);
         }
+    }
+
+    /// The boards in windows. What free mode draws isn't one of them.
+    fn own_boards(&mut self) -> impl Iterator<Item = (&Area, &mut Board)> {
+        let free = self.free.area;
+        self.boards.iter_mut().filter(move |(a, _)| Some(**a) != free)
     }
 }
 
@@ -288,13 +322,18 @@ impl App for Drawdoo {
             // The two of them have CapsLock+H, when it is pressed and when it is let go: assets/hotkeys/Drawdoo.ukeys.
             c("free-peek", "Free mode: hide or show", "eye", &[]).about("What is drawn. While free mode is on, it is only hidden until the key is let go"),
             c("free-peek-end", "Free mode: show again", "eye", &[]),
-            c("free-help", "Free mode: its hotkeys", "keyboard", &["CapsLock"]).everywhere().when("drawdoo:on").about("Shows them beside what is drawn, or hides them"),
+            c("free-help", "Free mode: its cheat sheet", "keyboard", &[]).about("Esc+Alt, while free mode is on"),
             c("snip", "Snip", "crop", &["LWin+RMouse"]).everywhere().about("Cuts a piece out of the screen, and leaves it there"),
         ]);
         commands.extend(umodo_explore::commands(&["explore"]));
+        // What the board does itself with its keys. A button that has one of them shows it too.
+        let own = acts::ACTS.iter().filter(|a| a.keys.is_empty() && !a.hot.is_empty()).map(|a| (a.group, a.key(), a.title, a.about));
+        let takes = drawdoo_edit::keys::TAKEN.iter().map(|t| (t.group, t.keys, t.does, t.about, if t.free { "over-screen" } else { "board" })).chain(own.map(|(g, k, d, a)| (g, k, d, a, "board")));
+        let takes = takes.map(|(g, k, d, a, area)| Taken { group: g.into(), keys: k.into(), does: d.into(), about: a.into(), area: area.into() }).collect();
         let mut contexts = umodo_explore::contexts();
         contexts.extend([
             Context::new("drawdoo:on", "Free mode is on", ""),
+            Context::new("drawdoo:over-screen", "What is used belongs to free mode", "A panel over the screen, or the cheat sheet there"),
             Context::new("drawdoo:mode", "How Drawdoo draws", "Its value is board or free"),
             Context::new("drawdoo:over", "What the pointer is on", "Its value is point, end, curve or nothing"),
             Context::new("drawdoo:drawing", "Something new is being drawn", ""),
@@ -306,6 +345,14 @@ impl App for Drawdoo {
         let mut explore = umodo_explore::area("explore", "Explore", "pencil", "Everything that was drawn", &[], &[]).up();
         for p in explore.panels.iter_mut().filter(|p| p.edge == Edge::Left) {
             *p = std::mem::take(p).closed();
+        }
+        // Umodo's windows have a setting of their own for the tips bar, and over the screen nothing is zoomed.
+        for c in &mut commands {
+            match &*c.name {
+                "show-all" | "zoom-one" => c.when.push("mode/board".into()),
+                "tips" => c.when.push("over-screen".into()),
+                _ => {}
+            }
         }
         Manifest {
             areas: vec![
@@ -320,9 +367,10 @@ impl App for Drawdoo {
             sections,
             commands,
             contexts,
-            settings: vec![Setting::new("Free mode", "free-ready", "Ready at once", "Its program starts with Umodo, so that its hotkeys don't have to wait for it. Pictures that were left on the screen are there again", SetBy::Switch, true)],
+            settings: vec![Setting::new("Free mode", "free-ready", "Ready at once", "It starts with Umodo, so that its hotkeys don't have to wait for it. Pictures that were left on the screen are there again", SetBy::Switch, true)],
             awake: true,
             many_keys: true,
+            takes,
             tips: vec![
                 "Press on the empty board: a line begins. The wheel bends it, and a click ends it.".into(),
                 "Q draws by hand, S a square, D a rectangle, Z an arrow.".into(),
@@ -341,9 +389,18 @@ impl App for Drawdoo {
             self.ready = Some(Instant::now() + Duration::from_secs(10));
         }
         self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/drawdoo")).as_deref(), seeks());
+        self.free.listen(cx);
     }
 
     fn open(&mut self, cx: &mut Cx, a: Area, kind: &str, state: &Value) {
+        if kind == "board" && state["free"] == true {
+            // Nothing is ever drawn with what it has itself.
+            match Board::open(&self.folder, &json!({ "space": self.folder, "new": true }), cx.now().at / 1000) {
+                Ok(b) => drop(self.boards.insert(a, b)),
+                Err(e) => cx.toast("triangle-alert", e),
+            }
+            return self.free.opened(cx, a);
+        }
         if kind == "board" {
             match Board::open(&self.folder, state, cx.now().at / 1000) {
                 Ok(b) => drop(self.boards.insert(a, b)),
@@ -360,23 +417,30 @@ impl App for Drawdoo {
     }
 
     fn close(&mut self, cx: &mut Cx, a: Area) {
-        if let Some(mut b) = self.boards.remove(&a) {
+        if self.free.area == Some(a) {
+            self.free.give_back(&mut self.boards);
+            self.boards.remove(&a);
+            self.free.area = None;
+        } else if let Some(mut b) = self.boards.remove(&a) {
             b.close(cx, a);
         }
         self.ex.close(a);
     }
 
     fn save(&self, a: Area) -> Value {
+        if self.free.area == Some(a) {
+            return json!({ "free": true });
+        }
         self.boards.get(&a).map_or_else(|| self.ex.save(a), Board::state)
     }
 
     fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
-        if !free::there() {
-            return None;
-        }
-        let state = free::ask(free::cmd::STATE, 0);
+        let state = self.free.state();
         if state.is_some_and(|s| s & free::ACTIVE != 0) {
             cx.context("on");
+        }
+        if !free::there() || self.free.tells() {
+            return None;
         }
         // One that came with another Umodo may still be on its way out.
         if self.ready.is_some_and(|t| Instant::now() > t) {
@@ -384,19 +448,49 @@ impl App for Drawdoo {
         }
         if state.is_none() && self.ready.is_some() && self.tried.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             self.tried = Some(Instant::now());
-            if let Err(e) = free::start(free::cmd::HELLO, &self.folder, &cx.own()) {
-                eprintln!("free mode: {e}");
-            }
+            self.began = self.tried;
+            self.free.start(cx, &self.folder);
         }
         Some(0.3)
     }
 
+    fn event(&mut self, cx: &mut Cx, name: &str, with: &Value) {
+        match name {
+            // Broken off, it comes again, unless it never gets far.
+            "free" if !self.free.hear(cx) && self.began.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) => self.ready = Some(Instant::now() + Duration::from_secs(10)),
+            "over" => self.free.told(with),
+            // The × of the tips bar.
+            "over-tips" => {
+                if self.free.borrow(&mut self.boards)
+                    && let Some(b) = self.free.area.and_then(|a| self.boards.get_mut(&a))
+                {
+                    b.ed.set_tips(*with == true);
+                    b.ed.toast("The tips bar is hidden. \"Tips bar\" in the panel at the top brings it back, or F3", 5000);
+                }
+                self.free.give_back(&mut self.boards);
+            }
+            _ => {}
+        }
+    }
+
     fn tick(&mut self, cx: &mut Cx) {
-        for (a, b) in &mut self.boards {
+        // Over the screen, the panels work on what free mode draws, as long as this picture takes.
+        let over = self.free.area.filter(|a| cx.shown.contains(a));
+        if over.is_some() {
+            self.free.borrow(&mut self.boards);
+        }
+        for (a, b) in self.own_boards() {
             b.keep(cx, *a, false);
         }
-        let Some(b) = self.last.and_then(|a| self.boards.get(&a)) else { return };
-        cx.context("mode/board");
+        let drawing = self.drawing;
+        let Some(b) = over.or(self.last).and_then(|a| self.boards.get_mut(&a)) else { return cx.tips_bar(Default::default()) };
+        if over.is_some() {
+            // The tips bar there is told with everything else: see `Free::hear`.
+            cx.context("mode/free");
+        } else {
+            cx.tips_bar(if drawing { bar(&mut b.ed) } else { Default::default() });
+            cx.context("mode/board");
+        }
         let e = &b.ed;
         if e.creating() {
             cx.context("drawing");
@@ -424,6 +518,9 @@ impl App for Drawdoo {
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.7;
             egui::ScrollArea::both().id_salt("recordings").auto_shrink([false, false]).show(ui, recordings::show);
             return;
+        }
+        if v.is_main() && v.focus {
+            self.drawing = self.boards.contains_key(&a);
         }
         if self.boards.contains_key(&a) || v.kind == "board" {
             return if v.is_main() { self.board(ui, cx, v) } else { self.panel(ui, cx, a, v.section()) };
@@ -465,9 +562,15 @@ impl App for Drawdoo {
         }
     }
 
+    fn drawn(&mut self, _: &mut Cx) {
+        self.free.give_back(&mut self.boards);
+    }
+
     fn run(&mut self, cx: &mut Cx, r: &Run) -> bool {
-        let at = r.area.filter(|a| self.boards.contains_key(a)).or(self.last.filter(|a| self.boards.contains_key(a)));
+        let at = r.area.filter(|a| self.boards.contains_key(a)).or(self.last.filter(|a| self.boards.contains_key(a))).or(self.free.area);
+        let over = at.is_some() && at == self.free.area;
         match r.command.as_str() {
+            "new" | "new-here" if over => self.free(cx, free::cmd::NEW),
             "new" => self.new_board(cx, r.area, None),
             "new-here" => {
                 let s = at.and_then(|a| self.boards.get(&a)).map(|b| b.store.idek.to_string_lossy().to_string());
@@ -477,8 +580,8 @@ impl App for Drawdoo {
             "free-new" => self.free(cx, free::cmd::NEW),
             "free-hide" => self.free(cx, free::cmd::HIDE),
             "free-peek" => self.free(cx, free::cmd::PEEK),
-            "free-peek-end" => drop(free::ask(free::cmd::PEEK_END, 0)),
-            "free-help" => drop(free::ask(free::cmd::CHEAT_SHEET, 0)),
+            "free-peek-end" => self.free(cx, free::cmd::PEEK_END),
+            "free-help" => self.free(cx, free::cmd::CHEAT_SHEET),
             "free-screen" => self.free(cx, free::cmd::SCREEN),
             "snip" => self.free(cx, free::cmd::SNIP),
             // Without a board, as from Mindoo, it comes in a window of its own.
@@ -487,18 +590,25 @@ impl App for Drawdoo {
                 let Some(area) = at else { return false };
                 cx.say(Say::Section { area, name: n.into(), show: None });
             }
-            n => {
-                let Some(b) = at.and_then(|a| self.boards.get_mut(&a)) else { return self.ex.run(cx, r) };
-                match n {
-                    "show-all" => b.show_all(false),
-                    "zoom-one" => b.zoom_to(1.0),
-                    _ if acts::ACTS.iter().any(|a| a.name == n) || n.starts_with("align-") || n.starts_with("mirror-") => {
-                        b.ed.act(n);
-                        b.effects(cx, at.unwrap_or_default());
-                    }
-                    _ => return self.ex.run(cx, r),
+            // Over the screen, nothing is zoomed.
+            n @ ("show-all" | "zoom-one") => {
+                if let Some(b) = at.filter(|_| !over).and_then(|a| self.boards.get_mut(&a)) {
+                    if n == "show-all" { b.show_all(false) } else { b.zoom_to(1.0) }
                 }
             }
+            n if acts::ACTS.iter().any(|a| a.name == n) || n.starts_with("align-") || n.starts_with("mirror-") => {
+                if over && !self.free.borrow(&mut self.boards) {
+                    return true;
+                }
+                let Some(b) = at.and_then(|a| self.boards.get_mut(&a)) else { return self.ex.run(cx, r) };
+                b.ed.act(n);
+                // Free mode does what that wants itself.
+                if !over {
+                    b.effects(cx, at.unwrap_or_default());
+                }
+                self.free.give_back(&mut self.boards);
+            }
+            _ => return self.ex.run(cx, r),
         }
         true
     }

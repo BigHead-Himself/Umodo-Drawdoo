@@ -5,10 +5,8 @@
 
 /// Each line of the bar is this tall (full-HD pixels, times the screen's scale).
 pub const LINE_PX: f64 = 22.0;
-/// The bar's lines. Two: laid out on a full-HD screen, every context that needs "More on cheat sheet" with
-/// two lines (the idle ones: their tips are many) needs it with three too, and every other context fits in two
-/// (`drawdoo --replay` with `tipsreport`; `crates/drawdoo/POINT_ON_CURVE.md`, "Tips bar").
-pub const LINES: usize = 2;
+/// The bar's lines.
+pub const LINES: usize = 1;
 
 /// A key of a tip: a keyboard key's name (a keycap; "S/D": either), or a mouse button or the wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +41,27 @@ impl How {
     }
 }
 
+impl Tip {
+    /// The keys as the tips bar shows them: "Ctrl+Drag", "Hold 1", "Wheel".
+    pub fn read(&self) -> String {
+        let last = self.keys.len().saturating_sub(1);
+        let mouse = |m: &MouseKey| match m {
+            MouseKey::Left if self.how == Some(How::Drag) => "Drag",
+            MouseKey::Left => "Click",
+            MouseKey::Middle => "Middle click",
+            MouseKey::Right => "Right-click",
+            MouseKey::Wheel => "Wheel",
+        };
+        let all: Vec<String> = self.keys.iter().map(|k| match k {
+            TipKey::Key(k) => crate::keys::read(k),
+            TipKey::Mouse(m) => mouse(m).into(),
+        }).collect();
+        // A key of the keyboard is held while the pointer moves.
+        let held = matches!(self.how, Some(How::Hold | How::Drag)) && matches!(self.keys.get(last), Some(TipKey::Key(_)));
+        if held { format!("Hold {}", all.join("+")) } else { all.join("+") }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Tip {
     pub keys: Vec<TipKey>,
@@ -64,11 +83,10 @@ pub mod ctx {
     pub const ON_CURVE: u64 = 1 << 3;
     pub const ON_HANDLE: u64 = 1 << 4;
     pub const ON_TICK: u64 = 1 << 5;
-    /// Points selected, ticks selected, handles shown, the cheat sheet shown.
+    /// Points selected, ticks selected, handles shown.
     pub const SEL: u64 = 1 << 6;
     pub const TICKS: u64 = 1 << 7;
     pub const HANDLES: u64 = 1 << 8;
-    pub const CHEAT: u64 = 1 << 9;
     /// Creating a line, an arrow or extending one; a free-hand line; a rectangle, square or polygon.
     pub const CREATING: u64 = 1 << 10;
     pub const FREE: u64 = 1 << 11;
@@ -90,7 +108,7 @@ pub mod ctx {
     pub const TICK_DRAG: u64 = 1 << 23;
     pub const SIMPLIFY: u64 = 1 << 24;
     pub const BATCH: u64 = 1 << 25;
-    /// A menu, the recent ideks, a text field (a comment's), the colour panel, its eyedropper, F4's panel.
+    /// A menu, the recent ideks, a text field (a comment's), the color panel, its eyedropper, F4's panel.
     pub const MENU: u64 = 1 << 26;
     pub const RECENT: u64 = 1 << 27;
     pub const TEXT: u64 = 1 << 28;
@@ -102,8 +120,8 @@ pub mod ctx {
     pub const MAGNIFIER: u64 = 1 << 33;
     /// Points are hidden (vkC0+H) and none is selected.
     pub const HIDDEN: u64 = 1 << 34;
-    /// Where the pointer is (and the cheat sheet shown): their tips come first.
-    pub const UNDER: u64 = ON_POINT | ON_END | ON_CURVE | ON_HANDLE | ON_TICK | CHEAT;
+    /// Where the pointer is: their tips come first.
+    pub const UNDER: u64 = ON_POINT | ON_END | ON_CURVE | ON_HANDLE | ON_TICK;
     /// The general ones; between both, what is selected or shown (`SEL`, `TICKS`, `HANDLES`) a little ahead.
     pub const GENERAL: u64 = IDLE;
 }
@@ -115,15 +133,14 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     // Nothing under way.
     (IDLE, "Lmouse", 'D', "Draw a line (or what F1 chose); a click: a point", 92),
     (IDLE, "Ctrl+Z", '-', "Undo (Ctrl+Shift+Z or Ctrl+Y: redo)", 90),
-    (IDLE, "D", 'Q', "A rectangle from its centre; Wheel: rounder", 86),
-    (IDLE, "S", 'Q', "A square from its centre; Wheel: rounder", 82),
+    (IDLE, "D", 'Q', "A rectangle from its center; Wheel: rounder", 86),
+    (IDLE, "S", 'Q', "A square from its center; Wheel: rounder", 82),
     (IDLE, "Z", 'D', "An arrow: its tail where you press", 78),
     (IDLE, "Q", 'D', "A free-hand line", 76),
     (IDLE, "Rmouse", 'Q', "A menu for the object under the pointer", 72),
     (IDLE, "Space", 'D', "Move the object nearest the pointer", 70),
     (IDLE, "Tab+Lmouse", 'Q', "Select all of the object nearest the pointer", 68),
     (IDLE, "LWin", 'Q', "Show the handles near the pointer (again: hide)", 62),
-    (IDLE, "Caps", '-', "All the keys (the cheat sheet)", 58),
     (IDLE, "Ctrl+A", '-', "Select every point", 55),
     (IDLE, "Mmouse", 'D', "Delete every point the drag crosses", 50),
     (IDLE, "Ctrl+V", '-', "Paste: copied points, a snip, pictures, a space", 48),
@@ -131,7 +148,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Space+G", 'Q', "A picture of the screen, from a corner", 39),
     (IDLE, "G", 'Q', "A rectangle that becomes a picture of the screen", 40),
     (IDLE, "C", '-', "Batch mode: a circle that selects or deletes", 38),
-    (IDLE, "vkC0+C", '-', "Copy the colour under the pointer (F6: as what)", 37),
+    (IDLE, "vkC0+C", '-', "Copy the color under the pointer (F6: as what)", 37),
     (IDLE, "Space+Mmouse", 'D', "Delete the segments the drag crosses", 35),
     (IDLE, "Esc", '-', "Leave Drawdoo", 34),
     (IDLE, "F3", '-', "Open, save as, import, recent spaces, tips bar", 32),
@@ -149,15 +166,15 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (IDLE, "Ctrl+Lmouse", 'D', "A new line held to the X or Y axis", 25),
     (IDLE, "Tab+N", '-', "Names of the selected objects on / off", 24),
     (IDLE, "F5", '-', "The looks: default, glitch, scribbles", 22),
-    (IDLE, "F6", '-', "What recordings, magnifier, snips, colours show", 21),
-    (IDLE, "F1+Q/A/Z/S/D", '-', "What Lmouse draws: free, line, arrow, square, rect", 20),
+    (IDLE, "F6", '-', "What recordings, magnifier, snips, colors show", 21),
+    (IDLE, "F1+Q/A/Z/S/D", '-', "What a drag draws: by hand, line, arrow, square, rectangle", 20),
     (IDLE, "Caps+H", 'H', "Hide the drawing (held: a peek)", 20),
     (IDLE, "Tab+C", '-', "Comments on / off", 18),
     (IDLE, "Space+N", '-', "Rename the drawdoo or the space", 16),
     (IDLE, "Ctrl+S/D", '-', "A square / rectangle (Ctrl again: one axis)", 14),
     (IDLE, "Tab+T", '-', "Parent links show / hide", 12),
     (IDLE, "Tab+H", '-', "Points and handles while drawing: show / hide", 11),
-    (IDLE, "F2+S/D", '-', "S / D grow from a corner (again: the centre)", 10),
+    (IDLE, "F2+S/D", '-', "S / D grow from a corner (again: the center)", 10),
     (IDLE, "Caps+G", '-', "A new space with a new drawdoo", 8),
     (IDLE, "Caps+D", '-', "The screen as a picture under everything", 8),
     // On a point.
@@ -199,8 +216,8 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (SEL, "X", 'Q', "Delete the selected points", 82),
     (SEL, "E", 'H', "Scale them (tapped, E again: X only, Y only)", 74),
     (SEL, "3", 'H', "Thickness bar (tapped: it stays)", 72),
-    (SEL, "4", '-', "The colour panel", 70),
-    (SEL, "R", 'H', "Turn them round their centre", 68),
+    (SEL, "4", '-', "The color panel", 70),
+    (SEL, "R", 'H', "Turn them round their center", 68),
     (SEL, "Ctrl+C", '-', "Copy the selected points", 64),
     (SEL, "F", '-', "Close the object, or join two selected ends", 58),
     (SEL, "Alt+A", '-', "Select nothing", 52),
@@ -217,7 +234,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (SEL, "Tab+Mmouse", 'Q', "Select all of their objects", 34),
     (SEL, "LWin+Lmouse", 'Q', "Align the selected points' handles", 34),
     (SEL, "LWin+Rmouse", 'Q', "Make the selected points sharp", 34),
-    (SEL, "vkC0+1/2/3/4", '-', "Copy the active one's curvature/roundness/thickness/colour", 32),
+    (SEL, "vkC0+1/2/3/4", '-', "Copy the active one's curvature/roundness/thickness/color", 32),
     (SEL, "Space+Z", '-', "The active line becomes an arrow, or back", 30),
     (SEL, "Tab+E/R", 'H', "Scale / turn round the active point", 30),
     (SEL, "Alt+Q", '-', "Only the active object's points stay selected", 26),
@@ -226,7 +243,7 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (SEL, "Alt+1/2/3/4/E/R", 'Q', "That setting back as the object was made", 20),
     (SEL, "Ctrl+F", '-', "Close it keeping the points where they are", 16),
     (SEL, "Alt+T", '-', "Their objects lose parents and children", 12),
-    // Ticks selected, handles shown, the cheat sheet shown.
+    // Ticks selected, handles shown.
     (TICKS, "Wheel", '-', "The selected ticks' roundness", 92),
     (TICKS, "X", 'Q', "Their sides' roundness off", 84),
     (TICKS, "2", 'H', "The roundness bar for their sides", 70),
@@ -234,8 +251,6 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (HANDLES, "LWin+Lmouse", 'Q', "Align the selected points' handles", 64),
     (HANDLES, "LWin+Rmouse", 'Q', "Make the selected points sharp", 62),
     (HANDLES, "LWin", 'Q', "Hide the handles", 60),
-    (CHEAT, "Caps", '-', "Hide the cheat sheet", 98),
-    (CHEAT, "Wheel", '-', "Scroll the cheat sheet (the pointer over it)", 90),
     // Creating.
     (CREATING | FREE | RECT, "Lmouse", 'Q', "Done: the new object ends here", 100),
     (CREATING | FREE | RECT, "Esc", '-', "Cancel it", 95),
@@ -299,14 +314,14 @@ const TIPS: &[(u64, &str, char, &str, u32)] = &[
     (TEXT, "Esc", '-', "Cancel", 92),
     (COLOR, "Lmouse", 'D', "A slider (on a value: type it, then Enter)", 94),
     (COLOR, "Esc", '-', "Close the panel", 90),
-    (COLOR, "Lmouse", 'Q', "The pipette: a colour off the screen", 80),
+    (COLOR, "Lmouse", 'Q', "The pipette: a color off the screen", 80),
     (COLOR, "", '-', "The padlock frees saturation, value, alpha", 60),
-    (EYEDROPPER, "Lmouse", 'Q', "Take the colour of the framed pixel", 96),
+    (EYEDROPPER, "Lmouse", 'Q', "Take the color of the framed pixel", 96),
     (EYEDROPPER, "Esc", '-', "Back to the panel", 90),
     (EYEDROPPER, "Arrows", '-', "Move one pixel", 88),
-    (DEFAULTS, "Lmouse", 'Q', "Choose; drag the slider: how far colours vary", 94),
+    (DEFAULTS, "Lmouse", 'Q', "Choose; drag the slider: how far colors vary", 94),
     (DEFAULTS, "Esc", '-', "Close", 90),
-    (DEFAULTS, "Wheel", '-', "How far new colours vary", 80),
+    (DEFAULTS, "Wheel", '-', "How far new colors vary", 80),
 ];
 
 fn parse_keys(s: &'static str) -> Vec<TipKey> {
