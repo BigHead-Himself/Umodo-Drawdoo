@@ -6,12 +6,11 @@
 
 use crate::board::{Board, bar};
 use drawdoo_edit::lend::{Borrower, Did, Lent, Told};
-use egui::{Event, Key, Modifiers, PointerButton, pos2};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use umodo_sdk::{Area, Cx, Over, Say, TipsBar};
+use umodo_sdk::{Area, Cx, Held, Input, Over, Say, TipsBar};
 
 /// Tests leave a program that runs alone.
 pub static OFF: AtomicBool = AtomicBool::new(false);
@@ -267,61 +266,60 @@ impl Free {
 }
 
 /// What the hooks of free mode caught, as the windows take it: in pixels of the desktop.
-fn events(did: Vec<Did>) -> Vec<Event> {
-    let at = |x: i32, y: i32| pos2(x as f32, y as f32);
+fn events(did: Vec<Did>) -> Vec<Input> {
     let mut all = vec![];
     for d in did {
         match d {
-            Did::Near(x, y) => all.push(Event::PointerMoved(at(x, y))),
-            Did::Far => all.push(Event::PointerGone),
+            Did::Near(x, y) => all.push(Input::Move([x as f32, y as f32])),
+            Did::Far => all.push(Input::Gone),
             Did::Beside(x, y) => {
-                let click = |pressed| Event::PointerButton { pos: at(x, y), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-                all.extend([click(true), click(false), Event::PointerGone]);
+                let click = |down| Input::Button { at: [x as f32, y as f32], button: "left".into(), down, held: Held::default() };
+                all.extend([click(true), click(false), Input::Gone]);
             }
             Did::Key { vk, down, text, mods: [shift, ctrl, alt] } => {
-                let modifiers = Modifiers { shift, ctrl, alt, command: ctrl, mac_cmd: false };
-                all.extend(key_of(vk).map(|key| Event::Key { key, physical_key: None, pressed: down, repeat: false, modifiers }));
-                all.extend(text.map(Event::Text));
+                all.extend(name_of(vk).map(|key| Input::Key { key, down, held: Held { ctrl, shift, alt } }));
+                all.extend(text.map(Input::Text));
             }
-            Did::Copy => all.push(Event::Copy),
-            Did::Cut => all.push(Event::Cut),
-            Did::Paste(s) => all.push(Event::Paste(s)),
+            Did::Copy => all.push(Input::Copy),
+            Did::Cut => all.push(Input::Cut),
+            Did::Paste(s) => all.push(Input::Paste(s)),
         }
     }
     all
 }
 
-fn key_of(k: u16) -> Option<Key> {
-    Some(match k {
-        0x08 => Key::Backspace,
-        0x09 => Key::Tab,
-        0x0D => Key::Enter,
-        0x1B => Key::Escape,
-        0x20 => Key::Space,
-        0x21 => Key::PageUp,
-        0x22 => Key::PageDown,
-        0x23 => Key::End,
-        0x24 => Key::Home,
-        0x25 => Key::ArrowLeft,
-        0x26 => Key::ArrowUp,
-        0x27 => Key::ArrowRight,
-        0x28 => Key::ArrowDown,
-        0x2D => Key::Insert,
-        0x2E => Key::Delete,
-        0x30..=0x39 | 0x41..=0x5A => Key::from_name(&(k as u8 as char).to_string())?,
-        0x60..=0x69 => Key::from_name(&(k - 0x60).to_string())?,
-        0x70..=0x7B => Key::from_name(&format!("F{}", k - 0x6F))?,
-        0xA0 => Key::ShiftLeft,
-        0xA1 => Key::ShiftRight,
-        0xA2 => Key::ControlLeft,
-        0xA3 => Key::ControlRight,
-        0xA4 => Key::AltLeft,
-        0xA5 => Key::AltRight,
-        0xBB => Key::Plus,
-        0xBC => Key::Comma,
-        0xBD => Key::Minus,
-        0xBE => Key::Period,
-        0xC0 => Key::Backtick,
+fn name_of(k: u16) -> Option<String> {
+    let s = match k {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x1B => "Escape",
+        0x20 => "Space",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x30..=0x39 | 0x41..=0x5A => return Some((k as u8 as char).to_string()),
+        0x60..=0x69 => return Some((k - 0x60).to_string()),
+        0x70..=0x7B => return Some(format!("F{}", k - 0x6F)),
+        0xA0 => "ShiftLeft",
+        0xA1 => "ShiftRight",
+        0xA2 => "ControlLeft",
+        0xA3 => "ControlRight",
+        0xA4 => "AltLeft",
+        0xA5 => "AltRight",
+        0xBB => "Plus",
+        0xBC => "Comma",
+        0xBD => "Minus",
+        0xBE => "Period",
+        0xC0 => "Backtick",
         _ => return None,
-    })
+    };
+    Some(s.into())
 }

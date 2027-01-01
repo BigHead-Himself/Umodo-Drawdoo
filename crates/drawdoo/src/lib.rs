@@ -1443,7 +1443,7 @@ impl App {
                 self.editor.grabbed(id, rel, w as u32, h as u32, drawdoo_edit::geom::v(x0 as f64, y0 as f64));
                 // On the clipboard too, as snipping tools do (2026-12-25; not CapsLock+D's, `screenshot_picture`).
                 if !self.copy_picture(id) {
-                    self.editor.toast("The picture is here, but another program holds the clipboard: RButton, Copy image", 3000);
+                    self.editor.toast("The picture is here, but another program holds the clipboard: Right-click, Copy image", 3000);
                 }
                 self.effects();
                 self.force_render();

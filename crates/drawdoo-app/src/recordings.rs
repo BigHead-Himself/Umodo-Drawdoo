@@ -3,10 +3,10 @@
 
 use crate::free;
 use drawdoo_edit::capture::{BITS, Capture};
-use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
-use metalcore::theme::mix;
-use metalcore::widgets::draw;
-use metalcore::{Metal, Tips, icons, th, toggle};
+use umodo_sdk::color::theme;
+use umodo_sdk::node::Group;
+use umodo_sdk::parts::{seg, toggle};
+use umodo_sdk::ui::Ui;
 
 /// All switches of Drawdoo's.
 const ALL: usize = (1 << BITS.len()) - 1;
@@ -89,188 +89,141 @@ fn why(now: &Now, name: &str) -> &'static str {
     }
 }
 
-/// Returns where each switch is, and whether it can be used.
-pub fn table(ui: &mut Ui, now: &mut Now) -> Vec<(&'static str, Rect, bool)> {
-    let t = th(ui);
-    let mut places = vec![];
-    let (row, pad, gap) = (t.row() + 6.0, 8.0, 8.0);
-    let line = (t.size.small * 1.35).round();
-    let wide = |s: &str, f| draw::line(ui, s, f, t.c.text, f32::INFINITY).size().x;
-    let names = ROWS.iter().map(|r| wide(r.1, t.font())).fold(0.0, f32::max).ceil() + 24.0 + pad;
-    let one = COLUMNS.iter().map(|c| wide(c.0, t.small()).max(wide(c.1, t.small()))).fold(0.0, f32::max).ceil() + 18.0;
-    let group = [3.0 * one + 2.0 * pad, one + 2.0 * pad];
-    let (top, heads) = (t.row() + 8.0, 2.0 * line + 8.0);
-    let size = vec2(names + group[0] + gap + group[1], top + heads + 3.0 * row + pad / 2.0);
-    let all = ui.allocate_exact_size(size, Sense::hover()).0;
-    let p = ui.painter().clone();
+const NAMES: f32 = 150.0;
+const ONE: f32 = 72.0;
+const TOP: f32 = 28.0;
+const HEADS: f32 = 40.0;
+const ROW: f32 = 28.0;
 
-    // A block for what belongs to each of the two.
-    let first = pos2(all.min.x + names, all.min.y);
-    let blocks = [Rect::from_min_size(first, vec2(group[0], size.y)), Rect::from_min_size(first + vec2(group[0] + gap, 0.0), vec2(group[1], size.y))];
-    for (b, hue) in blocks.iter().zip(HUES) {
-        let fill = t.tinted(mix(t.c.raised, t.c.text, 0.035), hue);
-        p.rect(*b, t.round(), fill, Stroke::new(t.shape.border, t.c.border), StrokeKind::Inside);
-        let k = t.round().nw;
-        p.rect_filled(b.with_max_y(b.min.y + top).shrink(t.shape.border), CornerRadius { nw: k, ne: k, sw: 0, se: 0 }, mix(fill, t.hue(hue), 0.22));
-    }
-    let rows = all.min.y + top + heads;
-    for n in 0..3 {
-        let y = (rows + n as f32 * row).round() - 0.5;
-        for x in [all.min.x..=first.x - gap, blocks[0].min.x + 1.0..=blocks[0].max.x - 1.0, blocks[1].min.x + 1.0..=blocks[1].max.x - 1.0] {
-            p.hline(x, y, Stroke::new(1.0, t.c.border.gamma_multiply(0.7)));
-        }
-    }
+fn cell(ui: &mut Ui, wide: f32, high: f32, f: impl FnOnce(&mut Ui)) {
+    ui.group(Group::default().how("center").wide(wide).high(high), f);
+}
 
-    // What each block is about. Drawdoo's has the switch for all that is in it.
-    let inside = |ui: &mut Ui, r: Rect, name: &str, text: &str, on: &mut bool, can: bool| {
-        let mut c = ui.new_child(UiBuilder::new().id_salt(name).max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        c.add_enabled_ui(can, |ui| toggle::check(ui, on, text)).inner
-    };
-    let head = |b: Rect| b.with_max_y(b.min.y + top).shrink2(vec2(pad, 0.0));
-    let mut record = now.drawdoo.is_some_and(|c| c.record);
-    let r = inside(ui, head(blocks[0]), "record", "Record Drawdoo", &mut record, now.drawdoo.is_some());
-    places.push(("record", r.rect, now.drawdoo.is_some()));
-    r.tip(if now.drawdoo.is_some() { "All of Drawdoo in recordings, snips and the magnifier, as chosen below. Off: nothing of it" } else { why(now, "record") });
-    if let Some(c) = &mut now.drawdoo {
-        c.record = record;
-    }
-    let m = head(blocks[1]);
-    let g = draw::line(ui, "Mindoo", t.font(), t.c.text, m.width());
-    let at = Rect::from_center_size(m.center(), vec2(g.size().x, m.height()));
-    draw::put(&p, at, g, t.c.text);
-
-    let middle = |n: usize| if n < 3 { blocks[0].min.x + pad + (n as f32 + 0.5) * one } else { blocks[1].center().x };
-    for (n, (of, what, about)) in COLUMNS.iter().enumerate() {
-        let off = if n < 3 { !record } else { now.mindoo.is_none() };
-        let ink = if off { t.c.muted } else { t.c.text };
-        let r = Rect::from_center_size(pos2(middle(n), all.min.y + top + heads / 2.0 + 1.0), vec2(one, 2.0 * line));
-        for (k, (s, c)) in [(of, t.c.muted), (what, ink)].into_iter().enumerate() {
-            let g = draw::line(ui, s, t.small(), c, one);
-            let y = r.min.y + k as f32 * line;
-            draw::put(&p, Rect::from_min_size(pos2(r.center().x - g.size().x / 2.0, y), vec2(one, line)), g, c);
-        }
-        ui.interact(r, ui.scope_id().with(("column", n)), Sense::hover()).tip(*about);
-    }
-
-    for (n, (icon, title, about, switches)) in ROWS.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(all.min.x, rows + n as f32 * row), vec2(names, row));
-        icons::paint(&p, pos2(r.min.x + 9.0, r.center().y), icon, 15.0, t.c.text_2);
-        draw::put(&p, r.with_min_x(r.min.x + 24.0), draw::line(ui, title, t.font(), t.c.text, names - 24.0), t.c.text);
-        ui.interact(r, ui.scope_id().with(("row", n)), Sense::hover()).tip(*about);
-        for (k, name) in switches.iter().enumerate() {
-            let at = pos2(middle(k), r.center().y);
-            if name.is_empty() {
-                // The magnifier doesn't show itself.
-                p.hline(at.x - 4.0..=at.x + 4.0, at.y.round() - 0.5, Stroke::new(1.0, t.c.faint));
-                continue;
+/// A block for what belongs to each of the two, with a row for each of `ROWS`.
+pub fn table(ui: &mut Ui, now: &mut Now) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.gap(0.0, 0.0);
+            ui.add_space(TOP + HEADS + 8.0);
+            for (icon, title, about, _) in &ROWS {
+                ui.group(Group::default().how("row").wide(NAMES).high(ROW), |ui| drop(ui.ent(icon, title).tip(about)));
             }
-            let bit = BITS.iter().position(|b| b == name);
-            let (mut on, can) = match bit {
-                Some(b) => now.drawdoo.unwrap_or_default().shows(b, now.mindoo),
-                None => (now.mindoo.unwrap_or(false), now.mindoo.is_some()),
-            };
-            let can = can && (bit.is_none() || now.drawdoo.is_some());
-            let on = if bit.is_some() && now.drawdoo.is_none() && *name != "mag_mindoo" { &mut false } else { &mut on };
-            let r = inside(ui, Rect::from_center_size(at, Vec2::new(16.0, t.row())), name, "", on, can);
-            places.push((*name, r.rect, can));
-            if r.changed() {
-                match bit {
-                    Some(b) => if let Some(c) = &mut now.drawdoo { c.toggle(b) },
-                    None => now.mindoo = Some(*on),
+        });
+        seg().raised().tint(HUES[0]).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.gap(0.0, 0.0);
+                let mut record = now.drawdoo.is_some_and(|c| c.record);
+                ui.group(Group::default().how("row").high(TOP), |ui| {
+                    ui.add_enabled_ui(now.drawdoo.is_some(), |ui| {
+                        let r = toggle::check(ui, &mut record, "Record Drawdoo");
+                        r.tip(if now.drawdoo.is_some() { "All of Drawdoo in recordings, snips and the magnifier, as chosen below. Off: nothing of it" } else { why(now, "record") });
+                    });
+                });
+                if let Some(c) = &mut now.drawdoo {
+                    c.record = record;
                 }
+                columns(ui, now, 0..3, record);
+            });
+        });
+        seg().raised().tint(HUES[1]).show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.gap(0.0, 0.0);
+                cell(ui, ONE, TOP, |ui| drop(ui.label("Mindoo")));
+                columns(ui, now, 3..4, now.mindoo.is_some());
+            });
+        });
+    });
+}
+
+fn columns(ui: &mut Ui, now: &mut Now, which: std::ops::Range<usize>, on: bool) {
+    let t = theme();
+    ui.horizontal(|ui| {
+        ui.gap(0.0, 0.0);
+        for (of, what, about) in &COLUMNS[which.clone()] {
+            cell(ui, ONE, HEADS, |ui| {
+                ui.styled(of, t.small(), t.c.muted).tip(about);
+                ui.styled(what, t.small(), if on { t.c.text } else { t.c.muted }).tip(about);
+            });
+        }
+    });
+    for (_, _, _, switches) in &ROWS {
+        ui.horizontal(|ui| {
+            ui.gap(0.0, 0.0);
+            for name in &switches[which.clone()] {
+                // The magnifier doesn't show itself.
+                cell(ui, ONE, ROW, |ui| if name.is_empty() { drop(ui.styled("–", t.small(), t.c.faint)) } else { switch(ui, now, name) });
             }
-            if !can {
-                r.tip(why(now, name));
-            }
+        });
+    }
+}
+
+fn switch(ui: &mut Ui, now: &mut Now, name: &str) {
+    let (on, can) = now.shows(name);
+    ui.add_enabled_ui(can, |ui| {
+        let mut is = on;
+        let r = ui.push_id(name, |ui| toggle::check(ui, &mut is, "")).inner;
+        if r.changed() {
+            now.turn(name, is);
+        }
+        if !can {
+            r.tip(why(now, name));
+        }
+    });
+}
+
+impl Now {
+    /// Whether this switch is on, and whether it can be used.
+    pub fn shows(&self, name: &str) -> (bool, bool) {
+        let Some(b) = BITS.iter().position(|b| *b == name) else { return (self.mindoo.unwrap_or(false), self.mindoo.is_some()) };
+        let (on, can) = self.drawdoo.unwrap_or_default().shows(b, self.mindoo);
+        (on && (self.drawdoo.is_some() || name == "mag_mindoo"), can && self.drawdoo.is_some())
+    }
+
+    /// Somebody has clicked it.
+    pub fn turn(&mut self, name: &str, on: bool) {
+        match BITS.iter().position(|b| *b == name) {
+            Some(b) => if let Some(c) = &mut self.drawdoo { c.toggle(b) },
+            None => self.mindoo = Some(on),
         }
     }
-    places
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{PointerButton, ScrollArea};
-    use metalcore::render::Stage;
-
-    type Places = Vec<(&'static str, Rect, bool)>;
-
-    fn frame(s: &mut Stage, now: &mut Now) -> Places {
-        let mut places = vec![];
-        for _ in 0..3 {
-            s.run(0.05, |ui| places = ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| table(ui, now)).inner);
-        }
-        places
-    }
 
     fn all(record: bool, mindoo: Option<bool>) -> Now {
         Now { drawdoo: Some(Capture { record, rec_objects: false, rec_widgets: false, ..Default::default() }), mindoo }
     }
 
-    #[test]
-    fn each_switch_is_in_the_middle_of_its_column() {
-        let mut s = Stage::new(700.0, 400.0);
-        let places = frame(&mut s, &mut all(true, Some(true)));
-        assert_eq!(places.len(), 12);
-        for (n, (of, what, _)) in COLUMNS.iter().enumerate() {
-            // Two lines: whose it is, and what.
-            let below = s.find(what).unwrap();
-            let above = s.texts.iter().filter(|t| t.0 == *of).map(|t| t.1).find(|r| (r.center().x - below.center().x).abs() < 2.0).unwrap_or_else(|| panic!("no {of} above {what}"));
-            assert!(above.max.y <= below.min.y + 3.0);
-            for name in ROWS.iter().map(|r| r.3[n]).filter(|n| !n.is_empty()) {
-                let r = places.iter().find(|p| p.0 == name).unwrap().1;
-                assert!((r.center().x - below.center().x).abs() < 2.0 && (r.width() - 16.0).abs() < 1.0, "{name} {r:?} {below:?}");
-            }
-        }
+    fn usable(now: &Now) -> Vec<&'static str> {
+        ROWS.iter().flat_map(|r| r.3).filter(|n| !n.is_empty() && now.shows(n).1).collect()
     }
 
     #[test]
     fn record_drawdoo_is_about_drawdoo_only() {
-        let mut s = Stage::new(700.0, 400.0);
-        let usable = |places: Places| places.into_iter().filter(|p| p.2).map(|p| p.0).collect::<Vec<_>>();
-        assert_eq!(usable(frame(&mut s, &mut all(true, Some(false)))), ["record", "rec_objects", "rec_widgets", "rec_magnifier", MINDOO, "snip_objects", "snip_widgets", "snip_magnifier", "snip_mindoo", "mag_objects", "mag_widgets"]);
-        assert_eq!(usable(frame(&mut s, &mut all(false, Some(false)))), ["record", MINDOO, "snip_mindoo"]);
-        assert_eq!(usable(frame(&mut s, &mut all(true, None))).len(), 9);
+        assert_eq!(usable(&all(true, Some(false))), ["rec_objects", "rec_widgets", "rec_magnifier", MINDOO, "snip_objects", "snip_widgets", "snip_magnifier", "snip_mindoo", "mag_objects", "mag_widgets"]);
+        assert_eq!(usable(&all(false, Some(false))), [MINDOO, "snip_mindoo"]);
+        assert_eq!(usable(&all(true, None)).len(), 8);
         // Without free mode, there is still what is Mindoo's.
-        assert_eq!(usable(frame(&mut s, &mut Now { drawdoo: None, mindoo: Some(true) })), [MINDOO]);
-        assert!(usable(frame(&mut s, &mut Now::default())).is_empty());
+        assert_eq!(usable(&Now { drawdoo: None, mindoo: Some(true) }), [MINDOO]);
+        assert!(usable(&Now::default()).is_empty());
     }
 
     #[test]
-    fn in_the_smallest_window_each_switch_can_be_reached() {
-        let mut s = Stage::new(210.0, 80.0);
-        let mut now = all(true, Some(false));
-        let first = frame(&mut s, &mut now);
-        for (n, (name, ..)) in first.iter().enumerate().filter(|(_, p)| p.2) {
-            let was = now;
-            // Scrolls until it is there.
-            let mut r = first[n].1;
-            for _ in 0..40 {
-                r = frame(&mut s, &mut now)[n].1;
-                let by = [r.max.x.max(200.0) - 200.0 - (10.0 - r.min.x.min(10.0)), r.max.y.max(70.0) - 70.0 - (8.0 - r.min.y.min(8.0))];
-                if by == [0.0, 0.0] {
-                    break;
-                }
-                s.mouse(100.0, 40.0);
-                s.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(-by[0], -by[1]), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() });
-                for _ in 0..12 {
-                    frame(&mut s, &mut now);
-                }
+    fn each_switch_turns_only_itself() {
+        for name in ROWS.iter().flat_map(|r| r.3).filter(|n| !n.is_empty()) {
+            let was = all(true, Some(false));
+            let (mut now, (on, can)) = (was, was.shows(name));
+            if !can {
+                continue;
             }
-            let c = pos2(r.min.x + 8.0, r.center().y);
-            s.mouse(c.x, c.y);
-            frame(&mut s, &mut now);
-            for down in [true, false] {
-                s.button(c.x, c.y, PointerButton::Primary, down);
-                frame(&mut s, &mut now);
-            }
-            assert_ne!(now, was, "{name} at {r:?}");
-            // Only this one has changed.
-            match BITS.iter().position(|b| b == name) {
+            now.turn(name, !on);
+            assert_ne!(now, was, "{name}");
+            match BITS.iter().position(|b| *b == name) {
                 Some(b) => assert_eq!((now.drawdoo.unwrap().bits() ^ was.drawdoo.unwrap().bits(), now.mindoo), (1 << b, was.mindoo), "{name}"),
                 None => assert_eq!((now.drawdoo, now.mindoo), (was.drawdoo, Some(true))),
             }
-            now = was;
         }
     }
 }

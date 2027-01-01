@@ -13,10 +13,9 @@
 //!   fed with input events, giving back what to show and what the host must do.
 //! - `capture`: what recordings, the magnifier and snips show of Drawdoo and Mindoo (F6).
 //! - `describe`: what an object looks like, in words, for the AI reading it.
-//! - `glitch`: the glitch look's pixels (F5: flat-colour boxes with glitches).
+//! - `glitch`, `scribble` (draw-core's): the looks (F5, F6): flat-colour boxes with glitches, and pencil strokes.
 //! - `readout`: the colour under the pointer and the length of the curve, at the tips bar's right end (F6).
 //! - `store`: the files of the drawdoo that is open, and of its space.
-//! - `scribble`: the scribbles look's pencil strokes (F6).
 //! - `tips`: the tips bar's hints (the keys that matter now).
 //! - `written`: the keys of text fields.
 //!
@@ -27,15 +26,13 @@ pub mod capture;
 pub mod describe;
 pub mod editor;
 pub mod freehand;
-/// The curves are draw-core's: every app draws drawdoos with them.
-pub use draw_core::geom;
-pub mod glitch;
+/// The curves and the looks are draw-core's: every drawdoo is drawn with them, wherever it is.
+pub use draw_core::{geom, glitch, scribble};
 pub mod keys;
 pub mod lend;
 pub mod model;
 pub mod ops;
 pub mod readout;
-pub mod scribble;
 pub mod store;
 pub mod stored;
 pub mod tips;

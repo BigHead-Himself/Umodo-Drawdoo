@@ -14,9 +14,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use umodo_drawdoo::free::cmd;
-use umodo_sdk::{Area, Hello, NoServices, ToApp};
-use umodo_shell::Desk;
-use umodo_shell::quiet::Quiet;
+use umodo_sdk::{Area, Hello};
+use umodo_try::umodo_host::{NoServices, ToApp};
+use umodo_try::umodo_shell::Desk;
+use umodo_try::{Quiet, umodo_thin};
 
 /// It remembers what it is told to.
 #[derive(Default)]
@@ -114,9 +115,9 @@ impl Free {
         let mut q = Quiet::new(1920.0, 1000.0, hello, Arc::new(Keeps::default()));
         let start = move |bell| {
             let b = borrower.clone();
-            Ok(umodo_sdk::start("drawdoo", move || umodo_drawdoo::beside(b), Arc::new(NoServices), bell))
+            Ok(umodo_thin::run("drawdoo", move || umodo_drawdoo::beside(b), Arc::new(NoServices), bell))
         };
-        q.shell.install(umodo_drawdoo::app().manifest(), Arc::new(start));
+        q.shell.install(umodo_thin::whole(umodo_drawdoo::app().manifest()), Arc::new(start));
         // It runs from the start, as in Umodo, without a window of its own.
         q.shell.apps.say("drawdoo", ToApp::Event { name: "begin".into(), with: Value::Null });
         let mut f = Free { q, to, folder };
@@ -244,7 +245,7 @@ fn the_cheat_sheet_is_umodos_own() {
     f.until(|f| f.q.shell.windows.iter().any(|w| w.popup));
     let sheet = f.q.shell.windows.iter().find(|w| w.popup).expect("it is open").id;
     f.q.win = sheet;
-    let size = f.q.shell.sizes.get(&sheet).copied().unwrap_or(egui::vec2(560.0, 440.0));
+    let size = f.q.shell.sizes.get(&sheet).copied().unwrap_or(umodo_sdk::emath::vec2(560.0, 440.0));
     f.q.size(size.x, size.y);
     for what in ["Cheat Sheet", "Search", "A rectangle", "Draws by hand", "An arrow", "A picture of the screen"] {
         assert!(f.q.says(what), "{what}");

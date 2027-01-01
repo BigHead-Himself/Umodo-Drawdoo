@@ -3,8 +3,7 @@
 use draw_core::file::Open;
 use serde_json::json;
 use std::path::Path;
-use umodo_shell::quiet::Quiet;
-use umodo_try::{World, rest, run, until};
+use umodo_try::{Quiet, World, rest, run, until};
 
 fn toast(q: &Quiet, part: &str) -> bool {
     q.shell.toasts.iter().any(|t| t.text.contains(part))

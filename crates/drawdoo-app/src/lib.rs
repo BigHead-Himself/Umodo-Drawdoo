@@ -10,10 +10,9 @@ pub mod show;
 use crate::board::{Board, bar};
 use crate::free::Free;
 use drawdoo_edit::describe;
+use drawdoo_edit::editor::{RenameTarget, Ui as Open};
+use drawdoo_edit::geom::v;
 use drawdoo_edit::store::{Store, why_other};
-use egui::{Sense, Ui, pos2};
-use metalcore::Field;
-use metalcore::pop::{Ended, Pop};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -21,14 +20,21 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use umodo_explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
-use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, Taken, View};
+use umodo_sdk::explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
+use umodo_sdk::node::Scroll;
+use umodo_sdk::parts::pop::Ended;
+use umodo_sdk::parts::{self, Field, Pop};
+use umodo_sdk::run::{App, View};
+use umodo_sdk::ui::Ui;
+use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, Taken};
 
 pub struct Drawdoo {
     ex: Explores,
     list: Shared,
+    /// What is in it.
+    all: Vec<Item>,
     /// Reading the folders, in the background.
     reading: Option<Receiver<Vec<Item>>>,
     read: Option<Instant>,
@@ -43,6 +49,8 @@ pub struct Drawdoo {
     naming: Option<(Area, String, String, bool)>,
     /// A board has the keyboard, not the list of drawdoos.
     drawing: bool,
+    /// How often a text field has come up on a board: each time it is another one.
+    fields: u64,
     free: Free,
     /// When that was started.
     began: Option<Instant>,
@@ -106,14 +114,13 @@ fn drawdoo() -> Drawdoo {
     let l: Shared = Rc::new(RefCell::new(list()));
     let shared = l.clone();
     Drawdoo {
-        ex: Explores::new(&["explore"], move |_, shelf, pics| {
-            let mut e = Explorer::new(Box::new(shared.clone()), shelf, pics);
-            e.new = Some(("New drawdoo".into(), "In a space of its own".into()));
-            e.nothing = ("Nothing drawn yet".into(), "A new drawdoo starts with one click.".into());
+        ex: Explores::new(&["explore"], seeks(), move |_| {
+            let mut e = Explorer::new(&shared).nothing("Nothing drawn yet", "A new drawdoo starts with one click.").with_new("New drawdoo", "In a space of its own");
             e.actions = vec![Action::new("rename-space", "folder-pen", "Rename its space", "").about("The folder that it is in, with everything else there")];
             e
         }),
         list: l,
+        all: vec![],
         reading: None,
         read: None,
         boards: BTreeMap::new(),
@@ -123,6 +130,7 @@ fn drawdoo() -> Drawdoo {
         tried: None,
         naming: None,
         drawing: false,
+        fields: 0,
         free: Free::default(),
         began: None,
     }
@@ -141,9 +149,8 @@ impl Drawdoo {
     fn look(&mut self, ui: &Ui, cx: &Cx) {
         if let Some(l) = self.reading.as_ref().and_then(|r| r.try_recv().ok()) {
             self.reading = None;
-            if self.list.borrow().items().iter().map(|i| (&i.id, &i.infos)).ne(l.iter().map(|i| (&i.id, &i.infos))) {
-                self.list.borrow_mut().set(l);
-            }
+            self.all.clone_from(&l);
+            self.list.borrow_mut().set(l);
         }
         if self.reading.is_none() && self.read.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
             self.read = Some(Instant::now());
@@ -161,39 +168,30 @@ impl Drawdoo {
     fn board(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
         let a = v.area;
         let Some(b) = self.boards.get_mut(&a) else {
-            metalcore::show::nothing(ui, "triangle-alert", "It can't be opened", "The file is gone, or it isn't a drawdoo.");
-            return;
+            return parts::show::nothing(ui, "triangle-alert", "It can't be opened", "The file is gone, or it isn't a drawdoo.");
         };
-        let room = ui.available_rect_before_wrap();
-        let r = ui.allocate_rect(room, Sense::click_and_drag());
         if v.focus {
             self.last = Some(a);
         }
-        b.at(room);
-        if ui.input(|i| i.pointer.any_pressed()) && r.contains_pointer() {
-            // Whatever was being typed elsewhere is done.
-            ui.memory_mut(|m| if let Some(f) = m.focused() { m.surrender_focus(f) });
-        }
-        let typing = metalcore::is_writing(ui.ctx());
-        if v.focus && !typing { b.input(ui, &r, true, false) } else {
-            b.leave();
-            b.input(ui, &r, false, typing);
-        }
-        for f in ui.input(|i| i.raw.dropped_files.clone()) {
-            if r.contains_pointer() && f.path().is_file() {
-                b.add_file(f.path());
-            }
-        }
-        if let Some(l) = cx.dropped(&r, &["files", "items"]) {
-            l.items.iter().map(Path::new).filter(|p| p.is_file()).for_each(|p| b.add_file(p));
+        b.at(ui.available_size());
+        let r = parts::board::board(ui, "board");
+        b.input(r.input());
+        if let Some(l) = r.takes(&["files", "items"]) {
+            l.items.iter().map(Path::new).filter(|p| p.is_file()).for_each(|p| b.add_file(cx, p));
         }
         b.effects(cx, a);
-        if b.travel(ui.input(|i| i.stable_dt)) {
+        let now = Instant::now();
+        let dt = b.moved.replace(now).map_or(1.0 / 60.0, |t| (now - t).as_secs_f32());
+        if b.travel(dt) {
             ui.ctx().request_repaint();
+        } else {
+            b.moved = None;
         }
         b.look_under(show::BOARD);
-        b.show(ui);
-        if b.ed.is_changing() && !ui.input(|i| i.pointer.any_down()) && !typing {
+        r.wants(parts::board::Board::default().keys(b.keys()).grabs(b.ed.busy()));
+        let r = r.on_hover_cursor(b.cursor());
+        r.fill(|ui| b.show(ui));
+        if b.ed.is_changing() && b.down.is_none() && b.holds.is_none() {
             b.ed.settle();
         }
         if let Some(d) = b.due() {
@@ -207,6 +205,36 @@ impl Drawdoo {
             b.said = title.clone();
             cx.title(a, title, "pencil");
             cx.changed(a);
+        }
+        self.write(ui, cx, a);
+    }
+
+    /// Where a name or a comment is typed.
+    fn write(&mut self, ui: &mut Ui, cx: &mut Cx, a: Area) {
+        let Some(b) = self.boards.get_mut(&a) else { return };
+        let Open::Text(f) = &b.ed.ui else {
+            b.writing = None;
+            return;
+        };
+        let many = matches!(f.target, RenameTarget::Comment(_));
+        let (title, at) = (f.title.clone(), b.pos(v(f.rect[0], f.rect[1])));
+        let mut s = b.writing.take().unwrap_or_else(|| {
+            self.fields += 1;
+            f.line.text.clone()
+        });
+        let p = Pop::long(("write", a, self.fields), if many { "message-square" } else { "type" }, title).at(at.x, at.y).wide(300.0).show(ui.ctx(), |ui| {
+            let w = ui.available_width();
+            let f = Field::new(&mut s).wide(w).first();
+            if many { f.lines(3).enter_ends().show(ui).entered } else { f.show(ui).entered }
+        });
+        match p.ended {
+            Some(Ended::Left) => b.ed.written_as(None),
+            None if !p.inner => b.writing = Some(s),
+            _ => b.ed.written_as(Some(&s)),
+        }
+        b.effects(cx, a);
+        if b.writing.is_none() {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -234,28 +262,23 @@ impl Drawdoo {
         self.free.tell(free::cmd::RENAMED);
         // The list has it at once. The folders are read again all the same.
         let folder = path.parent().unwrap_or(Path::new(""));
-        let mut l = self.list.borrow().items().to_vec();
-        for i in &mut l {
+        for i in &mut self.all {
             let p = PathBuf::from(&i.id);
             let to = if space && p.parent() == Some(&from) { folder.join(p.file_name().unwrap_or_default()) } else if !space && p == was { path.clone() } else { continue };
             if space { *i = i.clone().info("space", json!(now)) } else { i.title.clone_from(&now) }
             i.id = to.to_string_lossy().into();
             *i = i.clone().picture(i.id.clone());
         }
-        self.list.borrow_mut().set(l);
+        self.list.borrow_mut().set(self.all.clone());
         (self.read, self.reading) = (None, None);
-        if let Some(e) = self.ex.get(area) {
-            e.again();
-            e.pick(&path.to_string_lossy());
-        }
+        self.ex.pick(area, &path.to_string_lossy());
     }
 
     /// Where the name of a space is typed.
     fn name_space(&mut self, ui: &mut Ui, cx: &mut Cx, area: Area) {
         let Some((_, id, mut s, mut fresh)) = self.naming.take_if(|n| n.0 == area) else { return };
         let mut entered = false;
-        let at = ui.max_rect();
-        let p = Pop::long(("space-name", area), "folder-pen", "Rename the Space").at(pos2((at.center().x - 150.0).max(6.0), at.center().y - 50.0)).wide(300.0).confirm(Some("Rename")).show(ui.ctx(), |ui| {
+        let p = Pop::long(("space-name", area), "folder-pen", "Rename the Space").wide(300.0).confirm(Some("Rename")).show(ui.ctx(), |ui| {
             let w = ui.available_width();
             let f = Field::new(&mut s).faint("Name").wide(w).focus(fresh).show(ui);
             fresh &= !f.has_focus();
@@ -289,9 +312,8 @@ impl Drawdoo {
 
 impl App for Drawdoo {
     fn manifest(&self) -> Manifest {
-        let mut sections = umodo_explore::sections();
         let s = |n: &str, t: &str, i: &str, a: &str| Section::new(n, t, i, a);
-        sections.extend([
+        let sections = vec![
             s("draw", "Draw", "pencil", "What is drawn where nothing is under the pointer"),
             s("points", "Select", "square-dashed", "Points, and the circle that acts on them"),
             s("edit", "Edit", "scissors", "What is done with what is selected"),
@@ -306,7 +328,7 @@ impl App for Drawdoo {
             s("new-objects", "New Objects", "sparkles", "Where they take their settings from"),
             s("recordings", "Recordings", "circle-dot", "What of Drawdoo and Mindoo shows in recordings of the screen, in snips, and in the magnifier"),
             s("pointer", "Pointer", "crosshair", "What is under it"),
-        ]);
+        ];
         let c = |name: &str, title: &str, icon: &str, keys: &[&str]| Command::new(name, title, icon, keys).group("Drawdoo");
         let mut commands = acts::commands();
         commands.extend([
@@ -325,13 +347,11 @@ impl App for Drawdoo {
             c("free-help", "Free mode: its cheat sheet", "keyboard", &[]).about("Esc+Alt, while free mode is on"),
             c("snip", "Snip", "crop", &["LWin+RMouse"]).everywhere().about("Cuts a piece out of the screen, and leaves it there"),
         ]);
-        commands.extend(umodo_explore::commands(&["explore"]));
         // What the board does itself with its keys. A button that has one of them shows it too.
         let own = acts::ACTS.iter().filter(|a| a.keys.is_empty() && !a.hot.is_empty()).map(|a| (a.group, a.key(), a.title, a.about));
         let takes = drawdoo_edit::keys::TAKEN.iter().map(|t| (t.group, t.keys, t.does, t.about, if t.free { "over-screen" } else { "board" })).chain(own.map(|(g, k, d, a)| (g, k, d, a, "board")));
         let takes = takes.map(|(g, k, d, a, area)| Taken { group: g.into(), keys: k.into(), does: d.into(), about: a.into(), area: area.into() }).collect();
-        let mut contexts = umodo_explore::contexts();
-        contexts.extend([
+        let contexts = vec![
             Context::new("drawdoo:on", "Free mode is on", ""),
             Context::new("drawdoo:over-screen", "What is used belongs to free mode", "A panel over the screen, or the cheat sheet there"),
             Context::new("drawdoo:mode", "How Drawdoo draws", "Its value is board or free"),
@@ -341,8 +361,8 @@ impl App for Drawdoo {
             Context::new("drawdoo:circle", "The circle is on", ""),
             Context::new("drawdoo:selected", "Points are selected", "Its value is how many"),
             Context::new("drawdoo:snipping", "A snip is being cut out", ""),
-        ]);
-        let mut explore = umodo_explore::area("explore", "Explore", "pencil", "Everything that was drawn", &[], &[]).up();
+        ];
+        let mut explore = umodo_sdk::explore::area("explore", "Explore", "pencil", "Everything that was drawn", &[], &[]).up();
         for p in explore.panels.iter_mut().filter(|p| p.edge == Edge::Left) {
             *p = std::mem::take(p).closed();
         }
@@ -388,7 +408,6 @@ impl App for Drawdoo {
         if free::there() && on(json!({"name": "free-ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"})) {
             self.ready = Some(Instant::now() + Duration::from_secs(10));
         }
-        self.ex.shelve(of("stuff").map(|s| s.join("assets/seeks/drawdoo")).as_deref(), seeks());
         self.free.listen(cx);
     }
 
@@ -408,12 +427,7 @@ impl App for Drawdoo {
             }
             return;
         }
-        self.ex.open(a, kind, state);
-        if let Some(s) = state["seek"].as_str()
-            && let (Some(e), Some(s)) = (self.ex.get(a), seeks().into_iter().find(|x| x.name == s))
-        {
-            e.take(&s);
-        }
+        self.ex.open(cx, a, kind);
     }
 
     fn close(&mut self, cx: &mut Cx, a: Area) {
@@ -431,7 +445,7 @@ impl App for Drawdoo {
         if self.free.area == Some(a) {
             return json!({ "free": true });
         }
-        self.boards.get(&a).map_or_else(|| self.ex.save(a), Board::state)
+        self.boards.get(&a).map_or(Value::Null, Board::state)
     }
 
     fn beat(&mut self, cx: &mut Cx) -> Option<f64> {
@@ -514,9 +528,7 @@ impl App for Drawdoo {
     fn view(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
         let a = v.area;
         if v.kind == "recordings" {
-            // The bars can be seen as long as there is more than fits.
-            ui.spacing_mut().scroll.dormant_handle_opacity = 0.7;
-            egui::ScrollArea::both().id_salt("recordings").auto_shrink([false, false]).show(ui, recordings::show);
+            ui.hold("recordings", Scroll::default().both(true), recordings::show);
             return;
         }
         if v.is_main() && v.focus {
@@ -526,8 +538,8 @@ impl App for Drawdoo {
             return if v.is_main() { self.board(ui, cx, v) } else { self.panel(ui, cx, a, v.section()) };
         }
         self.look(ui, cx);
-        self.ex.view(ui, cx, v);
-        for (area, d) in self.ex.did(cx) {
+        self.ex.view(ui, v);
+        for (area, d) in self.ex.did() {
             match d {
                 Did::Open(i, how) => cx.open("board", how, Some(area), json!({"path": i.id})),
                 Did::Act(n, _) if n == "new" => self.new_board(cx, Some(area), None),
@@ -600,7 +612,7 @@ impl App for Drawdoo {
                 if over && !self.free.borrow(&mut self.boards) {
                     return true;
                 }
-                let Some(b) = at.and_then(|a| self.boards.get_mut(&a)) else { return self.ex.run(cx, r) };
+                let Some(b) = at.and_then(|a| self.boards.get_mut(&a)) else { return false };
                 b.ed.act(n);
                 // Free mode does what that wants itself.
                 if !over {
@@ -608,7 +620,7 @@ impl App for Drawdoo {
                 }
                 self.free.give_back(&mut self.boards);
             }
-            _ => return self.ex.run(cx, r),
+            _ => return false,
         }
         true
     }

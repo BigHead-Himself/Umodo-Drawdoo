@@ -1,20 +1,22 @@
 //! The board: Drawdoo's editor on a surface that can be moved and zoomed. What is drawn is measured in its own units; the
 //! editor's zones, marks and menus keep their size on the screen, whatever the zoom is.
 
-use draw_core::paint::Place;
+use draw_core::place::Place;
 use drawdoo_edit::editor::{Btn, Config, Dialog, Editor, Effect, Input, Ui as Open, vk};
 use drawdoo_edit::geom::{V, v};
 use drawdoo_edit::lend::Loan;
-use drawdoo_edit::model::{On, Space};
+use drawdoo_edit::model::{Id, Object, On, Space};
 use drawdoo_edit::readout::ColorFormat;
 use drawdoo_edit::store::{Store, why_other};
 pub use drawdoo_edit::tools::{Click, Ends, Tools};
-use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use umodo_sdk::{Area, Cx, How, Reading, TipsBar};
+use umodo_sdk::emath::{Pos2, Vec2, pos2, vec2};
+use umodo_sdk::parts::board::Words;
+use umodo_sdk::{Area, Cx, Held, How, Input as Done, Reading, TipsBar};
 
 pub struct Board {
     pub ed: Editor,
@@ -23,60 +25,70 @@ pub struct Board {
     pub middle: V,
     pub zoom: f64,
     goal: Option<(V, f64)>,
-    pub room: Rect,
+    /// How much room there is. Everything is measured from its upper left corner.
+    pub room: Vec2,
     /// Everything is to be seen as soon as the room is known.
     fit: bool,
     first: i64,
     born: Instant,
     save_at: Option<Instant>,
-    mods: Modifiers,
+    held: Held,
     /// Keys that a panel holds down as long as the button is.
     with_button: Vec<u16>,
-    down: Option<PointerButton>,
+    pub down: Option<Btn>,
     pan: Option<(Pos2, bool)>,
-    pub pictures: HashMap<String, Option<TextureHandle>>,
+    /// The objects as the core is told of them, and how they were then.
+    pub said_as: HashMap<Id, (Object, Words)>,
     /// What the clipboard had when objects were copied.
     copied: Option<String>,
     pub said: String,
     /// The next click takes a color from the board: for the inside, or for the line.
     pub pick: Option<bool>,
-    /// The pointer is on the board.
+    /// The pointer is on the board, and where it is there.
     pub over: bool,
+    mouse: Pos2,
+    /// What is typed into the text field that is open, which comes with a number of its own.
+    pub writing: Option<String>,
+    /// A control of this panel is held.
+    pub holds: Option<String>,
+    /// When the view was on its way last.
+    pub moved: Option<Instant>,
 }
 
 const FAR: [f64; 4] = [-1e7, -1e7, 1e7, 1e7];
 pub const ZOOMS: (f64, f64) = (0.05, 32.0);
 
-fn code(k: Key) -> Option<u16> {
-    let n = k.name().as_bytes();
-    Some(match k {
-        Key::Escape => vk::ESC,
-        Key::Tab => vk::TAB,
-        Key::Backspace => vk::BACK,
-        Key::Enter => vk::ENTER,
-        Key::Space => vk::SPACE,
-        Key::Insert => vk::INSERT,
-        Key::Delete => vk::DELETE,
-        Key::Home => vk::HOME,
-        Key::End => vk::END,
-        Key::ArrowLeft => vk::LEFT,
-        Key::ArrowRight => vk::RIGHT,
-        Key::ArrowUp => vk::UP,
-        Key::ArrowDown => vk::DOWN,
-        Key::Backtick => vk::OEM3,
-        Key::F1 => vk::F1,
-        Key::F2 => vk::F2,
-        Key::F3 => vk::F3,
-        Key::F5 => vk::F5,
-        _ if n.len() == 1 && n[0].is_ascii_alphanumeric() => n[0].to_ascii_uppercase() as u16,
-        _ => return None,
-    })
+/// The keys that the editor knows, by their names. Letters and numbers are called what they are.
+const KEYS: [(&str, u16); 18] = [
+    ("Escape", vk::ESC),
+    ("Tab", vk::TAB),
+    ("Backspace", vk::BACK),
+    ("Enter", vk::ENTER),
+    ("Space", vk::SPACE),
+    ("Insert", vk::INSERT),
+    ("Delete", vk::DELETE),
+    ("Home", vk::HOME),
+    ("End", vk::END),
+    ("Left", vk::LEFT),
+    ("Right", vk::RIGHT),
+    ("Up", vk::UP),
+    ("Down", vk::DOWN),
+    ("Backtick", vk::OEM3),
+    ("F1", vk::F1),
+    ("F2", vk::F2),
+    ("F3", vk::F3),
+    ("F5", vk::F5),
+];
+
+fn code(key: &str) -> Option<u16> {
+    let n = key.as_bytes();
+    KEYS.iter().find(|k| k.0 == key).map(|k| k.1).or((n.len() == 1 && n[0].is_ascii_alphanumeric()).then(|| n[0].to_ascii_uppercase() as u16))
 }
 
 /// Whether the editor knows this key, with what is held.
-fn known(k: u16, m: Modifiers) -> bool {
+fn known(k: u16, m: Held) -> bool {
     let c = char::from_u32(k as u32).unwrap_or(' ');
-    if m.command || m.ctrl {
+    if m.ctrl {
         return "ACVFSDZY".contains(c);
     }
     if m.alt {
@@ -87,6 +99,21 @@ fn known(k: u16, m: Modifiers) -> bool {
     }
     k < 0x30 || k >= 0x70 || "AQXZDSCFGMNRETVYH1234".contains(c)
 }
+
+/// All keys that it knows, as a board says them. 4 alone comes first: it has a panel here, as long as nothing else is going on.
+static ALL: LazyLock<String> = LazyLock::new(|| {
+    let names = KEYS.iter().map(|k| k.0.to_string()).chain(('A'..='Z').chain('0'..='9').map(String::from));
+    let mut all = vec!["4".to_string()];
+    for name in names {
+        for n in 0..8 {
+            let m = Held { ctrl: n & 1 != 0, shift: n & 2 != 0, alt: n & 4 != 0 };
+            if code(&name).is_some_and(|k| known(k, m)) && (n > 0 || name != "4") {
+                all.push(format!("{}{}{}{name}", if m.ctrl { "Ctrl+" } else { "" }, if m.alt { "Alt+" } else { "" }, if m.shift { "Shift+" } else { "" }));
+            }
+        }
+    }
+    all.join(" ")
+});
 
 fn space() -> Space {
     Space { on: On::Canvas, ..Default::default() }
@@ -141,20 +168,24 @@ impl Board {
             middle: v(x, y),
             zoom,
             goal: None,
-            room: Rect::NOTHING,
+            room: Vec2::ZERO,
             fit: at.is_none(),
             first: now,
             born: Instant::now(),
             save_at: None,
-            mods: Modifiers::NONE,
+            held: Held::default(),
             with_button: vec![],
             down: None,
             pan: None,
-            pictures: HashMap::new(),
+            said_as: HashMap::new(),
             copied: None,
             said: String::new(),
             pick: None,
             over: false,
+            mouse: Pos2::ZERO,
+            writing: None,
+            holds: None,
+            moved: None,
         })
     }
 
@@ -178,12 +209,21 @@ impl Board {
     }
 
     pub fn place(&self) -> Place {
-        Place { at: self.middle, to: self.room.center(), zoom: self.zoom }
+        Place { at: self.middle, to: v(self.room.x as f64 / 2.0, self.room.y as f64 / 2.0), zoom: self.zoom }
+    }
+
+    /// Where a place on the board is in the drawdoo.
+    pub fn back(&self, p: Pos2) -> V {
+        self.place().back(v(p.x as f64, p.y as f64))
+    }
+    /// And the other way around.
+    pub fn pos(&self, p: V) -> Pos2 {
+        let q = self.place().pos(p);
+        pos2(q.x as f32, q.y as f32)
     }
 
     pub fn seen(&self) -> [f64; 4] {
-        let p = self.place();
-        let (a, b) = (p.back(self.room.min), p.back(self.room.max));
+        let (a, b) = (self.back(Pos2::ZERO), self.back(self.room.to_pos2()));
         [a.x, a.y, b.x, b.y]
     }
 
@@ -192,9 +232,9 @@ impl Board {
     }
 
     /// The board has this room now.
-    pub fn at(&mut self, room: Rect) {
+    pub fn at(&mut self, room: Vec2) {
         self.room = room;
-        if self.fit && room.width() > 40.0 {
+        if self.fit && room.x > 40.0 {
             self.fit = false;
             self.show_all(true);
         }
@@ -213,7 +253,8 @@ impl Board {
     pub fn show_all(&mut self, now: bool) {
         let to = match draw_core::shape::bounds(self.ed.doc.objects.iter()) {
             Some(b) => {
-                let p = Place::fit(b, self.room.shrink(48.0), 2.0);
+                let (w, h) = (self.room.x as f64, self.room.y as f64);
+                let p = Place::fit(b, [48.0, 48.0, (w - 48.0).max(64.0), (h - 48.0).max(64.0)], 2.0);
                 (p.at, p.zoom)
             }
             None => (v(0.0, 0.0), 1.0),
@@ -246,155 +287,115 @@ impl Board {
     }
 
     /// The keys that are held, as the editor wants to know them.
-    fn hold(&mut self, m: Modifiers) {
-        for (now, was, k) in [(m.ctrl, self.mods.ctrl, vk::LCTRL), (m.shift, self.mods.shift, vk::LSHIFT), (m.alt, self.mods.alt, vk::LALT)] {
+    fn hold(&mut self, m: Held) {
+        for (now, was, k) in [(m.ctrl, self.held.ctrl, vk::LCTRL), (m.shift, self.held.shift, vk::LSHIFT), (m.alt, self.held.alt, vk::LALT)] {
             if now != was {
                 self.key(k, now);
             }
         }
-        self.mods = m;
+        self.held = m;
     }
 
-    /// Everything that is held is let go: the board isn't what the keys are for anymore.
-    pub fn leave(&mut self) {
-        self.hold(Modifiers::NONE);
-        for k in [vk::SPACE, vk::TAB, vk::OEM3, vk::F1, vk::F2, vk::F3, vk::V] {
-            if self.ed.is_held(k) {
-                self.key(k, false);
-            }
+    /// Nothing is going on, and nothing is open.
+    fn is_quiet(&self) -> bool {
+        !self.ed.busy() && matches!(self.ed.ui, Open::None) && self.ed.batch.is_none()
+    }
+
+    /// The keys that the board wants now.
+    pub fn keys(&self) -> &'static str {
+        if self.ed.menu_open() || self.ed.wants_text() {
+            return "*";
         }
+        let panel = self.is_quiet() && !self.ed.is_held(vk::SPACE) && !self.ed.is_held(vk::TAB);
+        if panel { &ALL[2..] } else { &ALL }
     }
 
-    /// What was done on the board since the last frame.
-    pub fn input(&mut self, ui: &mut Ui, r: &Response, focus: bool, typing: bool) {
-        // It moves itself with the right button, which also opens the menu of what is under it and ends what is being drawn.
-        metalcore::pan::mine(ui, r.rect);
-        let over = r.contains_pointer();
-        self.over = over;
-        let events = ui.input(|i| i.events.clone());
-        let mut took = vec![];
-        for (n, e) in events.iter().enumerate() {
-            match e {
-                Event::PointerMoved(p) => {
-                    if let Some((from, moved)) = &mut self.pan {
-                        if *moved || from.distance(*p) > 5.0 {
-                            if !*moved {
-                                *moved = true;
-                                self.ed.end(false);
-                                self.ed.toast = None;
-                            }
-                            let d = *p - *from;
-                            self.pan = Some((*p, true));
-                            self.goal = None;
-                            self.middle = self.middle - v(d.x as f64, d.y as f64) * (1.0 / self.zoom);
-                            let s = self.seen();
-                            self.ed.set_screen(s, s, 1.0 / self.zoom);
-                            continue;
-                        }
-                    }
-                    if over || self.down.is_some() || self.ed.busy() {
-                        let q = self.place().back(*p);
-                        self.send(Input::Move { x: q.x, y: q.y });
-                    }
+    /// What was done on the board since the last time. It moves itself with the right button, which also opens the menu of what is
+    /// under it and ends what is being drawn.
+    pub fn input(&mut self, all: Vec<Done>) {
+        let at = |p: [f32; 2]| pos2(p[0], p[1]);
+        for i in all {
+            match i {
+                Done::Move(p) => {
+                    self.over = true;
+                    self.go(at(p));
                 }
-                Event::PointerButton { pos, button, pressed, modifiers } => {
-                    if *pressed && !over || !*pressed && self.down != Some(*button) {
-                        continue;
-                    }
-                    self.hold(*modifiers);
-                    let q = self.place().back(*pos);
+                Done::Gone => self.over = false,
+                Done::Button { at: p, button, down, held } => {
+                    self.over = true;
+                    self.mouse = at(p);
+                    self.hold(held);
+                    let q = self.back(self.mouse);
                     if q.dist(self.ed.cursor) > 1e-6 && !self.ed.busy() {
                         self.send(Input::Move { x: q.x, y: q.y });
                     }
-                    self.press(*button, *pressed, *pos);
+                    let b = match button.as_str() {
+                        "left" => Btn::L,
+                        "right" => Btn::R,
+                        "middle" => Btn::M,
+                        "back" => Btn::X1,
+                        "forward" => Btn::X2,
+                        _ => continue,
+                    };
+                    self.press(b, down, self.mouse);
                 }
-                Event::MouseWheel { unit, delta, modifiers, .. } if over => {
-                    let notches = match unit {
-                        MouseWheelUnit::Line => delta.y,
-                        MouseWheelUnit::Page => delta.y * 10.0,
-                        MouseWheelUnit::Point => delta.y / 40.0,
-                    } as f64;
-                    self.wheel(ui, notches, *modifiers, *delta);
-                }
-                Event::Key { key, pressed, modifiers, .. } if focus && !typing => {
-                    let Some(k) = code(*key) else { continue };
-                    if !*pressed && !self.ed.is_held(k) {
-                        continue;
+                Done::Wheel(by, held) => self.wheel(by[1] as f64 / 40.0, held, vec2(by[0] / 40.0, by[1] / 40.0)),
+                Done::Pinch(k) => self.zoom_at(k as f64),
+                Done::Key { key, down, held } => {
+                    let Some(k) = code(&key) else { continue };
+                    if down || self.ed.is_held(k) {
+                        self.hold(held);
+                        self.key(k, down);
                     }
-                    let quiet = !self.ed.busy() && matches!(self.ed.ui, Open::None) && self.ed.batch.is_none();
-                    // These two have a panel here.
-                    let panel = quiet && *pressed && k == vk::K4 && modifiers.is_none() && !self.ed.is_held(vk::SPACE) && !self.ed.is_held(vk::TAB);
-                    if panel || *pressed && !known(k, *modifiers) && !self.ed.wants_text() && !self.ed.menu_open() {
-                        continue;
-                    }
-                    self.hold(*modifiers);
-                    self.key(k, *pressed);
-                    took.push(n);
                 }
-                Event::Text(t) if focus && !typing && self.ed.wants_text() => {
-                    t.chars().for_each(|c| self.send(Input::Char(c)));
-                    took.push(n);
-                }
-                Event::Copy | Event::Cut if focus && !typing && self.ed.wants_text() => {
-                    if let Some(s) = self.ed.picked_text(matches!(e, Event::Cut)) {
-                        ui.ctx().copy_text(s);
-                    }
-                    took.push(n);
-                }
-                Event::Paste(s) if focus && !typing && self.ed.wants_text() => {
-                    self.ed.put_text(s);
-                    took.push(n);
-                }
-                Event::Copy | Event::Cut if focus && !typing => {
+                Done::Held(h) => self.hold(h),
+                Done::Text(t) if self.ed.wants_text() => t.chars().for_each(|c| self.send(Input::Char(c))),
+                Done::Copy | Done::Cut => {
                     self.ed.act("copy");
-                    if matches!(e, Event::Cut) {
+                    if i == Done::Cut {
                         self.ed.act("delete");
                     }
-                    took.push(n);
                 }
-                Event::Paste(_) if focus && !typing => {
-                    self.ed.act("paste");
-                    took.push(n);
-                }
-                _ => {}
+                Done::Paste(_) => drop(self.ed.act("paste")),
+                _ => (),
             }
-        }
-        if !took.is_empty() {
-            ui.input_mut(|i| {
-                let mut n = 0;
-                i.events.retain(|_| {
-                    n += 1;
-                    !took.contains(&(n - 1))
-                });
-            });
-        }
-        if focus && !typing {
-            let m = ui.input(|i| i.modifiers);
-            self.hold(m);
-        }
-        if over {
-            // The wheel belongs to the board.
-            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
-        }
-        let pinch = ui.input(|i| i.zoom_delta());
-        if over && pinch != 1.0 && !ui.input(|i| i.modifiers.command) {
-            self.zoom_at(ui, pinch as f64);
         }
     }
 
-    fn zoom_at(&mut self, ui: &Ui, k: f64) {
-        let Some(m) = ui.input(|i| i.pointer.latest_pos()) else { return };
-        let at = self.place().back(m);
+    fn go(&mut self, p: Pos2) {
+        self.mouse = p;
+        if let Some((from, moved)) = &mut self.pan
+            && (*moved || from.distance(p) > 5.0)
+        {
+            if !*moved {
+                *moved = true;
+                self.ed.end(false);
+                self.ed.toast = None;
+            }
+            let d = p - *from;
+            self.pan = Some((p, true));
+            self.goal = None;
+            self.middle = self.middle - v(d.x as f64, d.y as f64) * (1.0 / self.zoom);
+            let s = self.seen();
+            self.ed.set_screen(s, s, 1.0 / self.zoom);
+            return;
+        }
+        let q = self.back(p);
+        self.send(Input::Move { x: q.x, y: q.y });
+    }
+
+    fn zoom_at(&mut self, k: f64) {
+        let at = self.back(self.mouse);
         self.goal = None;
         self.zoom = (self.zoom * k).clamp(ZOOMS.0, ZOOMS.1);
-        let d = m - self.room.center();
+        let d = self.mouse.to_vec2() - self.room / 2.0;
         self.middle = at - v(d.x as f64, d.y as f64) * (1.0 / self.zoom);
         let s = self.seen();
         self.ed.set_screen(s, s, 1.0 / self.zoom);
     }
 
     /// It zooms, unless something is being drawn or changed: then it does what the editor has for it.
-    fn wheel(&mut self, ui: &Ui, notches: f64, m: Modifiers, by: Vec2) {
+    fn wheel(&mut self, notches: f64, m: Held, by: Vec2) {
         let held = [vk::TAB, vk::V, vk::F2, vk::F3].iter().any(|k| self.ed.is_held(*k));
         if self.ed.busy() || self.ed.batch.is_some() || held || matches!(self.ed.ui, Open::Recent(_)) || self.ed.hot_grip().is_some() {
             self.hold(m);
@@ -405,41 +406,34 @@ impl Board {
             self.middle = self.middle - if m.alt { v(0.0, d) } else { v(d, 0.0) };
             return;
         }
-        self.zoom_at(ui, 1.18f64.powf(notches));
+        self.zoom_at(1.18f64.powf(notches));
     }
 
-    fn press(&mut self, b: PointerButton, down: bool, at: Pos2) {
-        let to = match b {
-            PointerButton::Primary => Btn::L,
-            PointerButton::Secondary => Btn::R,
-            PointerButton::Middle => Btn::M,
-            PointerButton::Extra1 => Btn::X1,
-            PointerButton::Extra2 => Btn::X2,
-        };
+    fn press(&mut self, b: Btn, down: bool, at: Pos2) {
         if !down {
             self.down = None;
             if self.pan.take().is_some_and(|p| p.1) {
                 return;
             }
             if self.with_button.is_empty() {
-                return self.send(Input::Button { b: to, down: false });
+                return self.send(Input::Button { b, down: false });
             }
             self.tools.press(&mut self.ed, &mut self.with_button, false);
             return;
         }
         if let Some(fill) = self.pick.take() {
-            if b == PointerButton::Primary {
+            if b == Btn::L {
                 Tools::take_color(&mut self.ed, fill);
             }
             return;
         }
         self.down = Some(b);
-        if b == PointerButton::Secondary && !self.ed.busy() && matches!(self.ed.ui, Open::None) {
+        let free = !self.ed.busy() && matches!(self.ed.ui, Open::None);
+        if b == Btn::R && free {
             self.pan = Some((at, false));
         }
-        let quiet = !self.ed.busy() && matches!(self.ed.ui, Open::None) && self.mods.is_none();
-        if b != PointerButton::Primary || !quiet {
-            return self.send(Input::Button { b: to, down });
+        if b != Btn::L || !free || self.held != Held::default() {
+            return self.send(Input::Button { b, down });
         }
         self.tools.press(&mut self.ed, &mut self.with_button, true);
     }
@@ -517,7 +511,7 @@ impl Board {
         }
         let at = std::env::temp_dir().join(format!("drawdoo-{}.png", std::process::id()));
         if cx.call("clip-picture", json!({"to": at})).is_ok_and(|v| v == json!(true)) {
-            self.add_file(&at);
+            self.add_file(cx, &at);
             let _ = std::fs::remove_file(&at);
         } else if !picture {
             self.ed.paste();
@@ -527,7 +521,7 @@ impl Board {
     }
 
     /// A picture or a drawdoo that was dropped onto the board.
-    pub fn add_file(&mut self, p: &Path) {
+    pub fn add_file(&mut self, cx: &Cx, p: &Path) {
         if p.extension().is_some_and(|e| e == "draw") {
             match Store::read(p) {
                 Ok(d) => drop(self.ed.import_objects(d.objects, &format!("the drawdoo {}", d.name))),
@@ -535,7 +529,7 @@ impl Board {
             }
             return;
         }
-        let size = image::ImageReader::open(p).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok());
+        let size = cx.call("picture-size", json!({"path": p})).ok().and_then(|s| serde_json::from_value::<(u32, u32)>(s).ok());
         let Some((w, h)) = size else { return self.ed.toast("It isn't a picture", 2000) };
         match self.store.add_picture(p, &self.ed.doc) {
             Ok(f) => drop(self.ed.add_picture(f, w, h, None, false)),

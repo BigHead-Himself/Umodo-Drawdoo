@@ -2,15 +2,18 @@
 
 use crate::acts::get;
 use crate::board::{Board, Click, Ends};
+use crate::show::{gray, ink};
 use crate::{Drawdoo, free, recordings};
 use drawdoo_edit::editor::panel::{Axis, Flag, Part, Side};
 use drawdoo_edit::editor::{Art, Dialog, Effect, Group, HSVA_MAX, WheelMode, vk};
 use drawdoo_edit::model::PicMode;
 use drawdoo_edit::readout::ColorFormat;
 use drawdoo_edit::stored::Make;
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use metalcore::{Btn, Choice, Drop, Field, Metal, Num, Setv, Slide, Tips, flow, icons, nest, pop, show, th, toggle};
-use umodo_sdk::{Area, Cx};
+use umodo_sdk::color::{Color, theme};
+use umodo_sdk::emath::{Rect, Vec2, vec2};
+use umodo_sdk::parts::{self, Btn, Choice, Drop, Num, Setv, Slide, nest, pop, show, toggle};
+use umodo_sdk::ui::{Response, Sense, Stroke, Ui, middle};
+use umodo_sdk::{Area, Cx, Load};
 
 const WHEEL: [(Option<WheelMode>, &str, u16); 7] = [
     (None, "Bend or roundness", 0),
@@ -36,12 +39,13 @@ fn buttons(ui: &mut Ui, names: &[&str], todo: &mut Vec<String>) {
 
 fn wrapped(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.gap(4.0, 4.0);
         f(ui);
     });
 }
 
 /// A slider for a value of the selected points.
+#[expect(clippy::too_many_arguments)]
 fn value(ui: &mut Ui, b: &mut Board, part: Part, icon: &str, title: &str, tip: &str, (from, to, step): (f64, f64, f64), unit: &str, ends: [&str; 2], todo: &mut Vec<String>) {
     let now = b.ed.value(part);
     ui.add_enabled_ui(now.is_some(), |ui| {
@@ -74,14 +78,13 @@ fn hex(c: [f64; 4]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn swatch(ui: &mut Ui, c: Color32, size: Vec2) -> egui::Response {
+fn swatch(ui: &mut Ui, c: Color, size: Vec2) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    let t = th(ui);
-    let p = ui.painter();
-    p.rect_filled(r, 4.0, Color32::from_gray(150));
-    p.rect_filled(Rect::from_min_max(r.min, r.center()), 0.0, Color32::from_gray(95));
-    p.rect_filled(Rect::from_min_max(r.center(), r.max), 0.0, Color32::from_gray(95));
-    p.rect(r, 4.0, c, Stroke::new(1.0, if resp.hovered() { t.c.border_strong } else { t.c.border }), StrokeKind::Inside);
+    let (t, p) = (theme(), ui.painter());
+    p.rect_filled(r, 4.0, gray(150));
+    p.rect_filled(Rect::from_min_max(r.min, middle(r)), 0.0, gray(95));
+    p.rect_filled(Rect::from_min_max(middle(r), r.max), 0.0, gray(95));
+    p.rect(r, 4.0, c, Stroke::new(1.0, t.c.border_strong));
     resp
 }
 
@@ -91,7 +94,7 @@ impl Drawdoo {
         let mut free: Vec<usize> = vec![];
         // It is beside free mode, over the screen.
         let lent = self.free.area == Some(a);
-        if lent && !self.free.has() {
+        if lent && !self.free.borrow(&mut self.boards) {
             return drop(ui.faint("Free mode doesn't answer"));
         }
         let state = if lent { Some(free::ACTIVE | free::VISIBLE) } else if name == "drawdoo" { self.free.state() } else { None };
@@ -110,7 +113,7 @@ impl Drawdoo {
             "magnifier" => magnifier(ui, b),
             "new-objects" => new_objects(ui, b, &mut todo),
             "recordings" => {
-                if let Some(c) = egui::ScrollArea::horizontal().id_salt("recordings").auto_shrink([false, true]).show(ui, recordings::show).inner {
+                if let Some(c) = parts::scroll_x(ui, "recordings", recordings::show) {
                     b.ed.capture = c;
                 }
             }
@@ -123,7 +126,13 @@ impl Drawdoo {
         if !lent {
             b.effects(cx, a);
         }
-        if b.ed.is_changing() && !ui.input(|i| i.pointer.any_down()) {
+        // One step, for as long as the mouse holds a control.
+        if ui.ctx().is_writing() {
+            b.holds = Some(name.into());
+        } else if b.holds.as_deref() == Some(name) {
+            b.holds = None;
+        }
+        if b.ed.is_changing() && b.holds.is_none() && b.down.is_none() {
             b.ed.settle();
         }
         for f in free {
@@ -308,7 +317,7 @@ fn color(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
         let k = t.fill as usize;
         let c = t.hsva;
         ui.horizontal(|ui| {
-            let shown = if t.picture { Color32::from_gray(128) } else { draw_core::paint::color(c) };
+            let shown = if t.picture { gray(128) } else { ink(c) };
             if !t.picture {
                 swatch(ui, shown, vec2(30.0, 20.0)).tip(hex(c));
             }
@@ -331,12 +340,12 @@ fn color(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
             let mut n = c;
             let mut kept = b.tools.kept[k][i];
             let most = t.most[i];
-            let scale: Vec<Color32> = if t.picture { vec![] } else {
+            let scale: Vec<Color> = if t.picture { vec![] } else {
                 (0..=12).map(|s| {
                     let mut x = [c[0], c[1], c[2], 100.0];
                     x[i] = HSVA_MAX[i] * s as f64 / 12.0;
                     if i == 0 { (x[1], x[2]) = (80.0, 90.0) }
-                    draw_core::paint::color(x)
+                    ink(x)
                 }).collect()
             };
             let step = if most <= 2.0 { 0.01 } else { 1.0 };
@@ -375,16 +384,8 @@ fn object(ui: &mut Ui, b: &mut Board, lent: bool, todo: &mut Vec<String>) {
         ui.faint("Select an object to see its settings.");
         return;
     };
-    let id = egui::Id::unique(("drawdoo-name", o.id));
-    let mut n = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| o.name.clone());
-    let f = Field::new(&mut n).icon("type").tip("Its name").show(ui);
-    if f.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, n.clone()));
-    } else {
-        if n != o.name && ui.data(|d| d.get_temp::<String>(id)).is_some() {
-            b.ed.rename(o.id, &n);
-        }
-        ui.data_mut(|d| d.remove::<String>(id));
+    if let Some(n) = parts::later(ui, ("name", o.id), &o.name, |f| f.icon("type").tip("Its name")) {
+        b.ed.rename(o.id, &n);
     }
     for (f, text, tip) in [
         (Flag::Proportions, "Keep the proportions", ""),
@@ -422,69 +423,67 @@ fn object(ui: &mut Ui, b: &mut Board, lent: bool, todo: &mut Vec<String>) {
     }
 }
 
+/// What the mouse carries from the list of objects.
+const LAYER: &str = "drawdoo-object";
+
 fn objects(ui: &mut Ui, b: &mut Board) {
-    let t = th(ui);
     let active = b.ed.active_object().map(|o| o.id);
-    let l: Vec<_> = b.ed.doc.objects.iter().enumerate().rev().map(|(n, o)| (n, o.id, o.name.clone(), o.color, o.picture.is_some(), o.parent.is_some(), o.comments.join("\n"), o.points.iter().any(|p| b.ed.selected().contains(&p.id)))).collect();
-    if l.is_empty() {
-        show::nothing(ui, "shapes", "Nothing drawn yet", "Press on the board: a line begins.");
-        return;
+    if b.ed.doc.objects.is_empty() {
+        return show::nothing(ui, "shapes", "Nothing drawn yet", "Press on the board: a line begins.");
     }
-    let mut rows = vec![];
-    let mut drop_at = None;
-    flow::scroll_y(ui, "objects", |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for (n, id, name, c, pic, child, comment, chosen) in &l {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), t.row()), Sense::click_and_drag());
-            rows.push((r, *n));
-            let p = ui.painter();
-            if *chosen || resp.hovered() {
-                p.rect_filled(r, 4.0, if Some(*id) == active { t.c.accent.gamma_multiply(0.28) } else if *chosen { t.c.accent.gamma_multiply(0.15) } else { t.c.row_hover });
-            }
-            let x = r.min.x + 6.0 + if *child { 14.0 } else { 0.0 };
-            if *pic { icons::paint(p, pos2(x + 6.0, r.center().y), "image", 13.0, t.c.text_2) } else { p.circle(pos2(x + 6.0, r.center().y), 5.0, draw_core::paint::color(*c), Stroke::new(1.0, t.c.border_strong)); }
-            let g = metalcore::draw::line(ui, name, t.font(), t.c.text, (r.max.x - x - 44.0).max(20.0));
-            metalcore::draw::put(ui.painter(), Rect::from_min_max(pos2(x + 18.0, r.min.y), r.max), g, t.c.text);
-            if !comment.is_empty() {
-                icons::paint(ui.painter(), pos2(r.max.x - 12.0, r.center().y), "message-square", 12.0, t.c.muted);
-            }
-            if resp.clicked() {
-                b.ed.choose(*id, ui.input(|i| i.modifiers.ctrl || i.modifiers.shift));
-            }
-            if resp.dragged() && let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
-                drop_at = Some((*id, at, false));
-            }
-            if resp.drag_stopped() && let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
-                drop_at = Some((*id, at, true));
-            }
-            pop::context_menu(&resp, |ui| {
-                if pop::menu_item(ui, "bring-to-front", "To the top", "").clicked() {
-                    b.ed.restack(*id, usize::MAX, None);
+    let all = b.ed.doc.objects.len();
+    let mut does: Option<Box<dyn FnOnce(&mut Board)>> = None;
+    parts::scroll_y(ui, "objects", |ui| {
+        ui.gap(0.0, 0.0);
+        for (n, o) in b.ed.doc.objects.iter().enumerate().rev() {
+            let id = o.id;
+            ui.push_id(id, |ui| {
+                let chosen = o.points.iter().any(|p| b.ed.selected().contains(&p.id));
+                let mut l = show::line(o.name.as_str()).on(Some(id) == active || chosen).drag();
+                l = if o.picture.is_some() { l.icon("image") } else { l.dot(ink(o.color)) };
+                if Some(id) == active && chosen {
+                    l = l.says("active");
                 }
-                if pop::menu_item(ui, "send-to-back", "To the bottom", "").clicked() {
-                    b.ed.restack(*id, 0, None);
+                let resp = if o.parent.is_some() { ui.indent("child", |ui| row(ui, l, o)).inner } else { row(ui, l, o) };
+                resp.carries(Load { kind: LAYER.into(), icon: "shapes".into(), text: o.name.clone(), items: vec![id.to_string()], ..Default::default() });
+                if resp.clicked() {
+                    let h = resp.held();
+                    does = Some(Box::new(move |b| b.ed.choose(id, h.ctrl || h.shift)));
                 }
-                pop::menu_line(ui);
-                if pop::menu_danger(ui, "trash-2", "Delete", "").clicked() {
-                    b.ed.remove(*id);
+                // The list goes from the top down, the layers from the bottom up.
+                if let Some(l) = resp.takes(&[LAYER])
+                    && let Some(from) = l.items.first().and_then(|i| i.parse().ok())
+                    && from != id
+                {
+                    does = Some(Box::new(move |b| b.ed.restack(from, n, None)));
                 }
+                pop::context_menu(&resp, |ui| {
+                    for (icon, text, to) in [("bring-to-front", "To the top", all), ("send-to-back", "To the bottom", 0)] {
+                        if pop::menu_item(ui, icon, text, "").clicked() {
+                            does = Some(Box::new(move |b| b.ed.restack(id, if to == 0 { 0 } else { usize::MAX }, None)));
+                        }
+                    }
+                    pop::menu_line(ui);
+                    if pop::menu_danger(ui, "trash-2", "Delete", "").clicked() {
+                        does = Some(Box::new(move |b| b.ed.remove(id)));
+                    }
+                });
+                resp.tip(if o.comments.is_empty() { "Click selects it. Drag it to another layer.".to_string() } else { o.comments.join("\n") });
             });
-            if !comment.is_empty() { resp.tip(comment) } else { resp.tip("Click selects it. Drag it to another layer.") };
         }
     });
-    if let Some((id, at, done)) = drop_at && let Some(k) = rows.iter().position(|r| at.y < r.0.center().y).or(Some(rows.len())) {
-        let y = rows.get(k).map_or_else(|| rows.last().map_or(0.0, |r| r.0.max.y), |r| r.0.min.y);
-        ui.painter().hline(rows[0].0.x_range(), y, Stroke::new(2.0, t.c.accent));
-        if done {
-            // The list goes from the top down, the layers from the bottom up.
-            let all = rows.len();
-            let from = rows.iter().position(|r| b.ed.doc.objects.get(r.1).is_some_and(|o| o.id == id)).unwrap_or(0);
-            let to = if k > from { k - 1 } else { k };
-            if to != from {
-                b.ed.restack(id, all - 1 - to, None);
-            }
-        }
+    if let Some(f) = does {
+        f(b);
     }
+}
+
+fn row(ui: &mut Ui, l: umodo_sdk::node::Line, o: &drawdoo_edit::model::Object) -> Response {
+    l.show_with(ui, |ui| {
+        if !o.comments.is_empty() {
+            ui.ent("message-square", "");
+        }
+    })
+    .response
 }
 
 fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, (lent, s): (bool, Option<usize>), run: &mut Vec<usize>) {
@@ -546,7 +545,7 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, (lent, s): (bool, O
                 run.push(free::cmd::OFF);
             }
         }
-        ui.separator();
+        ui.div();
         if lent || free::there() {
             let mut on = s.is_some_and(|s| s & free::ACTIVE != 0);
             if toggle::switch(ui, &mut on, "Free mode").tip(if lent { "Off: what is drawn stays, and the mouse is for the programs under it again" } else { "Draws over the whole screen, with every program under it" }).changed() {
@@ -631,7 +630,7 @@ fn new_objects(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     }
     wrapped(ui, |ui| {
         for g in Group::ALL.into_iter().filter(|g| *g != Group::Picture) {
-            swatch(ui, draw_core::paint::color(b.ed.next_color(g)), vec2(18.0, 18.0)).tip("The color that the next one gets");
+            swatch(ui, ink(b.ed.next_color(g)), vec2(18.0, 18.0)).tip("The color that the next one gets");
             ui.label(g.short());
             ui.add_space(6.0);
         }
@@ -645,9 +644,9 @@ fn pointer(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     wrapped(ui, |ui| {
         let l = b.ed.length_now();
         ui.ent("ruler", &l.map_or("Length of the curve: –".to_string(), |l| format!("Length of the curve: {l:.0}"))).tip("From the active point to the farthest one that is selected in the same object");
-        ui.separator();
+        ui.div();
         if let Some(c) = b.ed.pixel {
-            swatch(ui, Color32::from_rgb(c[0], c[1], c[2]), vec2(30.0, 18.0)).tip("Under the pointer");
+            swatch(ui, Color::from_rgb(c[0], c[1], c[2]), vec2(30.0, 18.0)).tip("Under the pointer");
             ui.label(format!("HSV {}", b.say_pixel(ColorFormat::Hsv)));
         }
         let all = [ColorFormat::Hex, ColorFormat::Rgb, ColorFormat::Hsl, ColorFormat::Hsv];

@@ -274,33 +274,6 @@ impl Default for Config {
     }
 }
 
-/// The artistic looks (F5, F6): what the drawing layer shows instead of smooth strokes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Art {
-    None,
-    /// Glitchy flat-colour pixels (`glitch`).
-    Glitch,
-    /// Pencil strokes (`scribble`).
-    Scribbles,
-}
-
-impl Art {
-    pub fn word(self) -> &'static str {
-        match self {
-            Art::None => "none",
-            Art::Glitch => "glitch",
-            Art::Scribbles => "scribbles",
-        }
-    }
-    pub fn from_word(w: &str) -> Art {
-        match w {
-            "glitch" | "true" => Art::Glitch,
-            "scribbles" => Art::Scribbles,
-            _ => Art::None,
-        }
-    }
-}
-
 /// The settings of new objects (F4): kinds, what each stores, the copying rules.
 pub use crate::stored::{Defaults, Group, Stored, stored_of, vary_color};
 
@@ -417,6 +390,8 @@ impl Magnifier {
 pub const SNIP_SOURCE: &str = "a snip of the screen (LWin+RButton)";
 
 /// An object's curve, cached until it changes.
+/// What the drawing layer shows instead of smooth strokes (F5, F6).
+pub use draw_core::look::Art;
 pub use draw_core::shape::Geo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2636,7 +2611,7 @@ impl Editor {
             if let Some((t0, used)) = self.lwin.take() {
                 if !used && self.now - t0 < 250 {
                     self.show_handles = !self.show_handles;
-                    self.toast(if self.show_handles { "Handles show near the pointer (LWin again: hidden)" } else { "Handles hidden" }, 1200);
+                    self.toast(if self.show_handles { "Handles show near the pointer (Left Win again: hidden)" } else { "Handles hidden" }, 1200);
                 }
             }
             self.handles_toggled();
@@ -4302,7 +4277,7 @@ impl Editor {
             let n = self.hidden_count();
             self.hidden.clear();
             if n == 0 {
-                self.toast("Select points first: vkC0+H hides them (their curves stay), and with none selected brings them back", 2200);
+                self.toast("Select points first: `+H hides them (their curves stay), and with none selected brings them back", 2200);
                 return;
             }
             ("showed", format!("showed {n} hidden point{}", if n == 1 { "" } else { "s" }))
@@ -4330,7 +4305,7 @@ impl Editor {
         let op = Op { t: self.now, action: action.into(), note: note.clone(), changes, ..Op::default() };
         self.history.push(&mut self.doc, op);
         self.effects.push(Effect::Saved);
-        self.toast(if self.hidden.is_empty() { note } else { format!("{note} (vkC0+H with nothing selected: back)") }, 1800);
+        self.toast(if self.hidden.is_empty() { note } else { format!("{note} (`+H with nothing selected: back)") }, 1800);
         self.base_changed();
         let c = self.cursor;
         self.update_hover(c);
@@ -7965,6 +7940,14 @@ impl Editor {
         self.toast(format!("It is {} in {} now", self.doc.name, self.idek_name), 1800);
     }
 
+    /// The host has a text field of its own for what is being written. Now it is done, with this text. None: nothing comes of it.
+    pub fn written_as(&mut self, text: Option<&str>) {
+        if let (Ui::Text(t), Some(s)) = (&mut self.ui, text) {
+            t.line = Written::new(s);
+        }
+        self.finish_text(text.is_some());
+    }
+
     fn finish_text(&mut self, keep: bool) {
         let Ui::Text(t) = std::mem::replace(&mut self.ui, Ui::None) else { return };
         self.dirty = true;
@@ -9140,7 +9123,7 @@ impl Editor {
         });
         if pin {
             self.select_only(&[], None);
-            self.toast("Copied, and pinned: drag it; its corners scale it; RButton: its menu (Delete it); Esc hides the pins", 2500);
+            self.toast("Copied, and pinned: drag it; its corners scale it; Right-click: its menu (Delete it); Esc hides the pins", 2500);
         }
     }
 

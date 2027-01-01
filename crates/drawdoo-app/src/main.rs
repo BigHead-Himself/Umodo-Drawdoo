@@ -3,5 +3,5 @@ fn main() {
     if drawdoo_free::early() {
         return;
     }
-    umodo_sdk::serve(umodo_drawdoo::app);
+    umodo_sdk::run::serve(umodo_drawdoo::app);
 }

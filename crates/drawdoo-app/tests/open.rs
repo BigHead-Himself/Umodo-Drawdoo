@@ -15,7 +15,7 @@ fn opening() {
     until(&mut q, "the third of them too", |q| q.says("Three ideas"));
     q.double_click("Three ideas");
     until(&mut q, "it is open", |q| q.says("Free hand") && q.says("Also works in one color"));
-    let percent = |q: &umodo_shell::quiet::Quiet| q.stage.texts.iter().find_map(|t| t.0.strip_suffix(" %").and_then(|n| n.parse::<f64>().ok())).unwrap();
+    let percent = |q: &umodo_try::Quiet| q.stage.texts.iter().find_map(|t| t.0.strip_suffix(" %").and_then(|n| n.parse::<f64>().ok())).unwrap();
     let was = percent(&q);
     q.at(700.0, 500.0);
     q.wheel(3.0);
@@ -46,7 +46,7 @@ fn the_window_for_recordings() {
     q.size(size.x, size.y);
     rest(&mut q);
     // As it opens, all of it is there, with nothing around it that is much too large.
-    let ends = |q: &umodo_shell::quiet::Quiet| {
+    let ends = |q: &umodo_try::Quiet| {
         let of = |s: &str| q.need(s);
         (of("Record Drawdoo"), of("windows"), of("The magnifier shows"))
     };
