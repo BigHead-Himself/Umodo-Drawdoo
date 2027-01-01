@@ -1333,12 +1333,12 @@ pub fn magnifier_rect(centre: (f64, f64), d: f64, s: f64) -> [f64; 4] {
     [centre.0 - r, centre.1 - r, centre.0 + r, centre.1 + r + 4.0 * s]
 }
 
-/// The magnifier's centre beside the pointer (while it is recorded): diagonally off it, so its disc stays clear of
-/// the `n` x `n` square it copies; up and right first, else another corner that keeps it on the screen.
-pub fn magnifier_beside(at: (i32, i32), n: i32, d: f64, screen: [f64; 4], s: f64) -> (f64, f64) {
+/// The magnifier's centre beside the pointer (while it is recorded): diagonally off it, so that its disc stays clear of
+/// what it shows, which is a disc around the pointer too. That is largest at the smallest zoom, and it is as far away at
+/// every other one: turning the zoom doesn't move it. Up and right first, else another corner that keeps it on the screen.
+pub fn magnifier_beside(at: (i32, i32), d: f64, screen: [f64; 4], s: f64) -> (f64, f64) {
     let r = d / 2.0;
-    // The disc misses the square when its centre is this far along both axes from the square's corner.
-    let k = n as f64 / 2.0 + r / std::f64::consts::SQRT_2 + 10.0 * s;
+    let k = (r + r / drawdoo_edit::editor::MAG_ZOOMS.0 + 14.0 * s) / std::f64::consts::SQRT_2;
     let (px, py) = (at.0 as f64 + 0.5, at.1 as f64 + 0.5);
     let room = r + 12.0 * s;
     let fits = |c: (f64, f64)| c.0 - room >= screen[0] && c.0 + room <= screen[2] && c.1 - room >= screen[1] && c.1 + room <= screen[3];
@@ -1869,6 +1869,30 @@ mod tests {
 
     /// A picture drawn through the real Skia path (its textured fan, and the in-place modes): the
     /// program once ended there (skia-safe's `Vertices::new_copy` asserts its colours' count).
+    #[test]
+    fn the_magnifier_beside_the_pointer_is_as_far_away_at_every_zoom_and_never_shows_itself() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let screen = [0.0, 0.0, 1920.0 * s, 1080.0 * s];
+            let (w, h) = (screen[2], screen[3]);
+            for d in [80.0, 180.0, 300.0, 420.0, 900.0].map(|d| d * s) {
+                let mut far = vec![];
+                for (x, y) in [(0.5, 0.5), (0.02, 0.02), (0.98, 0.02), (0.02, 0.98), (0.98, 0.98)] {
+                    let at = ((w * x) as i32, (h * y) as i32);
+                    let c = magnifier_beside(at, d, screen, s);
+                    let off = (c.0 - at.0 as f64 - 0.5).hypot(c.1 - at.1 as f64 - 0.5);
+                    far.push(off);
+                    // What shows in it is a disc around the pointer, the larger the smaller the zoom is. Its edge and shadow are 10 wide.
+                    let mut zoom = drawdoo_edit::editor::MAG_ZOOMS.0;
+                    while zoom <= drawdoo_edit::editor::MAG_ZOOMS.1 {
+                        assert!(off >= d / 2.0 + d / 2.0 / zoom + 10.0 * s, "{d} across, {zoom} times");
+                        zoom *= 1.15;
+                    }
+                }
+                assert!(far.iter().all(|f| (f - far[0]).abs() < 1e-6), "{far:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_picture_is_drawn_with_skia_in_every_mode() {
         let dir = std::env::temp_dir().join(format!("drawdoo-render-test-{}", std::process::id()));

@@ -31,6 +31,8 @@ pub struct Store {
     pub dir: PathBuf,
     /// The idek open now (a folder in `dir`; made when its first drawdoo is first saved).
     pub idek: PathBuf,
+    /// The ID of the open idek, by which it is found again when another program has renamed it.
+    id: Option<String>,
     /// The files of the drawdoo that is open.
     files: Files,
 }
@@ -52,6 +54,8 @@ struct Back {
 pub struct Done {
     /// What the drawdoo is called.
     pub name: String,
+    /// The folder of its idek, which another program may have renamed.
+    idek: PathBuf,
     /// If another program had changed it meanwhile: what it holds now, and its steps.
     pub saved: Result<Option<(Doc, Vec<Op>)>, String>,
     /// How many of the history's steps are written down.
@@ -76,6 +80,43 @@ pub fn clean_name(wanted: &str) -> String {
     clean
 }
 
+/// The same, or why it can't be one.
+fn usable(wanted: &str) -> Result<String, String> {
+    let clean = clean_name(wanted);
+    let stem = clean.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = |d: &str| stem.strip_prefix(d).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if clean.is_empty() {
+        Err("A name can't be empty".into())
+    } else if matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT") {
+        Err(format!("Windows keeps the name \"{clean}\" for itself"))
+    } else if clean.chars().count() > 150 {
+        Err("That name is too long".into())
+    } else {
+        Ok(clean)
+    }
+}
+
+/// What to say to somebody who wanted another name than the one that came of it. None: it is the one.
+pub fn why_other(wanted: &str, now: &str) -> Option<String> {
+    let wanted = wanted.trim();
+    (wanted != now).then(|| {
+        let why = if clean_name(wanted) == wanted { format!("there is one called \"{wanted}\" already") } else { r#"a name can't have < > : " / \ | ? * in it, or a dot at its end"#.into() };
+        format!("It is called \"{now}\" now: {why}")
+    })
+}
+
+/// Where a drawdoo is, if another program has renamed it or its idek since: the idek is known by the ID in it, the drawdoo by
+/// the moment in which it was made.
+fn moved(idek: &Path, id: Option<&str>, name: &str, made: i64) -> Option<(PathBuf, String)> {
+    let home = if idek.is_dir() { idek.to_path_buf() } else { Store::ideks_in(idek.parent()?).into_iter().find(|f| id.is_some() && dfile::read_space(f).map(|s| s.id).as_deref() == id)? };
+    if dfile::path_of(&home, name).exists() {
+        return (home != idek).then(|| (home, name.to_string()));
+    }
+    let mut same = dfile::drawdoos(&home).into_iter().filter(|f| f.made == made);
+    let one = same.next()?;
+    same.next().is_none().then_some((home, one.name))
+}
+
 fn modified(p: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(p).ok()?.modified().ok()
 }
@@ -93,7 +134,7 @@ impl Store {
     /// The drawdoos folder (made if missing). No idek is open yet (`open_idek` or `new_idek`).
     pub fn new(dir: PathBuf) -> Result<Store, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(Store { idek: dir.join("space-00000"), dir, files: Files::Here(Box::default()) })
+        Ok(Store { idek: dir.join("space-00000"), dir, id: None, files: Files::Here(Box::default()) })
     }
 
     /// The open idek's name (its folder's).
@@ -231,7 +272,18 @@ impl Store {
         let (mut open, mut doc) = Open::load(path)?;
         let ops = open.ops(&mut doc);
         (self.files, self.idek) = (Files::Here(Box::new(open)), path.parent().unwrap_or(Path::new("")).to_path_buf());
+        self.id = dfile::read_space(&self.idek).map(|s| s.id);
         Ok((doc, ops))
+    }
+
+    /// Goes on with the drawdoo where it is now, if another program has renamed it or its idek. True: one has.
+    pub fn follow(&mut self, doc: &mut Doc) -> bool {
+        if !doc.on_disk || self.saving() {
+            return false;
+        }
+        let Some((idek, name)) = moved(&self.idek, self.id.as_deref(), &doc.name, doc.created) else { return false };
+        (self.idek, doc.name) = (idek, name);
+        true
     }
 
     /// What a drawdoo holds, without opening it.
@@ -267,9 +319,14 @@ impl Store {
             names.extend(doc.objects.iter().map(|o| (o.id, open.give_name(o.id).to_string())));
         }
         let (doc, new, steps) = (doc.clone(), history.unflushed().to_vec(), history.ops.len());
-        let (dir, idek) = (self.dir.clone(), self.idek.clone());
+        let (dir, idek, id) = (self.dir.clone(), self.idek.clone(), self.id.clone());
         let work = move || {
-            let name = if doc.name == NEW { format!("drawdoo-{:05}", Store::next_number(&dir, &idek)) } else { doc.name.clone() };
+            let now = moved(&idek, id.as_deref(), &doc.name, doc.created).filter(|_| doc.on_disk);
+            let (idek, name) = match now {
+                Some(n) => n,
+                None if doc.name == NEW => (idek.clone(), format!("drawdoo-{:05}", Store::next_number(&dir, &idek))),
+                None => (idek, doc.name.clone()),
+            };
             let saved = Store::ensure_idek(&idek, &name).and_then(|()| open.save(&dfile::path_of(&idek, &name), &doc, &new, |o| Some(describe::looks(o, &doc))));
             let saved = saved.map(|s| {
                 s.joined.then(|| {
@@ -278,7 +335,7 @@ impl Store {
                     (now, ops)
                 })
             });
-            let _ = tx.send(Back { open: *open, done: Done { name, saved, steps, ids: doc.ids } });
+            let _ = tx.send(Back { open: *open, done: Done { name, idek, saved, steps, ids: doc.ids } });
             ready();
         };
         std::thread::Builder::new().name("save".into()).spawn(work).expect("the saving thread starts");
@@ -307,6 +364,8 @@ impl Store {
         match std::mem::replace(&mut self.files, Files::Here(Box::default())) {
             Files::Back(b) => {
                 self.files = Files::Here(Box::new(b.open));
+                self.idek.clone_from(&b.done.idek);
+                self.id = dfile::read_space(&self.idek).map(|s| s.id);
                 Some(b.done)
             }
             files => {
@@ -318,10 +377,7 @@ impl Store {
 
     /// Insert / Space+N: the drawdoo gets a new name, made safe for Windows and not taken in its idek.
     pub fn rename(&mut self, doc: &Doc, wanted: &str) -> Result<String, String> {
-        let clean = clean_name(wanted);
-        if clean.is_empty() {
-            return Err("an empty name".into());
-        }
+        let clean = usable(wanted)?;
         self.settle();
         let name = free(&clean, |n| n != doc.name && (self.path_of(n).exists() || self.idek.join(format!("{n}.draw.tcore")).exists()));
         if doc.on_disk && name != doc.name {
@@ -334,10 +390,7 @@ impl Store {
     /// Space+N: the idek's new name (its folder renamed where it is, in the drawdoos folder or `snips`; not one
     /// taken there).
     pub fn rename_idek(&mut self, wanted: &str) -> Result<String, String> {
-        let clean = clean_name(wanted);
-        if clean.is_empty() {
-            return Err("an empty name".into());
-        }
+        let clean = usable(wanted)?;
         self.settle();
         let parent = self.idek.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.dir.clone());
         let name = free(&clean, |n| n != self.idek_name() && parent.join(n).exists());
@@ -360,7 +413,7 @@ impl Store {
         if self.idek.exists() {
             copy_dir(&self.idek, to)?;
         }
-        dfile::write_space(to, doc.on_disk.then_some(&doc.name), was.as_deref())?;
+        self.id = Some(dfile::write_space(to, doc.on_disk.then_some(&doc.name), was.as_deref())?.id);
         self.idek = to.to_path_buf();
         Ok(self.idek_name())
     }
@@ -522,6 +575,46 @@ mod tests {
         assert!(names.contains(&("snip-00001", 1)) && names.contains(&("space-00001", 1)), "{names:?}");
         assert!(!st.holds_only(&b, |_| false));
         assert!(st.holds_only(&b, |_| true));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_another_program_renames_goes_on_under_its_new_name() {
+        let dir = folder("renamed");
+        let mut st = Store::new(dir.clone()).unwrap();
+        st.new_idek();
+        let (mut doc, mut h) = (st.new_doc(1_234_567, Space::default()), History::default());
+        draws(&mut doc, &mut h, 1_234_600);
+        save(&mut st, &mut doc, &mut h);
+        assert!(!st.follow(&mut doc));
+        // Somebody else, who has only its path.
+        let other = |p: &Path, f: &dyn Fn(&mut Store, &Doc)| {
+            let mut st = Store::new(dir.clone()).unwrap();
+            let (doc, _) = st.load(p).unwrap();
+            f(&mut st, &doc);
+        };
+        other(&st.path_of(&doc.name), &|st, doc| assert_eq!(st.rename(doc, "Plan").unwrap(), "Plan"));
+        assert!(st.follow(&mut doc));
+        assert_eq!(doc.name, "Plan");
+        other(&st.path_of("Plan"), &|st, _| assert_eq!(st.rename_idek("Garden").unwrap(), "Garden"));
+        assert!(st.follow(&mut doc));
+        assert_eq!((st.idek_name().as_str(), st.path_of(&doc.name).exists()), ("Garden", true));
+        // Nobody looked: saving finds it too, and nothing is left under the old names.
+        other(&st.path_of("Plan"), &|st, doc| {
+            st.rename(doc, "Beds").unwrap();
+            st.rename_idek("Yard").unwrap();
+        });
+        draws(&mut doc, &mut h, 1_235_000);
+        save(&mut st, &mut doc, &mut h);
+        assert_eq!((st.idek_name().as_str(), doc.name.as_str()), ("Yard", "Beds"));
+        assert!(!dir.join("Garden").exists() && !dir.join("space-00001").exists());
+        assert_eq!((dfile::drawdoos(&st.idek).len(), Store::read(&st.path_of("Beds")).unwrap().objects.len()), (1, 2));
+        // Names that can't be used, and what is said of those that could only be used in part.
+        for n in ["", " . ", "nul", "COM3.txt", &"x".repeat(200)] {
+            assert!(st.rename(&doc, n).is_err() && st.rename_idek(n).is_err(), "{n}");
+        }
+        assert_eq!(st.rename(&doc, "a/b").unwrap(), "a-b");
+        assert!(why_other("a/b", "a-b").unwrap().contains("can't have") && why_other("a", "a (2)").unwrap().contains("already") && why_other(" a ", "a").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

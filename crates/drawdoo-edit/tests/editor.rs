@@ -2727,11 +2727,83 @@ fn f1_toggles_the_magnifier_and_f2_f3_with_the_wheel_set_its_size_and_zoom() {
     e.input(Input::Wheel { notches: -100.0 });
     key(&mut e, vk::F2, false);
     assert!(e.mag.size >= 80.0);
+    // F4 and the wheel: the host makes the mouse slower, or faster again. Its panel stays away.
+    e.effects.clear();
+    key(&mut e, vk::F4, true);
+    e.input(Input::Wheel { notches: -2.0 });
+    e.input(Input::Wheel { notches: 1.0 });
+    key(&mut e, vk::F4, false);
+    assert_eq!(e.effects.iter().filter(|f| matches!(f, Effect::SlowMouse(_))).cloned().collect::<Vec<_>>(), [Effect::SlowMouse(-2.0), Effect::SlowMouse(1.0)]);
+    assert!(matches!(e.ui, Ui::None), "no settings of new objects while the magnifier is on");
     // Off: F2 renames and F3 opens its menu again; the wheel with them does nothing to the magnifier.
     tap(&mut e, vk::F1);
     assert!(!e.mag.on);
     tap(&mut e, vk::F3);
     assert!(matches!(&e.ui, Ui::Context(m) if m.menu.title.starts_with("Space")));
+}
+
+#[test]
+fn a_clip_grows_from_its_centre_with_g_and_from_its_corner_with_space_g() {
+    let mut e = ed();
+    e.screen = [0.0, 0.0, 1920.0, 1080.0];
+    e.desktop = [0.0, 0.0, 1920.0, 1080.0];
+    let clip = |e: &mut Editor, space: bool| {
+        mv(e, 500.0, 500.0);
+        if space {
+            key(e, vk::SPACE, true);
+        }
+        key(e, vk::G, true);
+        mv(e, 550.0, 520.0);
+        mv(e, 600.0, 540.0);
+        key(e, vk::G, false);
+        if space {
+            key(e, vk::SPACE, false);
+        }
+        e.effects.clear();
+        btn(e, Btn::L, true);
+        btn(e, Btn::L, false);
+        let id = e.doc.objects.last().unwrap().id;
+        assert!(e.effects.contains(&Effect::Grab(id)), "{:?}", e.effects);
+        xy(e, e.doc.objects.len() - 1)
+    };
+    assert_eq!(clip(&mut e, false), [(400.0, 460.0), (600.0, 460.0), (600.0, 540.0), (400.0, 540.0)]);
+    assert_eq!(clip(&mut e, true), [(500.0, 500.0), (600.0, 500.0), (600.0, 540.0), (500.0, 540.0)]);
+
+    // What Space+G did before is in the menu of closed shapes, where there is a screen under them.
+    mv(&mut e, 1000.0, 600.0);
+    key(&mut e, vk::D, true);
+    mv(&mut e, 1100.0, 650.0);
+    key(&mut e, vk::D, false);
+    btn(&mut e, Btn::L, true);
+    btn(&mut e, Btn::L, false);
+    let id = e.doc.objects.last().unwrap().id;
+    let labels = |e: &Editor| match &e.ui {
+        Ui::Context(m) => m.menu.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    let open = |e: &mut Editor| {
+        e.effects.clear();
+        mv(e, 1000.0, 550.0);
+        btn(e, Btn::R, true);
+        btn(e, Btn::R, false);
+    };
+    open(&mut e);
+    assert!(labels(&e).iter().any(|l| l.starts_with("Comment")) && !labels(&e).contains(&"Fill with the screen".to_string()), "{:?}", labels(&e));
+    tap(&mut e, vk::ESC);
+    e.over_screen = true;
+    open(&mut e);
+    assert!(labels(&e).contains(&"Fill with the screen".to_string()));
+    tap(&mut e, vk::G);
+    assert!(e.effects.contains(&Effect::Grab(id)));
+    // And its comment.
+    open(&mut e);
+    tap(&mut e, vk::W);
+    assert!(e.wants_text());
+    for c in "look here".chars() {
+        e.input(Input::Char(c));
+    }
+    tap(&mut e, vk::ENTER);
+    assert_eq!(e.doc.get(id).unwrap().comments, ["look here"]);
 }
 
 #[test]

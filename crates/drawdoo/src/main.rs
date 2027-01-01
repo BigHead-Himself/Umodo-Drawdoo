@@ -15,7 +15,8 @@
 //! (the state as the reply; Mindoo sends it five times a second: for 2.5 s
 //! after each, everyone sees plain strokes, so the video never shows the
 //! artistic looks), 21 the recording ended, 23 CapsLock & d: the screen as a
-//! picture under everything, 24 LWin & RButton: the snip (pins: on only where
+//! picture under everything, 26 another program renamed a drawdoo or a space: looked up if it is the one that is open,
+//! 24 LWin & RButton: the snip (pins: on only where
 //! the pinned pictures are, `sync_pins`), 90 (--test only) the main thread stops for
 //! lparam ms. The guard thread (guard.rs) hides Drawdoo in front of Task Manager,
 //! on other virtual desktops and while the main thread is stuck, and has the
@@ -38,6 +39,7 @@ mod dialogs;
 mod guard;
 mod hooks;
 mod layers;
+mod mouse;
 mod pixel;
 mod render;
 mod settings;
@@ -445,6 +447,7 @@ impl App {
         let app_dir = a.app_dir.clone().unwrap_or_else(|| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| r"C:\Users\Public".into())).join("Umodo").join("Drawdoo"));
         std::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
         let _ = LOG_PATH.set(app_dir.join("drawdoo.log"));
+        mouse::start(&app_dir, a.replay.is_some() || a.test);
         let (keeper, settings, wrong) = Keeper::open(&app_dir);
         wrong.iter().for_each(|w| log(w));
         let mut tracks = Tracks::new(&app_dir.join("tracks"), &tracks::device(), "drawdoo");
@@ -469,6 +472,7 @@ impl App {
         };
         let (doc, ops) = opened.unwrap_or_else(|| (store.new_doc(now, screen_space(&screens, desktop)), Vec::new()));
         let mut editor = Editor::new(doc, ops, settings.editor());
+        editor.over_screen = true;
         editor.now = now;
         editor.idek_name = store.idek_name();
         // The settings stay as they were left (Space+N names, F5 / F6 looks, the padlock, F4's defaults).
@@ -753,6 +757,7 @@ impl App {
         self.editor.effects.clear();
         // The magnifier is a tool of the moment: off with Drawdoo.
         self.editor.mag.on = false;
+        mouse::back();
         self.mag_shot = None;
         sys::clip_cursor(None);
         hooks::set_relative(false);
@@ -978,9 +983,11 @@ impl App {
         if !wait && self.editor.busy() {
             return;
         }
+        let idek = self.store.idek.clone();
         let Some(done) = self.store.finish(wait) else { return };
         let e = &mut self.editor;
         let was_new = !e.doc.on_disk;
+        let moved = !was_new && (self.store.idek != idek || done.name != e.doc.name);
         match done.saved {
             Ok(joined) => {
                 (e.doc.name, e.doc.on_disk, e.history.flushed) = (done.name, true, done.steps);
@@ -1001,9 +1008,18 @@ impl App {
                 e.toast(format!("Drawdoo could not save: {err}"), 4000);
             }
         }
-        if was_new && self.editor.doc.on_disk {
+        if moved {
+            self.moved();
+        } else if was_new && self.editor.doc.on_disk {
             self.publish();
         }
+    }
+
+    /// The drawdoo or its space has another name, which another program gave it.
+    fn moved(&mut self) {
+        self.editor.renamed_elsewhere(self.store.idek_name());
+        self.renderer.base = self.store.idek.clone();
+        self.publish();
     }
 
     /// Everything is on the disk when it returns (or could not be written).
@@ -1090,10 +1106,13 @@ impl App {
         match self.store.rename_idek(wanted) {
             Ok(name) => {
                 self.editor.idek_renamed(&old, &name);
+                if let Some(why) = store::why_other(wanted, &name) {
+                    self.editor.toast(why, 4000);
+                }
                 self.renderer.base = self.store.idek.clone();
                 self.publish();
             }
-            Err(e) => self.editor.toast(format!("Could not rename the space: {e}"), 2500),
+            Err(e) => self.editor.toast(format!("The space could not be renamed. {e}"), 4000),
         }
     }
 
@@ -1640,6 +1659,7 @@ impl App {
     fn update_magnifier(&mut self) {
         let e = &self.editor;
         if !(e.mag.on && self.active && !self.constrained) {
+            mouse::back();
             if self.mag_shot.take().is_some() {
                 self.editor.dirty = true;
             }
@@ -1680,7 +1700,7 @@ impl App {
         let (n, at) = (*n, *at);
         let d = e.mag.size * s;
         let beside = e.capture.magnifier_recorded();
-        let centre = if beside { render::magnifier_beside(at, n, d, e.screen, s) } else { (at.0 as f64 + 0.5, at.1 as f64 + 0.5) };
+        let centre = if beside { render::magnifier_beside(at, d, e.screen, s) } else { (at.0 as f64 + 0.5, at.1 as f64 + 0.5) };
         let r = render::magnifier_rect(centre, d, s);
         let ri = [r[0].floor() as i32, r[1].floor() as i32, r[2].ceil() as i32, r[3].ceil() as i32];
         let (w, h) = (ri[2] - ri[0], ri[3] - ri[1]);
@@ -1712,10 +1732,13 @@ impl App {
         match self.store.rename(&self.editor.doc, wanted) {
             Ok(name) => {
                 self.editor.file_renamed(&old, &name);
+                if let Some(why) = store::why_other(wanted, &name) {
+                    self.editor.toast(why, 4000);
+                }
                 self.flush();
                 self.publish();
             }
-            Err(e) => self.editor.toast(format!("Could not rename: {e}"), 2500),
+            Err(e) => self.editor.toast(format!("It could not be renamed. {e}"), 4000),
         }
     }
 
@@ -1731,6 +1754,13 @@ impl App {
 
     fn command(&mut self, cmd: usize, lparam: isize) {
         log(&format!("command {cmd}"));
+        if cmd == 26 {
+            self.saved(true);
+            if self.store.follow(&mut self.editor.doc) {
+                self.moved();
+            }
+            return;
+        }
         if cmd == 90 {
             // Tests (--test only): the main thread stops for lparam ms, as if stuck (the guard hides the windows).
             if TEST_MODE.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1968,6 +1998,10 @@ impl App {
                     self.editor.toast(if ok { "Image copied" } else { "Could not copy the image (its file is gone, or another program holds the clipboard)" }, if ok { 1000 } else { 3000 });
                 }
                 Effect::CopyColor => self.copy_color(),
+                Effect::SlowMouse(notches) => {
+                    let what = mouse::turn(notches);
+                    self.editor.toast(what, 900);
+                }
                 Effect::Grab(id) => {
                     self.grab_picture(id);
                     if self.snip_backdrop.take().is_some() {
@@ -3041,6 +3075,9 @@ fn describe(path: &Path, until: Option<i64>, out: &Path) -> Result<(), String> {
 }
 
 fn main() {
+    if mouse::keeper() {
+        return;
+    }
     let a = args();
     if let (Some(path), Some(out)) = (&a.describe, &a.out) {
         if let Err(e) = describe(path, a.until, out) {
@@ -3067,6 +3104,7 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         // Never leave the keyboard trapped: the hooks let go, and the process ends (which removes them).
         hooks::release_all();
+        mouse::back();
         sys::clip_cursor(None);
         log(&format!("panic: {info}"));
         std::process::exit(3);

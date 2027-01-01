@@ -667,6 +667,11 @@ impl Editor {
 }
 
 impl Editor {
+    /// Asks for a new name of the drawdoo.
+    pub fn rename_drawdoo(&mut self) {
+        self.open_rename(true);
+    }
+
     /// Asks for a new name of the space.
     pub fn rename_space(&mut self) {
         self.open_rename_idek();

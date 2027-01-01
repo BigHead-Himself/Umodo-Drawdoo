@@ -9,8 +9,10 @@ pub mod show;
 
 use crate::board::Board;
 use drawdoo_edit::describe;
-use drawdoo_edit::store::Store;
-use egui::{Sense, Ui};
+use drawdoo_edit::store::{Store, why_other};
+use egui::{Sense, Ui, pos2};
+use metalcore::Field;
+use metalcore::pop::{Ended, Pop};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use umodo_explore::{Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
+use umodo_explore::{Action, Did, Explorer, Explores, InfoKind, Item, Kind, Listed, Saved, Shared, Shown};
 use umodo_formats::time::utc_text;
 use umodo_formats::types::info::ViewKind;
 use umodo_sdk::{App, Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, View};
@@ -36,13 +38,15 @@ pub struct Drawdoo {
     /// Free mode is to be ready: until then it is started if it isn't there.
     ready: Option<Instant>,
     tried: Option<Instant>,
+    /// The space of this drawdoo is being renamed: in which area, and what is typed.
+    naming: Option<(Area, String, String, bool)>,
 }
 
 fn list() -> Listed {
     Listed::new(
         vec![Kind::new("drawdoo", "Drawdoos", "pencil", "What was drawn"), Kind::new("snip", "Snips", "crop", "Pieces of the screen that were cut out")],
         vec![
-            InfoKind::text("space", "Space", "folder").filter(),
+            InfoKind::text("space", "Space", "folder").filter().edit(),
             InfoKind::new("changed", "Changed", "clock", Shown::Time),
             InfoKind::new("made", "Made", "calendar", Shown::Time),
             InfoKind::new("objects", "Objects", "shapes", Shown::Number(String::new())),
@@ -89,6 +93,7 @@ pub fn app() -> Box<dyn App> {
             let mut e = Explorer::new(Box::new(shared.clone()), shelf, pics);
             e.new = Some(("New drawdoo".into(), "In a space of its own".into()));
             e.nothing = ("Nothing drawn yet".into(), "A new drawdoo starts with one click.".into());
+            e.actions = vec![Action::new("rename-space", "folder-pen", "Rename its space", "").about("The folder that it is in, with everything else there")];
             e
         }),
         list: l,
@@ -99,6 +104,7 @@ pub fn app() -> Box<dyn App> {
         folder: PathBuf::new(),
         ready: None,
         tried: None,
+        naming: None,
     })
 }
 
@@ -173,6 +179,64 @@ impl Drawdoo {
             b.said = title.clone();
             cx.title(a, title, "pencil");
             cx.changed(a);
+        }
+    }
+
+    /// A drawdoo, or the space that it is in, gets another name. Where it is open, it goes on under that one.
+    fn rename(&mut self, cx: &mut Cx, area: Area, id: &str, space: bool, to: &str) {
+        let (was, from) = (Path::new(id), Path::new(id).parent().unwrap_or(Path::new("")).to_path_buf());
+        let b = self.boards.values_mut().find(|b| b.ed.doc.on_disk && if space { b.store.idek == from } else { b.store.path_of(&b.ed.doc.name) == was });
+        let done = match b {
+            Some(b) => b.rename(space, to).map(|n| (n, b.store.path_of(&b.ed.doc.name))),
+            None => Store::new(self.folder.clone()).and_then(|mut s| {
+                let (doc, _) = s.load(was)?;
+                let n = if space { s.rename_idek(to)? } else { s.rename(&doc, to)? };
+                let p = s.path_of(if space { &doc.name } else { &n });
+                Ok((n, p))
+            }),
+        };
+        let (now, path) = match done {
+            Ok(n) => n,
+            Err(e) => return cx.toast("triangle-alert", format!("It could not be renamed. {e}")),
+        };
+        if let Some(why) = why_other(to, &now) {
+            cx.toast("info", why);
+        }
+        self.boards.iter_mut().for_each(|(a, b)| b.follow(cx, *a));
+        free::ask(free::cmd::RENAMED, 0);
+        // The list has it at once. The folders are read again all the same.
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let mut l = self.list.borrow().items().to_vec();
+        for i in &mut l {
+            let p = PathBuf::from(&i.id);
+            let to = if space && p.parent() == Some(&from) { folder.join(p.file_name().unwrap_or_default()) } else if !space && p == was { path.clone() } else { continue };
+            if space { *i = i.clone().info("space", json!(now)) } else { i.title.clone_from(&now) }
+            i.id = to.to_string_lossy().into();
+            *i = i.clone().picture(i.id.clone());
+        }
+        self.list.borrow_mut().set(l);
+        (self.read, self.reading) = (None, None);
+        if let Some(e) = self.ex.get(area) {
+            e.again();
+            e.pick(&path.to_string_lossy());
+        }
+    }
+
+    /// Where the name of a space is typed.
+    fn name_space(&mut self, ui: &mut Ui, cx: &mut Cx, area: Area) {
+        let Some((_, id, mut s, mut fresh)) = self.naming.take_if(|n| n.0 == area) else { return };
+        let mut entered = false;
+        let at = ui.max_rect();
+        let p = Pop::long(("space-name", area), "folder-pen", "Rename the Space").at(pos2((at.center().x - 150.0).max(6.0), at.center().y - 50.0)).wide(300.0).confirm(Some("Rename")).show(ui.ctx(), |ui| {
+            let w = ui.available_width();
+            let f = Field::new(&mut s).faint("Name").wide(w).focus(fresh).show(ui);
+            fresh &= !f.has_focus();
+            entered = f.entered;
+        });
+        match p.ended {
+            Some(Ended::Left) => {}
+            None if !entered => self.naming = Some((area, id, s, fresh)),
+            _ => self.rename(cx, area, &id, true, &s),
         }
     }
 
@@ -258,6 +322,7 @@ impl App for Drawdoo {
             contexts,
             settings: vec![Setting::new("Free mode", "free-ready", "Ready at once", "Its program starts with Umodo, so that its hotkeys don't have to wait for it. Pictures that were left on the screen are there again", SetBy::Switch, true)],
             awake: true,
+            many_keys: true,
             tips: vec![
                 "Press on the empty board: a line begins. The wheel bends it, and a click ends it.".into(),
                 "Q draws by hand, S a square, D a rectangle, Z an arrow.".into(),
@@ -369,6 +434,19 @@ impl App for Drawdoo {
             match d {
                 Did::Open(i, how) => cx.open("board", how, Some(area), json!({"path": i.id})),
                 Did::Act(n, _) if n == "new" => self.new_board(cx, Some(area), None),
+                Did::Act(n, l) if n == "rename-space" => self.naming = l.first().map(|i| (area, i.id.clone(), i.text("space").to_string(), true)),
+                Did::Set(ids, info, v) if matches!(&*info, "title" | "space") => {
+                    // Several with one space: it is renamed once.
+                    let space = info == "space";
+                    let mut done = vec![];
+                    for id in ids {
+                        let folder = Path::new(&id).parent().map(Path::to_path_buf);
+                        if !space || !done.contains(&folder) {
+                            self.rename(cx, area, &id, space, v.as_str().unwrap_or(""));
+                            done.push(folder);
+                        }
+                    }
+                }
                 Did::Act(n, l) if n == "delete" => {
                     for i in &l {
                         for p in [i.id.clone(), format!("{}.tcore", i.id)] {
@@ -381,6 +459,9 @@ impl App for Drawdoo {
                 }
                 _ => {}
             }
+        }
+        if v.is_main() {
+            self.name_space(ui, cx, a);
         }
     }
 

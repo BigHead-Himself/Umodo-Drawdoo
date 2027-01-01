@@ -22,6 +22,8 @@ pub mod cmd {
     pub const NEW: usize = 4;
     pub const SCREEN: usize = 23;
     pub const SNIP: usize = 24;
+    /// A drawdoo or a space has another name. It looks whether that is the one that it shows.
+    pub const RENAMED: usize = 26;
     pub const STATE: usize = 10;
     pub const CAPTURE: usize = 30;
 

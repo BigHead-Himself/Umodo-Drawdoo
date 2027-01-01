@@ -7,7 +7,7 @@ use drawdoo_edit::editor::{Btn, Config, Dialog, Editor, Effect, Input, Ui as Ope
 use drawdoo_edit::geom::{V, v};
 use drawdoo_edit::model::{On, Space};
 use drawdoo_edit::readout::ColorFormat;
-use drawdoo_edit::store::Store;
+use drawdoo_edit::store::{Store, why_other};
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Response, TextureHandle, Ui, Vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -277,6 +277,8 @@ impl Board {
 
     /// What was done on the board since the last frame.
     pub fn input(&mut self, ui: &mut Ui, r: &Response, focus: bool, typing: bool) {
+        // It moves itself with the right button, which also opens the menu of what is under it and ends what is being drawn.
+        metalcore::pan::mine(ui, r.rect);
         let over = r.contains_pointer();
         self.over = over;
         let events = ui.input(|i| i.events.clone());
@@ -478,31 +480,43 @@ impl Board {
         }
     }
 
+    /// The drawdoo, or the space that it is in, gets another name. What it is called then.
+    pub fn rename(&mut self, space: bool, to: &str) -> Result<String, String> {
+        let old = if space { self.store.idek_name() } else { self.ed.doc.name.clone() };
+        let now = if space { self.store.rename_idek(to)? } else { self.store.rename(&self.ed.doc, to)? };
+        if space {
+            self.ed.idek_renamed(&old, &now);
+        } else {
+            self.ed.file_renamed(&old, &now);
+            self.save_at = Some(Instant::now());
+        }
+        Ok(now)
+    }
+
+    /// Another board or program may have renamed it.
+    pub fn follow(&mut self, cx: &mut Cx, area: Area) {
+        if self.store.follow(&mut self.ed.doc) {
+            self.ed.idek_name = self.store.idek_name();
+            cx.changed(area);
+        }
+    }
+
     /// What the editor wants done outside of it.
     pub fn effects(&mut self, cx: &mut Cx, area: Area) {
         for e in std::mem::take(&mut self.ed.effects) {
-            match e {
+            match e.clone() {
                 Effect::Saved => self.save_at = Some(self.save_at.unwrap_or(Instant::now() + Duration::from_millis(250))),
-                Effect::RenameFile(n) => {
-                    let old = self.ed.doc.name.clone();
-                    match self.store.rename(&self.ed.doc, &n) {
-                        Ok(n) => {
-                            self.ed.file_renamed(&old, &n);
-                            self.save_at = Some(Instant::now());
+                Effect::RenameFile(n) | Effect::RenameIdek(n) => match self.rename(matches!(e, Effect::RenameIdek(_)), &n) {
+                    Ok(now) => {
+                        if let Some(why) = why_other(&n, &now) {
+                            self.ed.toast(why, 4000);
                         }
-                        Err(e) => self.ed.toast(format!("It could not be renamed: {e}"), 2500),
+                        // What the board is opened with again has the new name, and so has free mode.
+                        cx.changed(area);
+                        crate::free::ask(crate::free::cmd::RENAMED, 0);
                     }
-                }
-                Effect::RenameIdek(n) => {
-                    let old = self.store.idek_name();
-                    match self.store.rename_idek(&n) {
-                        Ok(n) => {
-                            self.ed.idek_name = n.clone();
-                            self.ed.idek_renamed(&old, &n);
-                        }
-                        Err(e) => self.ed.toast(format!("It could not be renamed: {e}"), 2500),
-                    }
-                }
+                    Err(e) => self.ed.toast(format!("It could not be renamed. {e}"), 4000),
+                },
                 Effect::ListRecent => cx.open("explore", How::Tab, Some(area), json!({})),
                 Effect::Dialog(Dialog::OpenIdek) => cx.open("explore", How::Tab, Some(area), json!({"seek": "By Space"})),
                 Effect::Dialog(Dialog::SaveIdekAs) => cx.toast("info", "Copy the space in Explorer: it is a folder"),
@@ -586,11 +600,14 @@ impl Board {
     }
 
     fn saved(&mut self, cx: &mut Cx, area: Area, wait: bool) {
+        let idek = self.store.idek.clone();
         let Some(done) = self.store.finish(wait) else { return };
+        let moved = self.store.idek != idek;
         let e = &mut self.ed;
+        e.idek_name = self.store.idek_name();
         match done.saved {
             Ok(joined) => {
-                let new = !e.doc.on_disk || e.doc.name != done.name;
+                let new = !e.doc.on_disk || e.doc.name != done.name || moved;
                 (e.doc.name, e.doc.on_disk, e.history.flushed) = (done.name, true, done.steps);
                 if let Some((mut doc, mut ops)) = joined {
                     let flushed = ops.len();

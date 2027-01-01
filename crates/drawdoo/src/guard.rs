@@ -281,6 +281,7 @@ pub fn is_autohotkey(exe: &str) -> bool {
 /// DRAWDOO_EMERGENCY_SCOPE=<folder>): only programs in that folder end, so the user's own AutoHotkey keeps running.
 pub fn emergency(how: &str) -> ! {
     crate::hooks::release_all();
+    crate::mouse::back();
     crate::sys::clip_cursor(None);
     let me = unsafe { T::GetCurrentProcessId() };
     let scope = std::env::var("DRAWDOO_EMERGENCY_SCOPE").ok().filter(|_| crate::TEST_MODE.load(SeqCst)).map(|s| s.to_lowercase());
@@ -382,6 +383,7 @@ pub fn start(main_thread: u32, hide_for: Vec<String>, hotkey: bool) {
             let stuck = crate::hooks::since_alive() > HUNG_MS;
             if stuck != hung {
                 hung = stuck;
+                crate::mouse::back();
                 crate::log(if stuck { "the main thread has not answered for 3 s: Drawdoo's windows hidden" } else { "the main thread answers again" });
             }
             let want = now != Away::No || stuck;

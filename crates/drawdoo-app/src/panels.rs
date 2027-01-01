@@ -498,7 +498,10 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
             if pop::menu_item(ui, "layout-grid", "All of them", "").clicked() {
                 cx.open("explore", umodo_sdk::How::Tab, Some(a), serde_json::json!({"seek": "By Space"}));
             }
-            if pop::menu_item(ui, "type", "Rename the space", "").clicked() {
+            if pop::menu_item(ui, "type", "Rename the drawdoo", "Space+N").clicked() {
+                b.ed.rename_drawdoo();
+            }
+            if pop::menu_item(ui, "folder-pen", "Rename the space", "Space+N").clicked() {
                 b.ed.rename_space();
             }
         });

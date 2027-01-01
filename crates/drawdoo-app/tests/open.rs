@@ -10,6 +10,9 @@ fn opening() {
     let mut q = w.window("drawdoo", "explore", json!({"seek": "By Space"}));
     q.size(1500.0, 950.0);
     until(&mut q, "they are grouped", |q| q.says("Harbor Lights") && q.says("Kiln & Co"));
+    q.at(750.0, 600.0);
+    q.wheel(-500.0);
+    until(&mut q, "the third of them too", |q| q.says("Three ideas"));
     q.double_click("Three ideas");
     until(&mut q, "it is open", |q| q.says("Free hand") && q.says("Also works in one color"));
     let percent = |q: &umodo_shell::quiet::Quiet| q.stage.texts.iter().find_map(|t| t.0.strip_suffix(" %").and_then(|n| n.parse::<f64>().ok())).unwrap();

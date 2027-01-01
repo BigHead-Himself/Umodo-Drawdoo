@@ -155,7 +155,10 @@ pub enum Effect {
     CopyPicture(Id),
     /// vkC0+C: the host puts the colour under the pointer on the clipboard as text, written as `readout.copy` says.
     CopyColor,
-    /// G, Space+G: the screen under this object (without the drawdoo), as its picture: the host captures it
+    /// F4 held and the wheel, the magnifier on: the mouse slower (down) or faster again (up), a notch a step, and never faster
+    /// than without Drawdoo. The host says by how much, and sets it back once the magnifier is off.
+    SlowMouse(f64),
+    /// G, or a menu: the screen under this object (without the drawdoo), as its picture: the host captures it
     /// and calls `grabbed`.
     Grab(Id),
     /// The snip (LWin+RButton) ended without a picture (Esc, RButton): the host lets go as before.
@@ -374,7 +377,8 @@ pub enum CursorShape {
 pub const SCREEN_SOURCE: &str = "a screenshot of the whole screen";
 /// F1's magnifier (2026-12-04): a circle round the pointer showing what is under it (programs and drawings)
 /// enlarged, following the pointer; only a view (clicks and drawing happen at the real pointer). While it is
-/// on, F2 + wheel sets its size and F3 + wheel its zoom (F2's rename and F3's menu wait until it is off).
+/// on, F2 + wheel sets its size, F3 + wheel its zoom, and F4 + wheel slows the mouse down (what these keys do otherwise waits until
+/// it is off).
 /// The host draws it in the editing layer (left out of screen captures) from a copy of the screen under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Magnifier {
@@ -395,7 +399,7 @@ impl Default for Magnifier {
 pub const MAG_SIZE: f64 = 260.0;
 pub const MAG_ZOOM: f64 = 2.5;
 const MAG_SIZES: (f64, f64) = (80.0, 900.0);
-const MAG_ZOOMS: (f64, f64) = (1.25, 12.0);
+pub const MAG_ZOOMS: (f64, f64) = (1.25, 12.0);
 
 impl Magnifier {
     /// Within its limits (a settings file edited by hand).
@@ -441,7 +445,8 @@ pub const CHEAT_SHEET: &[(&str, &str)] = &[
     ("Ctrl+D / Ctrl+S", "A rectangle / a square, as D / S; Ctrl let go and pressed again while drawing holds the scaling to an axis"),
     ("F2+D / F2+S", "D / S grow from a corner and Space+D / Space+S from the centre (again: back)"),
     ("G", "A rectangle (a picture's settings) that becomes a picture of the screen under it when the click ends it; G while drawing D or S: ends it that way, keeping its look"),
-    ("Space+G", "The selected closed shape (else the nearest) becomes a picture of the screen under it (without the drawdoo): squares and rectangles in Clip mode, other shapes in Mirror mode"),
+    ("Space+G", "The same from a corner instead of its centre (F2+D turns that round)"),
+    ("Rmouse on a closed shape, G", "Fill with the screen: it becomes a picture of the screen under it (without the drawdoo), squares and rectangles in Clip mode, other shapes in Mirror mode"),
     ("Q (drag)", "A free-hand line (smoothed and fitted to few points as you draw)"),
     ("Ctrl (while drawing D or S)", "Holds the scaling to the X or Y axis from where Ctrl went down (only the width or only the height changes)"),
     ("CapsLock+D", "The screen (without the drawdoo) as a picture under everything, not selectable, no border, sharp corners, new objects its children (Drawdoo off: in a new space, then on). It shows only while Drawdoo is on; off, the drawings stay over the real screen"),
@@ -1196,6 +1201,8 @@ pub struct Editor {
     pub names: bool,
     /// F5 / F6: the drawing shown as glitchy pixels (`glitch`) or pencil strokes (`scribble`).
     pub art: Art,
+    /// It draws over the screen, which can become a picture (free mode).
+    pub over_screen: bool,
     /// F4: what new objects of each kind get, and how far their colour varies.
     pub defaults: Defaults,
     /// What the eyedropper sees (the host fills it while `sampling()`).
@@ -1381,6 +1388,7 @@ impl Editor {
             rounds: HashMap::new(),
             hidden,
             show_handles: false,
+            over_screen: false,
             lwin: None,
             sel_ticks: Vec::new(),
             sel_handle: None,
@@ -1916,6 +1924,7 @@ impl Editor {
             (f(vk::F1), "F1"),
             (f(vk::F2), "F2"),
             (f(vk::F3) && self.mag.on, "F3"),
+            (f(vk::F4) && self.mag.on, "F4"),
         ] {
             if on {
                 held.push(name);
@@ -2991,6 +3000,9 @@ impl Editor {
         if self.mag.on && (self.held.contains(&vk::F2) || self.held.contains(&vk::F3)) {
             return self.magnifier_wheel(self.held.contains(&vk::F2), notches);
         }
+        if self.mag.on && self.held.contains(&vk::F4) {
+            return self.effects.push(Effect::SlowMouse(notches));
+        }
         if let Some(r) = self.batch {
             if !self.busy() || matches!(self.gesture, Gesture::Batch { .. }) {
                 let s = self.scale;
@@ -3760,7 +3772,7 @@ impl Editor {
                 L::X => self.begin_delete(m, DelMode::Segments),
                 L::S => self.begin_rect(m, true, self.defaults.s_flip),
                 L::D => self.begin_rect(m, false, self.defaults.d_flip),
-                L::G => self.grab_under(),
+                L::G => self.begin_clip(m, self.defaults.d_flip),
                 L::N => self.open_menu(MenuKind::Rename, None, self.cursor),
                 L::M => self.open_menu(MenuKind::Mirror, None, self.cursor),
                 L::C => self.open_comment(),
@@ -3815,12 +3827,7 @@ impl Editor {
             L::K3 => self.begin_popup(m, BarKind::Thickness, false),
             L::K4 => self.open_color_panel(),
             L::T => self.parent_to_active(),
-            L::G => {
-                self.begin_rect(m, false, !self.defaults.d_flip);
-                if let Gesture::Rect { grab, .. } = &mut self.gesture {
-                    *grab = true;
-                }
-            }
+            L::G => self.begin_clip(m, !self.defaults.d_flip),
             L::R => self.begin_popup(m, BarKind::Rotate, false),
             L::E => self.begin_popup(m, BarKind::Scale, false),
             L::C => {
@@ -3833,9 +3840,8 @@ impl Editor {
             L::N => self.open_rename(false),
             L::Ins => self.open_menu(MenuKind::Rename, None, self.cursor),
             L::F1 => self.toggle_magnifier(),
-            // While the magnifier is on, F2 and F3 are its size and zoom (held with the wheel).
-            L::F2 if self.mag.on => {}
-            L::F3 if self.mag.on => {}
+            // While the magnifier is on, F2 and F3 are its size and zoom, and F4 the speed of the mouse (held with the wheel).
+            L::F2 | L::F3 | L::F4 if self.mag.on => {}
             L::F2 => self.open_rename(false),
             L::F3 => self.open_menu(MenuKind::File, None, self.cursor),
             L::F4 => self.open_defaults_panel(None),
@@ -4240,6 +4246,14 @@ impl Editor {
         // Squares and rectangles start sharp (curvature 0), so the wheel rounds them.
         let curv = 0.0;
         self.gesture = Gesture::Rect { main: m, square, from_centre, start: self.cursor, round, curv, obj: None, k: 1.0, angle: 0.0, even: st.even.unwrap_or(true), sides: 4, grab: false };
+    }
+
+    /// A rectangle that becomes a picture of the screen under it.
+    fn begin_clip(&mut self, m: Main, from_centre: bool) {
+        self.begin_rect(m, false, from_centre);
+        if let Gesture::Rect { grab, .. } = &mut self.gesture {
+            *grab = true;
+        }
     }
 
     fn begin_delete(&mut self, m: Main, mode: DelMode) {
@@ -6817,6 +6831,7 @@ impl Editor {
             labels.push(item('d', "Import drawdoos...", true, "The objects of drawdoo files added to this drawdoo."));
             labels.push(item('p', "Import pictures...", true, "Picture files added to this drawdoo."));
             labels.push(item('r', "Recent spaces", true, "The spaces changed last, newest first (F1 until 2026-12-04): a click, or Up / Down and Enter, opens one."));
+            labels.push(item('n', "Rename... (Space+N)", true, "This drawdoo, or its space, gets another name."));
             labels.push(item('t', format!("Tips bar: {}", on_off(self.tips)), true, "The keys that matter now, in a bar along the bottom of the screen."));
             return self.show_menu(kind, title, labels, target, p);
         }
@@ -6872,6 +6887,9 @@ impl Editor {
             labels.push(item('r', format!("Rotation: {}", lock(pic.lock_rotation)), true, "Locked: it is never turned."));
             labels.push(item('h', format!("Parent new objects here: {}", on_off(pic.parent_here)), true, "On: objects drawn on it become its children, and move, turn and scale with it."));
             labels.push(item('t', format!("Sticky: {}", on_off(o.sticky)), true, STICKY_TIP));
+            if self.over_screen {
+                labels.push(item('g', "Fill with the screen", true, "What is on the screen under it becomes its picture (without the drawdoo): a square or rectangle shows it as it is, another shape mirrors it round its edges."));
+            }
             labels.push(item('f', "Fit to screen", true, "As large as the screen it is on, centred, not turned: the ratio it is shown at kept if its aspect ratio is locked, else stretched over the whole screen."));
             let on = |m: model::PicMode| if pic.mode == m { " (on)" } else { "" };
             labels.push(item('l', format!("Clip{}", on(model::PicMode::Clip)), true, "The image on its points, distorted with them."));
@@ -6879,6 +6897,7 @@ impl Editor {
             labels.push(item('d', format!("Edge{}", on(model::PicMode::Edge)), true, "The image in place, its edge pixels repeated round it."));
             labels.push(item('e', format!("Selectable: {}", on_off(pic.selectable)), true, "Off: Drawdoo acts as if it were not there (clicks pass it, Ctrl+A skips it); turned on again, all its padlocks lock."));
             labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
+            labels.push(item('w', "Comment (Space+C)", true, "A text that shows below it (Tab+C: on or off), and in the drawdoo's description."));
             labels.push(item('c', "Colours (4)", pic.selectable, "Hue, saturation, value and opacity, as Blender's Hue/Saturation/Value node."));
             labels.push(item('1', "Layer up (Tab+1)", pic.selectable, "One layer up: over the object above it."));
             labels.push(item('2', "Layer down (Tab+2)", pic.selectable, "One layer down: under the object below it."));
@@ -6890,11 +6909,15 @@ impl Editor {
                 title = o.name.clone();
                 let open = !o.is_closed_shape();
                 labels.push(item('n', "Rename (N)", true, "Its name: shown with Space+N, and in the drawdoo's description."));
+                labels.push(item('w', "Comment (Space+C)", true, "A text that shows below it (Tab+C: on or off), and in the drawdoo's description."));
                 labels.push(item('c', "Colour (4)", true, "Its line's colour, and the inside's for a closed shape."));
                 labels.push(item('a', "Select all (Tab+A)", true, "All its points selected."));
                 labels.push(item('l', format!("Aspect ratio: {}", if o.lock_aspect { "locked" } else { "free" }), true, "Locked: dragging some of its points scales it whole, its proportions kept."));
                 labels.push(item('p', format!("Parent new objects here: {}", on_off(o.parent_here)), true, "On: new objects drawn inside it (a closed shape) or near it (an open line) become its children."));
                 labels.push(item('t', format!("Sticky: {}", on_off(o.sticky)), true, STICKY_TIP));
+                if !open && self.over_screen {
+                    labels.push(item('g', "Fill with the screen", true, "What is on the screen under it becomes its picture (without the drawdoo): a square or rectangle shows it as it is, another shape mirrors it round its edges."));
+                }
                 if open && o.points.len() >= 3 {
                     labels.push(item('f', "Close (F)", true, "Its ends joined: the open line becomes a closed shape."));
                 }
@@ -6935,6 +6958,7 @@ impl Editor {
                 labels.push(item('e', "Select nothing (Alt+A)", !self.sel.is_empty(), "Nothing selected."));
                 labels.push(item('d', "Defaults (F4)", true, "The defaults of new objects: each kind's colour, thickness, curvature."));
                 labels.push(item('r', "Recent spaces", true, "The spaces changed last, newest first: a click, or Up / Down and Enter, opens one (also in F3's menu)."));
+                labels.push(item('n', "Rename... (Space+N)", true, "The drawdoo, or its space, gets another name."));
                 labels.push(item('o', "Space (F3)", true, "F3's menu: open a space, save it as a new one, import, the recent spaces, the tips bar."));
                 labels.push(item('k', "Keys (CapsLock)", true, "The cheat sheet: every key and what it does."));
             }
@@ -7032,6 +7056,7 @@ impl Editor {
                 self.toast(if on { "Tips bar on: the keys that matter now, at the bottom (F3: off)" } else { "Tips bar off (F3: on)" }, 1400);
             }
             MenuKind::File if key == 'r' => self.effects.push(Effect::ListRecent),
+            MenuKind::File if key == 'n' => self.open_menu(MenuKind::Rename, None, cm.at),
             MenuKind::File => self.effects.push(Effect::Dialog(match key {
                 'o' => Dialog::OpenIdek,
                 's' => Dialog::SaveIdekAs,
@@ -7238,6 +7263,11 @@ impl Editor {
                 self.focus_object(t, at);
                 self.open_rename(false);
             }
+            (Some(t), 'g') => self.effects.push(Effect::Grab(t)),
+            (Some(t), 'w') => {
+                self.focus_object(t, at);
+                self.open_comment();
+            }
             (Some(t), 'c') => {
                 self.focus_object(t, at);
                 self.open_color_panel();
@@ -7270,6 +7300,7 @@ impl Editor {
             (None, 'e') => self.deselect_all(),
             (None, 'd') => self.open_defaults_panel(None),
             (None, 'r') => self.effects.push(Effect::ListRecent),
+            (None, 'n') => self.open_menu(MenuKind::Rename, None, at),
             (None, 'o') => self.open_menu(MenuKind::File, None, at),
             (None, 'k') => self.toggle_cheat(),
             _ => {}
@@ -8072,7 +8103,13 @@ impl Editor {
     /// The host renamed the idek.
     pub fn idek_renamed(&mut self, from: &str, to: &str) {
         self.idek_name = to.to_string();
-        self.toast(format!("Space {from} renamed {to}"), 1800);
+        self.toast(format!("The space {from} is {to} now"), 1800);
+    }
+
+    /// Another program renamed the drawdoo or its idek.
+    pub fn renamed_elsewhere(&mut self, idek: String) {
+        self.idek_name = idek;
+        self.toast(format!("It is {} in {} now", self.doc.name, self.idek_name), 1800);
     }
 
     fn finish_text(&mut self, keep: bool) {
@@ -9043,7 +9080,7 @@ impl Editor {
     /// F1 tapped alone: the magnifier on or off.
     pub fn toggle_magnifier(&mut self) {
         self.mag.on = !self.mag.on;
-        self.toast(if self.mag.on { "Magnifier on · F2+Wheel: its size · F3+Wheel: its zoom · F1: off" } else { "Magnifier off (F2 renames, F3 opens its menu again)" }, 1600);
+        self.toast(if self.mag.on { "Magnifier on · F2+Wheel: its size · F3+Wheel: its zoom · F4+Wheel: a slower mouse · F1: off" } else { "Magnifier off (F2 renames, F3 opens its menu, F4 the settings of new objects again)" }, 2200);
         self.dirty = true;
     }
 
@@ -9128,27 +9165,6 @@ pub fn fit_frame(pts: &[V], tex: &[[f64; 2]], w: f64, h: f64) -> Option<[[f64; 2
 }
 
 impl Editor {
-    /// Space+G: the object with selected points (else the one nearest the pointer) gets the screen under
-    /// it as its picture.
-    fn grab_under(&mut self) {
-        let objs = self.selected_objects();
-        let id = match objs.first() {
-            Some(id) => Some(*id),
-            None => {
-                let c = self.cursor;
-                self.nearest_object(c)
-            }
-        };
-        match id.and_then(|id| self.doc.get(id)) {
-            Some(o) if o.is_closed_shape() => {
-                let id = o.id;
-                self.effects.push(Effect::Grab(id));
-            }
-            Some(_) => self.toast("Only a closed shape can hold a picture (F closes it)", 1500),
-            None => self.toast("Nothing to make a picture of", 1200),
-        }
-    }
-
     /// LWin+RButton: the snip, drawn as every other object is (2026-12-04: click, move, click; no drag any
     /// more): its first corner where the pointer is now, the rectangle following the pointer with no button held
     /// (Space moves it, as always), always sharp; a Lmouse click sets the opposite corner and the screen under it
