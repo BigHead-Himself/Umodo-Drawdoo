@@ -5,7 +5,7 @@ use draw_core::form::{Names, put_object, rgba};
 use draw_core::place::Place;
 use drawdoo_edit::editor::{Art, CursorShape, Hint, Menu, PointState, Ui as Open};
 use drawdoo_edit::geom::{V, v};
-use drawdoo_edit::model::Object;
+use drawdoo_edit::model::{Object, On};
 use umodo_formats::types::common::Link;
 use umodo_sdk::color::{Color, Theme, mix, theme};
 use umodo_sdk::emath::{Align2, Pos2, Rect, Vec2, pos2, vec2};
@@ -78,6 +78,8 @@ impl Board {
         let [r, g, b] = BOARD;
         let ground = Color::from_rgb(r, g, b);
         let dots = if room.is_none() { mix(ground, WHITE, 0.11) } else { Color::default() };
+        // On a canvas, that is what lies under it.
+        let (ground, dots) = if self.layer && room.is_none() { Default::default() } else { (ground, dots) };
         let d = Drawing { middle: [to.at.x, to.at.y], zoom: to.zoom, at: room.map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]), look: look.into(), folder: self.store.idek.to_string_lossy().into(), ground, dots };
         let (ed, said) = (&self.ed, &mut self.said_as);
         said.retain(|id, _| ed.doc.get(*id).is_some());
@@ -100,6 +102,10 @@ impl Board {
         let to = self.place();
         self.objects(ui, "all", &to, None);
         let p = canvas(ui);
+        self.screens(&p, &to);
+        if self.still {
+            return;
+        }
         self.marks(&p, &to);
         self.notes(&p, t, &to);
         if self.ed.mag.on && self.over {
@@ -107,6 +113,20 @@ impl Board {
         }
         let p = canvas(ui);
         self.popups(&p, t, &to);
+    }
+
+    /// The monitors that it was drawn over: marks around their corners. A canvas marks the main one itself.
+    fn screens(&self, p: &Painter, to: &Place) {
+        let s = &self.ed.doc.space;
+        for m in s.monitors.iter().filter(|m| s.on == On::Screen && !(self.layer && m.primary)) {
+            let r = part(to, m.rect.map(f64::from)).expand(2.0);
+            let long = (r.width().min(r.height()) * 0.08).clamp(6.0, 46.0);
+            for (at, x, y) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+                for by in [vec2(x * long, 0.0), vec2(0.0, y * long)] {
+                    p.line_segment([at, at + by], Stroke::new(2.0, if m.primary { PURPLE.gamma_multiply(0.7) } else { gray(120) }));
+                }
+            }
+        }
     }
 
     /// How the pointer looks over the board.

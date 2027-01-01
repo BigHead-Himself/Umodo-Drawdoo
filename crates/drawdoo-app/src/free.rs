@@ -8,7 +8,7 @@ use crate::board::{Board, bar};
 use drawdoo_edit::lend::{Borrower, Did, Lent, Told};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use umodo_sdk::{Area, Cx, Held, Input, Over, Say, TipsBar};
 
@@ -17,6 +17,8 @@ pub static OFF: AtomicBool = AtomicBool::new(false);
 
 pub const ACTIVE: usize = 1;
 pub const VISIBLE: usize = 2;
+/// Something is drawn.
+pub const OBJECTS: usize = 8;
 
 pub mod cmd {
     pub const TOGGLE: usize = 1;
@@ -33,6 +35,10 @@ pub mod cmd {
     pub const SNIP: usize = 24;
     /// A drawdoo or a space has another name. It looks whether that is the one that it shows.
     pub const RENAMED: usize = 26;
+    /// It comes on with the drawdoo that is told beside this.
+    pub const OPEN: usize = 27;
+    /// What is drawn goes on on a canvas.
+    pub const CANVAS: usize = 28;
     pub const CAPTURE: usize = 30;
 
     /// For `mindoo`: its windows are in recordings from now on (1), or not (0).
@@ -100,6 +106,10 @@ pub struct Free {
     sheet: bool,
     /// Somebody waits for it, and hears why it can't start.
     asked: bool,
+    /// Something more is in the file of what is drawn, and boards that show it have to look.
+    pub saved: bool,
+    /// What was drawn goes on on a canvas: its file.
+    pub goes: Option<PathBuf>,
 }
 
 impl Free {
@@ -166,6 +176,24 @@ impl Free {
         Ok(())
     }
 
+    /// It comes on with this drawdoo.
+    pub fn open(&mut self, file: PathBuf, cx: &Cx, drawdoos: &Path) -> Result<(), String> {
+        if self.is_own().is_none() {
+            if !there() {
+                return Err("Free mode is only there on Windows so far".into());
+            }
+            if ask(cmd::STATE, 0).is_some() {
+                return Err("Another Umodo draws over the screen".into());
+            }
+            self.asked = true;
+            self.start(cx, drawdoos);
+        }
+        if let Some(f) = &self.from {
+            f.open(cmd::OPEN, file);
+        }
+        Ok(())
+    }
+
     /// The same, unless none is there.
     pub fn tell(&self, what: usize) {
         match self.is_own() {
@@ -204,6 +232,8 @@ impl Free {
         let Some(from) = &self.from else { return true };
         let n = from.news();
         self.state = n.state;
+        self.goes = n.goes.or(self.goes.take());
+        self.saved |= n.saved;
         let fine = n.wrong.is_none();
         if let Some(e) = n.wrong {
             if std::mem::take(&mut self.asked) { cx.toast("triangle-alert", e) } else { eprintln!("free mode: {e}") }

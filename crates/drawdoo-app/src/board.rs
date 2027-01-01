@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use umodo_sdk::emath::{Pos2, Vec2, pos2, vec2};
 use umodo_sdk::parts::board::Words;
-use umodo_sdk::{Area, Cx, Held, How, Input as Done, Reading, TipsBar};
+use umodo_sdk::{Area, Cx, Held, How, Input as Done, Reading, Say, TipsBar};
 
 pub struct Board {
     pub ed: Editor,
@@ -53,6 +53,14 @@ pub struct Board {
     pub holds: Option<String>,
     /// When the view was on its way last.
     pub moved: Option<Instant>,
+    /// It lies on a canvas, which has all of it around and moves by itself. On a canvas, a drawdoo is a layer.
+    pub layer: bool,
+    /// It is what is drawn on the canvas itself, in its units, and not on a screen that lies there.
+    pub own: bool,
+    /// That is only looked at now.
+    pub still: bool,
+    /// When somebody looked last whether others have changed its file.
+    pub looked: Option<Instant>,
 }
 
 const FAR: [f64; 4] = [-1e7, -1e7, 1e7, 1e7];
@@ -138,7 +146,15 @@ impl Board {
     pub fn open(folder: &Path, state: &Value, now: i64) -> Result<Board, String> {
         let mut store = Store::new(folder.to_path_buf())?;
         let path = state["path"].as_str().map(PathBuf::from);
+        let (layer, own) = (state["layer"] == true, state["on"] == "canvas");
+        let mut name = None;
         let got = match (&path, state["space"].as_str()) {
+            // A canvas goes on without the file, which comes with the first thing that is drawn.
+            (Some(p), _) if layer && !p.exists() => {
+                store.idek = p.parent().unwrap_or(folder).into();
+                name = p.file_stem().map(|n| n.to_string_lossy().into_owned());
+                None
+            }
             (Some(p), _) => Some(store.load(p)?),
             (None, Some(s)) if state["new"] != json!(true) => store.open_idek(Path::new(s))?,
             (None, Some(s)) => {
@@ -150,7 +166,10 @@ impl Board {
                 None
             }
         };
-        let (doc, ops) = got.unwrap_or_else(|| (store.new_doc(now, space()), vec![]));
+        let (mut doc, ops) = got.unwrap_or_else(|| (store.new_doc(now, space()), vec![]));
+        if let Some(n) = name {
+            (doc.name, doc.space.on) = (n, if own { On::Canvas } else { On::Screen });
+        }
         let mut ed = Editor::new(doc, ops, Config::default());
         ed.idek_name = store.idek_name();
         ed.screens = vec![FAR];
@@ -169,7 +188,7 @@ impl Board {
             zoom,
             goal: None,
             room: Vec2::ZERO,
-            fit: at.is_none(),
+            fit: at.is_none() && !layer,
             first: now,
             born: Instant::now(),
             save_at: None,
@@ -186,12 +205,34 @@ impl Board {
             writing: None,
             holds: None,
             moved: None,
+            layer,
+            own,
+            still: false,
+            looked: None,
         })
     }
 
+    /// Its file, once it has one.
+    pub fn path(&self) -> PathBuf {
+        self.store.path_of(&self.ed.doc.name)
+    }
+
+    /// That is its file now, if need be by another name than before.
+    pub fn is_at(&mut self, path: &Value) -> bool {
+        self.store.follow(&mut self.ed.doc);
+        path.as_str().is_some_and(|p| self.path() == Path::new(p))
+    }
+
     pub fn state(&self) -> Value {
+        if self.layer {
+            let mut s = json!({ "path": self.path(), "layer": true });
+            if self.own {
+                s["on"] = json!("canvas");
+            }
+            return s;
+        }
         let mut s = json!({ "at": [self.middle.x.round(), self.middle.y.round(), (self.zoom * 1000.0).round() / 1000.0] });
-        if self.ed.doc.on_disk { s["path"] = json!(self.store.path_of(&self.ed.doc.name)) } else { s["space"] = json!(self.store.idek); s["new"] = json!(true) }
+        if self.ed.doc.on_disk { s["path"] = json!(self.path()) } else { s["space"] = json!(self.store.idek); s["new"] = json!(true) }
         s
     }
 
@@ -205,7 +246,7 @@ impl Board {
     }
 
     pub fn title(&self) -> String {
-        self.ed.doc.name.clone()
+        if self.own { "Canvas".into() } else { self.ed.doc.name.clone() }
     }
 
     pub fn place(&self) -> Place {
@@ -229,6 +270,16 @@ impl Board {
 
     fn time(&mut self) {
         self.ed.now = self.first + self.born.elapsed().as_millis() as i64;
+    }
+
+    /// The same on a canvas: what of it is at the upper left corner, measured from the corner of the main monitor, and how large it is
+    /// seen.
+    pub fn at_eye(&mut self, room: Vec2, [x, y, zoom]: [f64; 3]) {
+        let all = &self.ed.doc.space.monitors;
+        let c = all.iter().find(|m| m.primary).or(all.first()).map_or([0; 2], |m| [m.rect[0], m.rect[1]]).map(f64::from);
+        self.zoom = zoom;
+        self.middle = v(c[0] + x, c[1] + y) + v(room.x as f64, room.y as f64) * (0.5 / zoom);
+        self.at(room);
     }
 
     /// The board has this room now.
@@ -340,7 +391,7 @@ impl Board {
                     self.press(b, down, self.mouse);
                 }
                 Done::Wheel(by, held) => self.wheel(by[1] as f64 / 40.0, held, vec2(by[0] / 40.0, by[1] / 40.0)),
-                Done::Pinch(k) => self.zoom_at(k as f64),
+                Done::Pinch(k) if !self.layer => self.zoom_at(k as f64),
                 Done::Key { key, down, held } => {
                     let Some(k) = code(&key) else { continue };
                     if down || self.ed.is_held(k) {
@@ -372,6 +423,10 @@ impl Board {
                 self.ed.end(false);
                 self.ed.toast = None;
             }
+            if self.layer {
+                // The canvas follows, and brings this along.
+                return;
+            }
             let d = p - *from;
             self.pan = Some((p, true));
             self.goal = None;
@@ -394,12 +449,21 @@ impl Board {
         self.ed.set_screen(s, s, 1.0 / self.zoom);
     }
 
-    /// It zooms, unless something is being drawn or changed: then it does what the editor has for it.
-    fn wheel(&mut self, notches: f64, m: Held, by: Vec2) {
+    /// The editor has something for the wheel now: something is being drawn or changed, or it is over what it changes.
+    pub fn wheels(&self) -> bool {
         let held = [vk::TAB, vk::V, vk::F2, vk::F3].iter().any(|k| self.ed.is_held(*k));
-        if self.ed.busy() || self.ed.batch.is_some() || held || matches!(self.ed.ui, Open::Recent(_)) || self.ed.hot_grip().is_some() {
+        self.ed.busy() || self.ed.batch.is_some() || held || matches!(self.ed.ui, Open::Recent(_)) || self.ed.hot_grip().is_some()
+    }
+
+    /// It zooms, unless the editor has something for it.
+    fn wheel(&mut self, notches: f64, m: Held, by: Vec2) {
+        if self.wheels() {
             self.hold(m);
             return self.send(Input::Wheel { notches });
+        }
+        if self.layer {
+            // The canvas does that.
+            return;
         }
         if m.shift || m.alt || by.x != 0.0 && by.y == 0.0 {
             let d = if by.x != 0.0 { by.x as f64 } else { notches } * 60.0 / self.zoom;
@@ -459,6 +523,22 @@ impl Board {
         }
     }
 
+    /// Takes in what another program, or free mode, has drawn on it since. That is looked for now and then, or `now`. True: there was
+    /// something.
+    pub fn take_in(&mut self, now: bool) -> bool {
+        let mine = self.ed.busy() || self.ed.is_changing() || self.save_at.is_some() || !self.ed.history.unflushed().is_empty();
+        if mine || !now && self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+            return false;
+        }
+        self.looked = Some(Instant::now());
+        if !self.store.has_news(&self.ed.doc) {
+            return false;
+        }
+        let Ok((doc, ops)) = self.store.load(&self.path()) else { return false };
+        self.ed.replace_doc(doc, ops);
+        true
+    }
+
     /// What the editor wants done outside of it.
     pub fn effects(&mut self, cx: &mut Cx, area: Area) {
         for e in std::mem::take(&mut self.ed.effects) {
@@ -475,6 +555,8 @@ impl Board {
                     }
                     Err(e) => self.ed.toast(format!("It could not be renamed. {e}"), 4000),
                 },
+                // Nothing is going on any more that Esc could end.
+                Effect::Deactivate { .. } if self.layer => cx.say(Say::Close(area)),
                 Effect::CheatSheet => cx.run("", "cheat-sheet", Value::Null),
                 Effect::ListRecent => cx.open("explore", How::Tab, Some(area), json!({})),
                 Effect::Dialog(Dialog::OpenIdek) => cx.open("explore", How::Tab, Some(area), json!({"seek": "By Space"})),
@@ -591,7 +673,10 @@ impl Board {
         self.ed.cancel_all();
         self.ed.settle();
         self.keep(cx, area, true);
-        self.store.leave(&self.ed.doc, &self.ed.history);
+        // The canvas goes on with it, also if nothing is drawn yet.
+        if !self.layer {
+            self.store.leave(&self.ed.doc, &self.ed.history);
+        }
     }
 
     /// The color of what is drawn at the pointer, else of the board.

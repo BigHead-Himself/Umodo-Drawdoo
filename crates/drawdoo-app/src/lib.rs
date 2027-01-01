@@ -170,10 +170,16 @@ impl Drawdoo {
         let Some(b) = self.boards.get_mut(&a) else {
             return parts::show::nothing(ui, "triangle-alert", "It can't be opened", "The file is gone, or it isn't a drawdoo.");
         };
-        if v.focus {
+        b.still = v.still;
+        if v.still {
+            self.last.take_if(|l| *l == a);
+        } else if v.focus {
             self.last = Some(a);
         }
-        b.at(ui.available_size());
+        match v.eye {
+            Some(eye) => b.at_eye(ui.available_size(), eye),
+            None => b.at(ui.available_size()),
+        }
         let r = parts::board::board(ui, "board");
         b.input(r.input());
         if let Some(l) = r.takes(&["files", "items"]) {
@@ -188,7 +194,8 @@ impl Drawdoo {
             b.moved = None;
         }
         b.look_under(show::BOARD);
-        r.wants(parts::board::Board::default().keys(b.keys()).grabs(b.ed.busy()));
+        // A canvas has the wheel and the right button, as long as there is nothing for them here.
+        r.wants(parts::board::Board::default().keys(b.keys()).grabs(b.ed.busy()).lets(b.layer && !b.wheels()));
         let r = r.on_hover_cursor(b.cursor());
         r.fill(|ui| b.show(ui));
         if b.ed.is_changing() && b.down.is_none() && b.holds.is_none() {
@@ -303,10 +310,77 @@ impl Drawdoo {
         }
     }
 
+    /// From the screen to a canvas, and back. `file`: that one comes over the screen. `from`: the area that wants that.
+    fn canvas(&mut self, cx: &mut Cx, file: Option<PathBuf>, from: Option<Area>) {
+        let free = self.free.state().unwrap_or(0);
+        if file.is_none() && free & free::ACTIVE == 0 && self.boards.iter().any(|(a, b)| b.own && !b.still && cx.shown.contains(a)) {
+            return cx.toast("info", "This is drawn on the canvas itself. Only what is drawn on a screen there can go over the screen");
+        }
+        let here = match &file {
+            Some(p) => self.boards.iter().find(|(_, b)| b.layer && b.path() == *p).map(|x| *x.0),
+            None if free & free::ACTIVE != 0 => None,
+            None => {
+                let on = |still: bool| self.boards.iter().find(|(a, b)| b.layer && !b.own && b.still == still && cx.shown.contains(a)).map(|x| *x.0);
+                // What is seen over the screen comes before one that nobody draws on.
+                let seen = free & (free::VISIBLE | free::OBJECTS) == free::VISIBLE | free::OBJECTS;
+                on(false).or_else(|| on(true).filter(|_| !seen))
+            }
+        };
+        let Some(file) = file.or_else(|| here.map(|a| self.boards[&a].path())) else { return self.free(cx, free::cmd::CANVAS) };
+        if let Some((a, b)) = here.and_then(|a| Some((a, self.boards.get_mut(&a)?))) {
+            // All of it is in the file before that is read again.
+            b.ed.cancel_all();
+            b.ed.settle();
+            b.keep(cx, a, true);
+        }
+        if let Err(e) = self.free.open(file, cx, &self.folder) {
+            return cx.toast("triangle-alert", e);
+        }
+        if let Some(a) = here {
+            cx.say(Say::Close(a));
+        }
+        // What was behind the window is what is drawn over.
+        if let Some(a) = from.or(here) {
+            cx.run("", "minimize", json!({ "from": a }));
+        }
+    }
+
     /// The boards in windows. What free mode draws isn't one of them.
     fn own_boards(&mut self) -> impl Iterator<Item = (&Area, &mut Board)> {
         let free = self.free.area;
         self.boards.iter_mut().filter(move |(a, _)| Some(**a) != free)
+    }
+
+    /// The contexts that hold now, and what the tips bar says of it.
+    fn holds(&mut self, cx: &mut Cx) {
+        let over = self.free.area.filter(|a| cx.shown.contains(a));
+        let drawing = self.drawing;
+        let Some(b) = over.or(self.last).and_then(|a| self.boards.get_mut(&a)) else { return cx.tips_bar(Default::default()) };
+        if over.is_some() {
+            // The tips bar there is told with everything else: see `Free::hear`.
+            cx.context("mode/free");
+        } else {
+            cx.tips_bar(if drawing { bar(&mut b.ed) } else { Default::default() });
+            cx.context(if b.layer { "mode/canvas" } else { "mode/board" });
+        }
+        let e = &b.ed;
+        if e.creating() {
+            cx.context("drawing");
+        } else if e.busy() || e.is_changing() {
+            cx.context("changing");
+        }
+        if e.batch.is_some() {
+            cx.context("circle");
+        }
+        if !e.selected().is_empty() {
+            cx.context(&format!("selected/{}", e.selected().len()));
+        }
+        cx.context(match e.hint {
+            Some(drawdoo_edit::editor::Hint::Extremity(_)) => "over/end",
+            Some(drawdoo_edit::editor::Hint::Curve(_)) => "over/curve",
+            _ if e.hovers() => "over/point",
+            _ => "over/nothing",
+        });
     }
 }
 
@@ -344,6 +418,9 @@ impl App for Drawdoo {
             // The two of them have CapsLock+H, when it is pressed and when it is let go: assets/hotkeys/Drawdoo.ukeys.
             c("free-peek", "Free mode: hide or show", "eye", &[]).about("What is drawn. While free mode is on, it is only hidden until the key is let go"),
             c("free-peek-end", "Free mode: show again", "eye", &[]),
+            c("canvas", "Free mode: on a canvas, and back", "shapes", &["CapsLock+Tab"]).everywhere().about("What is drawn over the screen goes on on a canvas of Idex, where there is room around the screen"),
+            // While somebody draws on a canvas, CapsLock+F is for this: the same file.
+            c("leave", "Stop drawing on the canvas", "log-out", &[]).when("mode/canvas").about("Its boxes can be used again. Esc does the same"),
             c("free-help", "Free mode: its cheat sheet", "keyboard", &[]).about("Esc+Alt, while free mode is on"),
             c("snip", "Snip", "crop", &["LWin+RMouse"]).everywhere().about("Cuts a piece out of the screen, and leaves it there"),
         ]);
@@ -354,7 +431,7 @@ impl App for Drawdoo {
         let contexts = vec![
             Context::new("drawdoo:on", "Free mode is on", ""),
             Context::new("drawdoo:over-screen", "What is used belongs to free mode", "A panel over the screen, or the cheat sheet there"),
-            Context::new("drawdoo:mode", "How Drawdoo draws", "Its value is board or free"),
+            Context::new("drawdoo:mode", "How Drawdoo draws", "Its value is free, canvas or board"),
             Context::new("drawdoo:over", "What the pointer is on", "Its value is point, end, curve or nothing"),
             Context::new("drawdoo:drawing", "Something new is being drawn", ""),
             Context::new("drawdoo:changing", "Something is being changed", ""),
@@ -421,6 +498,13 @@ impl App for Drawdoo {
             return self.free.opened(cx, a);
         }
         if kind == "board" {
+            // A layer that only has another name now goes on as it is.
+            if let Some(b) = self.boards.get_mut(&a) {
+                b.keep(cx, a, true);
+                if b.layer && state["layer"] == true && b.is_at(&state["path"]) {
+                    return;
+                }
+            }
             match Board::open(&self.folder, state, cx.now().at / 1000) {
                 Ok(b) => drop(self.boards.insert(a, b)),
                 Err(e) => cx.toast("triangle-alert", e),
@@ -470,8 +554,23 @@ impl App for Drawdoo {
 
     fn event(&mut self, cx: &mut Cx, name: &str, with: &Value) {
         match name {
-            // Broken off, it comes again, unless it never gets far.
-            "free" if !self.free.hear(cx) && self.began.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) => self.ready = Some(Instant::now() + Duration::from_secs(10)),
+            "free" => {
+                // Broken off, it comes again, unless it never gets far.
+                if !self.free.hear(cx) && self.began.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
+                    self.ready = Some(Instant::now() + Duration::from_secs(10));
+                }
+                let goes = self.free.goes.take();
+                // A board may show what was drawn there.
+                if std::mem::take(&mut self.free.saved) || goes.is_some() {
+                    let new = self.own_boards().fold(false, |new, (_, b)| b.take_in(true) || new);
+                    if new {
+                        cx.waker.wake();
+                    }
+                }
+                if let Some(p) = goes {
+                    cx.run("idex", "draw-on", json!({ "path": p }));
+                }
+            }
             "over" => self.free.told(with),
             // The × of the tips bar.
             "over-tips" => {
@@ -495,34 +594,8 @@ impl App for Drawdoo {
         }
         for (a, b) in self.own_boards() {
             b.keep(cx, *a, false);
+            b.take_in(false);
         }
-        let drawing = self.drawing;
-        let Some(b) = over.or(self.last).and_then(|a| self.boards.get_mut(&a)) else { return cx.tips_bar(Default::default()) };
-        if over.is_some() {
-            // The tips bar there is told with everything else: see `Free::hear`.
-            cx.context("mode/free");
-        } else {
-            cx.tips_bar(if drawing { bar(&mut b.ed) } else { Default::default() });
-            cx.context("mode/board");
-        }
-        let e = &b.ed;
-        if e.creating() {
-            cx.context("drawing");
-        } else if e.busy() || e.is_changing() {
-            cx.context("changing");
-        }
-        if e.batch.is_some() {
-            cx.context("circle");
-        }
-        if !e.selected().is_empty() {
-            cx.context(&format!("selected/{}", e.selected().len()));
-        }
-        cx.context(match e.hint {
-            Some(drawdoo_edit::editor::Hint::Extremity(_)) => "over/end",
-            Some(drawdoo_edit::editor::Hint::Curve(_)) => "over/curve",
-            _ if e.hovers() => "over/point",
-            _ => "over/nothing",
-        });
     }
 
     fn view(&mut self, ui: &mut Ui, cx: &mut Cx, v: &View) {
@@ -574,7 +647,8 @@ impl App for Drawdoo {
         }
     }
 
-    fn drawn(&mut self, _: &mut Cx) {
+    fn drawn(&mut self, cx: &mut Cx) {
+        self.holds(cx);
         self.free.give_back(&mut self.boards);
     }
 
@@ -596,6 +670,16 @@ impl App for Drawdoo {
             "free-help" => self.free(cx, free::cmd::CHEAT_SHEET),
             "free-screen" => self.free(cx, free::cmd::SCREEN),
             "snip" => self.free(cx, free::cmd::SNIP),
+            "canvas" => {
+                let file = Some(r.args.text("path")).filter(|p| !p.is_empty()).map(PathBuf::from);
+                self.canvas(cx, file, r.args.get("from").as_u64());
+            }
+            "leave" => {
+                let on = at.filter(|a| self.boards[a].layer).or_else(|| self.boards.iter().find(|(a, b)| b.layer && !b.still && cx.shown.contains(a)).map(|x| *x.0));
+                if let Some(a) = on {
+                    cx.say(Say::Close(a));
+                }
+            }
             // Without a board, as from Mindoo, it comes in a window of its own.
             "recordings" if at.is_none() => cx.open("recordings", How::PopUp, None, Value::Null),
             n @ ("color" | "new-objects" | "recordings") => {
@@ -604,7 +688,7 @@ impl App for Drawdoo {
             }
             // Over the screen, nothing is zoomed.
             n @ ("show-all" | "zoom-one") => {
-                if let Some(b) = at.filter(|_| !over).and_then(|a| self.boards.get_mut(&a)) {
+                if let Some(b) = at.filter(|_| !over).and_then(|a| self.boards.get_mut(&a)).filter(|b| !b.layer) {
                     if n == "show-all" { b.show_all(false) } else { b.zoom_to(1.0) }
                 }
             }

@@ -745,6 +745,7 @@ impl App {
             hooks::rehook();
             return;
         }
+        self.take_in();
         self.refresh_screens();
         self.active = true;
         self.visible = true;
@@ -1006,6 +1007,9 @@ impl App {
     }
 
     fn set_visible(&mut self, on: bool) {
+        if on && !self.visible {
+            self.take_in();
+        }
         self.visible = on;
         self.publish();
         self.force_render();
@@ -1062,6 +1066,9 @@ impl App {
             self.moved();
         } else if was_new && self.editor.doc.on_disk {
             self.publish();
+        }
+        if let Some(l) = &self.panels {
+            l.say(|n| n.saved = true);
         }
     }
 
@@ -1129,10 +1136,49 @@ impl App {
             return self.open_idek(path);
         }
         // A drawdoo file: its folder is its idek.
-        self.leave_current();
+        if self.editor.doc.on_disk && self.store.path_of(&self.editor.doc.name) == path { self.flush() } else { self.leave_current() }
         match self.store.load(path) {
             Ok((doc, ops)) => self.show_doc(doc, ops),
             Err(e) => self.editor.toast(format!("Could not open {e}"), 3000),
+        }
+    }
+
+    /// Somebody may have drawn on it elsewhere while this was off, as on a canvas.
+    fn take_in(&mut self) {
+        if self.editor.busy() {
+            return;
+        }
+        self.flush();
+        if !self.store.has_news(&self.editor.doc) {
+            return;
+        }
+        match self.store.load(&self.store.path_of(&self.editor.doc.name)) {
+            Ok((doc, ops)) => {
+                self.editor.replace_doc(doc, ops);
+                self.publish();
+            }
+            Err(e) => log(&format!("what is new in it could not be read: {e}")),
+        }
+    }
+
+    /// It goes on on a canvas: everything is in its file, and nothing of it is over the screen any more.
+    fn to_canvas(&mut self) {
+        let was = self.active && !self.constrained;
+        self.deactivate(true);
+        self.flush();
+        match self.store.make(&mut self.editor.doc) {
+            Ok(p) => {
+                self.publish();
+                if let Some(l) = &self.panels {
+                    l.say(|n| n.goes = Some(p));
+                }
+            }
+            Err(e) => {
+                if was {
+                    self.activate();
+                }
+                self.editor.toast(format!("It can't go onto a canvas: {e}"), 4000);
+            }
         }
     }
 
@@ -2030,7 +2076,7 @@ impl App {
         }
         // The commands that show Drawdoo or turn it on: on another virtual desktop they bring it to the one shown
         // (CapsLock & h shows it there, as it was); in front of Task Manager they do nothing.
-        if matches!(cmd, 1 | 2 | 4 | 5 | 8 | 23 | 24) && !self.replay {
+        if matches!(cmd, 1 | 2 | 4 | 5 | 8 | 23 | 24 | 27) && !self.replay {
             match guard::away() {
                 guard::Away::TaskManager => {
                     log("Task Manager is in front: Drawdoo stays hidden and off");
@@ -2132,6 +2178,14 @@ impl App {
                     self.force_render();
                 }
             }
+            // One that was on a canvas comes over the screen again.
+            27 => {
+                if let Some(p) = self.panels.as_ref().and_then(Lender::opens) {
+                    self.open_path(&p);
+                    self.activate();
+                }
+            }
+            28 => self.to_canvas(),
             100 => self.refresh_screens(),
             _ => {}
         }

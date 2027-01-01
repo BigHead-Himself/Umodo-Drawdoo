@@ -4,6 +4,7 @@
 use crate::editor::Editor;
 use crate::store::Store;
 use crate::tools::Tools;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -61,6 +62,10 @@ pub struct News {
     /// The cheat sheet is wanted, or has to go.
     pub sheet: bool,
     pub did: Vec<Did>,
+    /// Something more is in the file of what is drawn.
+    pub saved: bool,
+    /// What is drawn goes on on a canvas. It is in this file, and not over the screen any more.
+    pub goes: Option<PathBuf>,
     /// Why it couldn't start.
     pub wrong: Option<String>,
 }
@@ -86,6 +91,7 @@ struct Both {
     news: Mutex<News>,
     told: Mutex<Told>,
     commands: Mutex<Vec<usize>>,
+    opens: Mutex<Option<PathBuf>>,
     asked: Mutex<Option<Asked>>,
     /// Free mode has ended.
     gone: AtomicBool,
@@ -133,6 +139,11 @@ impl Lender {
     /// What it is to do, as its commands are numbered.
     pub fn commands(&self) -> Vec<usize> {
         std::mem::take(&mut self.0.commands.lock().unwrap())
+    }
+
+    /// The drawdoo that one of them is about.
+    pub fn opens(&self) -> Option<PathBuf> {
+        self.0.opens.lock().unwrap().take()
     }
 
     /// The app waits for what is drawn.
@@ -195,6 +206,12 @@ impl Borrower {
     pub fn ask(&self, what: usize) {
         self.0.commands.lock().unwrap().push(what);
         self.wake();
+    }
+
+    /// The same with a command that is about a drawdoo.
+    pub fn open(&self, what: usize, file: PathBuf) {
+        *self.0.opens.lock().unwrap() = Some(file);
+        self.ask(what);
     }
 
     fn wake(&self) {

@@ -551,6 +551,9 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, (lent, s): (bool, O
             if toggle::switch(ui, &mut on, "Free mode").tip(if lent { "Off: what is drawn stays, and the mouse is for the programs under it again" } else { "Draws over the whole screen, with every program under it" }).changed() {
                 run.push(free::cmd::TOGGLE);
             }
+            if lent && ui.add(Btn::new(name("On a canvas")).icon("shapes").tip(tip("On a canvas", "It goes on in Idex, where there is room around the screen. The same key brings it back")).hot("CapsLock+Tab")).clicked() {
+                run.push(free::cmd::CANVAS);
+            }
             let hidden = s.is_some_and(|s| s & free::VISIBLE == 0);
             ui.add_enabled_ui(s.is_some(), |ui| {
                 if ui.add(Btn::new(name("Hide")).icon("eye-off").tip(tip("Hide", "What free mode has drawn")).on(hidden)).clicked() {

@@ -25,6 +25,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 /// What a drawdoo is called until it is saved for the first time.
 const NEW: &str = "new drawdoo";
+const OF_CANVAS: &str = "It belongs to its canvas, and has no name of its own";
 
 pub struct Store {
     /// The drawdoos folder: the ideks and the counters.
@@ -35,6 +36,8 @@ pub struct Store {
     id: Option<String>,
     /// The files of the drawdoo that is open.
     files: Files,
+    /// When its file was written and how long it was, when `has_news` looked at it last.
+    looked: Option<(std::time::SystemTime, u64)>,
 }
 
 enum Files {
@@ -125,6 +128,12 @@ fn folder_name(p: &Path) -> String {
     p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
 }
 
+/// What is drawn on a canvas itself is kept with the canvas, in the `_space` of its space. That folder is no space of its own, and the
+/// drawdoo has no name that anybody gives it.
+fn is_of_canvas(folder: &Path) -> bool {
+    folder.components().any(|c| c.as_os_str() == "_space")
+}
+
 /// A folder that is an idek.
 pub fn is_idek(p: &Path) -> bool {
     dfile::space_file(p).is_file()
@@ -134,7 +143,7 @@ impl Store {
     /// The drawdoos folder (made if missing). No idek is open yet (`open_idek` or `new_idek`).
     pub fn new(dir: PathBuf) -> Result<Store, String> {
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(Store { idek: dir.join("space-00000"), dir, id: None, files: Files::Here(Box::default()) })
+        Ok(Store { idek: dir.join("space-00000"), dir, id: None, files: Files::Here(Box::default()), looked: None })
     }
 
     /// The open idek's name (its folder's).
@@ -286,6 +295,22 @@ impl Store {
         true
     }
 
+    /// Another program has written the open drawdoo since it was read or saved here last.
+    pub fn has_news(&mut self, doc: &Doc) -> bool {
+        let p = self.path_of(&doc.name);
+        let Files::Here(open) = &self.files else { return false };
+        let at = fs::metadata(&p).ok().filter(|_| doc.on_disk).and_then(|m| Some((m.modified().ok()?, m.len())));
+        if at.is_none() || at == self.looked {
+            return false;
+        }
+        // A file that can't be read just now is looked at again, and so is one with news until they are taken in.
+        let other = open.is_other(&p);
+        if other == Some(false) {
+            self.looked = at;
+        }
+        other == Some(true)
+    }
+
     /// What a drawdoo holds, without opening it.
     pub fn read(path: &Path) -> Result<Doc, String> {
         Open::load(path).map(|o| o.1)
@@ -299,6 +324,9 @@ impl Store {
 
     /// The idek's folder made (on its first save), with which drawdoo opens with it.
     fn ensure_idek(idek: &Path, name: &str) -> Result<(), String> {
+        if is_of_canvas(idek) {
+            return fs::create_dir_all(idek).map_err(|e| format!("{}: {e}", idek.display()));
+        }
         dfile::write_space(idek, Some(name).filter(|n| *n != NEW), None).map(drop)
     }
 
@@ -342,6 +370,19 @@ impl Store {
         true
     }
 
+    /// The file of the open drawdoo, which is made here if nothing has been drawn yet. Whatever was is saved already.
+    pub fn make(&mut self, doc: &mut Doc) -> Result<PathBuf, String> {
+        if !doc.on_disk {
+            let Files::Here(open) = &mut self.files else { return Err("It is just being saved".into()) };
+            let name = if doc.name == NEW { format!("drawdoo-{:05}", Store::next_number(&self.dir, &self.idek)) } else { doc.name.clone() };
+            Store::ensure_idek(&self.idek, &name)?;
+            open.save(&dfile::path_of(&self.idek, &name), doc, &[], |o| Some(describe::looks(o, doc)))?;
+            (doc.name, doc.on_disk) = (name, true);
+            self.id = dfile::read_space(&self.idek).map(|s| s.id);
+        }
+        Ok(self.path_of(&doc.name))
+    }
+
     /// Waits for a save that is under way.
     fn settle(&mut self) {
         if let Files::Away { back, .. } = &self.files {
@@ -377,6 +418,9 @@ impl Store {
 
     /// Insert / Space+N: the drawdoo gets a new name, made safe for Windows and not taken in its idek.
     pub fn rename(&mut self, doc: &Doc, wanted: &str) -> Result<String, String> {
+        if is_of_canvas(&self.idek) {
+            return Err(OF_CANVAS.into());
+        }
         let clean = usable(wanted)?;
         self.settle();
         let name = free(&clean, |n| n != doc.name && (self.path_of(n).exists() || self.idek.join(format!("{n}.draw.tcore")).exists()));
@@ -390,6 +434,9 @@ impl Store {
     /// Space+N: the idek's new name (its folder renamed where it is, in the drawdoos folder or `snips`; not one
     /// taken there).
     pub fn rename_idek(&mut self, wanted: &str) -> Result<String, String> {
+        if is_of_canvas(&self.idek) {
+            return Err(OF_CANVAS.into());
+        }
         let clean = usable(wanted)?;
         self.settle();
         let parent = self.idek.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.dir.clone());
@@ -448,7 +495,9 @@ impl Store {
     /// (Mindoo may still want its steps). An idek left with nothing else goes too.
     pub fn leave(&mut self, doc: &Doc, history: &History) {
         self.settle();
-        if doc.on_disk && doc.objects.is_empty() && self.only_look().is_none() {
+        // Something may have been drawn on it elsewhere since.
+        let is_empty = |s: &Store| Store::read(&s.path_of(&doc.name)).is_ok_and(|d| d.objects.is_empty());
+        if doc.on_disk && doc.objects.is_empty() && self.only_look().is_none() && is_empty(self) {
             let drawdoo = self.path_of(&doc.name);
             if history.ops.is_empty() {
                 let _ = fs::remove_file(drawdoo);
@@ -615,6 +664,58 @@ mod tests {
         }
         assert_eq!(st.rename(&doc, "a/b").unwrap(), "a-b");
         assert!(why_other("a/b", "a-b").unwrap().contains("can't have") && why_other("a", "a (2)").unwrap().contains("already") && why_other(" a ", "a").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn somebody_else_goes_on_with_a_drawdoo() {
+        let dir = folder("both");
+        let mut st = Store::new(dir.clone()).unwrap();
+        st.new_idek();
+        let mut doc = st.new_doc(1_000, Space::default());
+        // It gets its file before anything is drawn.
+        let p = st.make(&mut doc).unwrap();
+        assert!(p.exists() && doc.on_disk && doc.name == "drawdoo-00001" && st.make(&mut doc).unwrap() == p);
+        assert!(!st.has_news(&doc));
+        let mut other = Store::new(dir.clone()).unwrap();
+        let (mut theirs, ops) = other.load(&p).unwrap();
+        let mut h = History::from_ops(ops);
+        let id = draws(&mut theirs, &mut h, 2_000);
+        save(&mut other, &mut theirs, &mut h);
+        assert!(!other.has_news(&theirs), "what it wrote itself is none");
+        assert!(st.has_news(&doc) && st.has_news(&doc), "until it is taken in");
+        // Nothing had been drawn here. It doesn't go for that.
+        st.leave(&doc, &History::default());
+        assert!(p.exists());
+        let (now, ops) = st.load(&p).unwrap();
+        assert!(now.objects.len() == 1 && ops.len() == 1 && !st.has_news(&now));
+        assert_eq!(now.objects[0].points.len(), theirs.get(id).unwrap().points.len());
+        // Really empty, it goes.
+        let mut doc = now;
+        let mut h = History::from_ops(ops);
+        let o = doc.objects.remove(0);
+        h.push(&mut doc, Op { t: 3_000, action: "deleted".into(), changes: vec![Change { id: o.id, before: Some(o), after: None }], ..Op::default() });
+        save(&mut st, &mut doc, &mut h);
+        st.leave(&doc, &h);
+        assert!(!p.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_drawn_on_a_canvas_itself_makes_no_space() {
+        let dir = folder("canvas");
+        let mut st = Store::new(dir.join("drawdoos")).unwrap();
+        st.idek = dir.join("Trip/_space/idex");
+        let mut doc = st.new_doc(1_000, Space::default());
+        doc.name = "_".into();
+        let mut h = History::default();
+        draws(&mut doc, &mut h, 2_000);
+        save(&mut st, &mut doc, &mut h);
+        let p = dir.join("Trip/_space/idex/_.draw");
+        assert!(p.is_file() && st.path_of(&doc.name) == p && !dir.join("Trip/_space/idex/_space").exists());
+        assert!(st.rename(&doc, "Other").is_err() && st.rename_idek("Other").is_err() && p.is_file());
+        let png = st.add_picture_bytes(b"x", "sun", &doc).unwrap();
+        assert!(dir.join("Trip/_space/idex").join(png).is_file() && !dir.join("Trip/_space/idex/_space").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -9,10 +9,10 @@ publish = false
 
 [workspace.dependencies]
 # What all of Umodo shares, pinned to a commit of Umodo-Core's branch big-lift: pin a release once there is one.
-draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
-umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
-umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
-umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "9c3eaf93bd1471412304298924db990dc8fcc4a7" }
+draw-core = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "52828d108c55fb967e09fe16ada44f5704cfdf46" }
+umodo-formats = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "52828d108c55fb967e09fe16ada44f5704cfdf46" }
+umodo-sdk = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "52828d108c55fb967e09fe16ada44f5704cfdf46" }
+umodo-try = { git = "https://github.com/BigHead-Himself/Umodo-Core", rev = "52828d108c55fb967e09fe16ada44f5704cfdf46" }
 
 # Debug builds: light optimisation for our code, full for dependencies.
 [profile.dev]

@@ -1,9 +1,10 @@
 {
   "umodo": "keys/1",
   "title": "Drawdoo",
-  "about": "Hotkeys of free mode that Drawdoo's commands can't have by themselves.",
+  "about": "Hotkeys that Drawdoo's commands can't have by themselves.",
   "icon": "pencil",
   "keys": [
+    {"hotkey": "CapsLock+F", "id": "leave", "title": "Stop drawing on the canvas", "does": "drawdoo:leave", "when": ["drawdoo:mode/canvas", "!drawdoo:on"]},
     {"hotkey": "CapsLock+H", "id": "peek", "title": "Hide or show what is drawn", "does": "drawdoo:free-peek"},
     {"hotkey": "CapsLock+H", "id": "peek-end", "title": "Show it again", "type": "release", "does": "drawdoo:free-peek-end"}
   ]
