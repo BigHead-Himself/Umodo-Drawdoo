@@ -25,8 +25,7 @@ const WHEEL: [(Option<WheelMode>, &str, u16); 7] = [
 /// A button for an action. `text`: with its name on it.
 fn button(ui: &mut Ui, name: &str, text: bool, on: bool, todo: &mut Vec<String>) {
     let a = get(name);
-    let tip = if a.about.is_empty() { a.title } else { a.about };
-    if ui.add(Btn::new(if text { a.title } else { "" }).icon(a.icon).tip(if text { tip } else { a.title }).hot(a.hot).on(on)).clicked() {
+    if ui.add(Btn::new(if text { a.title } else { "" }).icon(a.icon).tip(a.tip(text)).hot(a.key()).on(on)).clicked() {
         todo.push(name.into());
     }
 }
@@ -130,15 +129,15 @@ impl Drawdoo {
 
 fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
     let makes = [
-        (Make::Free, "pencil", "Free hand", "Q, or F1+Q to stay"),
-        (Make::Line, "slash", "Line", "A, or F1+A to stay"),
-        (Make::Arrow, "move-up-right", "Arrow", "Z, or F1+Z to stay"),
-        (Make::Square, "square", "Square", "S, or F1+S to stay"),
-        (Make::Rect, "rectangle-horizontal", "Rectangle", "D, or F1+D to stay"),
+        (Make::Free, "pencil", "Free hand", "F1+Q"),
+        (Make::Line, "slash", "Line", "F1+A"),
+        (Make::Arrow, "move-up-right", "Arrow", "F1+Z"),
+        (Make::Square, "square", "Square", "F1+S"),
+        (Make::Rect, "rectangle-horizontal", "Rectangle", "F1+D"),
     ];
     wrapped(ui, |ui| {
         for (m, icon, title, hot) in makes {
-            if ui.add(Btn::new(title).icon(icon).tip("What a drag on the empty board draws").hot(hot).on(b.ed.defaults.lmouse == m)).clicked() {
+            if ui.add(Btn::new(title).icon(icon).tip(format!("What a drag on the empty board draws. {} alone draws one from the pointer", &hot[3..])).hot(hot).on(b.ed.defaults.lmouse == m)).clicked() {
                 b.ed.defaults.lmouse = m;
             }
         }
@@ -147,7 +146,7 @@ fn draw(ui: &mut Ui, b: &mut Board, _: &mut Vec<String>) {
     ui.add_space(4.0);
     wrapped(ui, |ui| {
         let corner = b.ed.defaults.s_flip;
-        if ui.add(Btn::new(if corner { "From a corner" } else { "From the center" }).icon(if corner { "square-dot" } else { "square-square" }).tip("How squares and rectangles grow. Shift while drawing: the other way; Space+S, Space+D: once").hot("F2+S, F2+D")).clicked() {
+        if ui.add(Btn::new(if corner { "From a corner" } else { "From the center" }).icon(if corner { "square-dot" } else { "square-square" }).tip("How squares and rectangles grow. Shift while drawing: the other way; Space+S, Space+D: once. Also F2+D").hot("F2+S")).clicked() {
             (b.ed.defaults.s_flip, b.ed.defaults.d_flip) = (!corner, !corner);
         }
         for (on, icon, text, tip, hot) in [(&mut b.tools.axis, "move-3d", "Hold the axis", "Lines go straight along X or Y", "Ctrl"), (&mut b.tools.ignore, "crosshair", "Ignore what is under the pointer", "Starts something new also on top of a point, an end or a curve", "Space")] {
@@ -232,7 +231,7 @@ fn edit(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
     ui.add_space(2.0);
     wrapped(ui, |ui| {
         button(ui, "close", true, false, todo);
-        if ui.add(Btn::new("Move the nearest").icon("move").tip("Dragging moves the nearest object, whatever is selected").hot("Space held").on(b.tools.nearest)).clicked() {
+        if ui.add(Btn::new("Move the nearest").icon("move").tip("Dragging moves the nearest object, whatever is selected").hot("Space").on(b.tools.nearest)).clicked() {
             b.tools.nearest = !b.tools.nearest;
         }
         button(ui, "arrow", true, false, todo);
@@ -249,7 +248,7 @@ fn edit(ui: &mut Ui, b: &mut Board, todo: &mut Vec<String>) {
                 }
             }
         });
-        let m = ui.add(Btn::new("Align").icon("align-center-vertical").tip("Points, or whole objects").hot("Top").arrow());
+        let m = ui.add(Btn::new("Align").icon("align-center-vertical").tip("Points, or whole objects").hot("`").arrow());
         pop::menu(&m, |ui| {
             pop::menu_title(ui, "Points");
             for (n, icon, text) in [(0, "align-center-vertical", "X of the active point"), (1, "align-center-horizontal", "Y of the active point"), (2, "align-center-vertical", "X in the middle of them all"), (3, "align-center-horizontal", "Y in the middle of them all")] {
@@ -533,7 +532,7 @@ fn drawdoo(ui: &mut Ui, cx: &mut Cx, a: Area, b: &mut Board, todo: &mut Vec<Stri
                 run.push(free::cmd::SNIP);
             }
             ui.add_enabled_ui(s.is_some(), |ui| {
-                if ui.add(Btn::new(name("Quit")).icon("power").tip(tip("Quit", "Ends the program of free mode")).hot("Ctrl+Shift+Alt+PrintScreen")).clicked() {
+                if ui.add(Btn::new(name("Quit")).icon("power").tip(tip("Quit", "Ends the program of free mode. Ctrl+Shift+Alt+PrintScreen does it wherever you are"))).clicked() {
                     run.push(free::cmd::QUIT);
                 }
             });

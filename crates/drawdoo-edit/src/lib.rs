@@ -18,6 +18,7 @@
 //! - `store`: the files of the drawdoo that is open, and of its space.
 //! - `scribble`: the scribbles look's pencil strokes (F6).
 //! - `tips`: the tips bar's hints (the keys that matter now).
+//! - `written`: the keys of text fields.
 //!
 //! Coordinates are physical screen pixels (or the pixels of an image, later);
 //! sizes from the plan are full-HD pixels, multiplied by the screen's scale.
@@ -36,3 +37,4 @@ pub mod scribble;
 pub mod store;
 pub mod stored;
 pub mod tips;
+pub mod written;

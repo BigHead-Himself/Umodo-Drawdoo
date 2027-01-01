@@ -345,6 +345,16 @@ impl Board {
                     t.chars().for_each(|c| self.send(Input::Char(c)));
                     took.push(n);
                 }
+                Event::Copy | Event::Cut if focus && !typing && self.ed.wants_text() => {
+                    if let Some(s) = self.ed.picked_text(matches!(e, Event::Cut)) {
+                        ui.ctx().copy_text(s);
+                    }
+                    took.push(n);
+                }
+                Event::Paste(s) if focus && !typing && self.ed.wants_text() => {
+                    self.ed.put_text(s);
+                    took.push(n);
+                }
                 Event::Copy | Event::Cut if focus && !typing => {
                     self.ed.act("copy");
                     if matches!(e, Event::Cut) {

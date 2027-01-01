@@ -473,6 +473,7 @@ impl App {
         let (doc, ops) = opened.unwrap_or_else(|| (store.new_doc(now, screen_space(&screens, desktop)), Vec::new()));
         let mut editor = Editor::new(doc, ops, settings.editor());
         editor.over_screen = true;
+        editor.wide = Some(std::sync::Arc::new(|s| render::text_w(s, 14.0, false) as f64));
         editor.now = now;
         editor.idek_name = store.idek_name();
         // The settings stay as they were left (Space+N names, F5 / F6 looks, the padlock, F4's defaults).
@@ -1998,6 +1999,18 @@ impl App {
                     self.editor.toast(if ok { "Image copied" } else { "Could not copy the image (its file is gone, or another program holds the clipboard)" }, if ok { 1000 } else { 3000 });
                 }
                 Effect::CopyColor => self.copy_color(),
+                // (A replay leaves the clipboard alone unless told otherwise.)
+                Effect::CopyText(_) | Effect::PasteText if self.replay && !self.replay_clipboard => {}
+                Effect::CopyText(s) => {
+                    if !clipboard::set_text(self.msg_hwnd, &s) {
+                        self.editor.toast("Another program holds the clipboard", 1500);
+                    }
+                }
+                Effect::PasteText => {
+                    if let Some(s) = clipboard::text(self.msg_hwnd) {
+                        self.editor.put_text(&s);
+                    }
+                }
                 Effect::SlowMouse(notches) => {
                     let what = mouse::turn(notches);
                     self.editor.toast(what, 900);

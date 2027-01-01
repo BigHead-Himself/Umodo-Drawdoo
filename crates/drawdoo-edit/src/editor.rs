@@ -26,6 +26,7 @@ use crate::ops::{self, History, Op};
 use crate::readout::ColorFormat;
 use crate::stored::{self, Make};
 use crate::tips;
+use crate::written::{Did, Written};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -123,6 +124,10 @@ pub enum Input {
 /// What the host must do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// A text goes to the clipboard, from a text field.
+    CopyText(String),
+    /// The text on the clipboard comes into the text field: `put_text`.
+    PasteText,
     /// true: swallow the pointer's moves and send `Input::Delta` (the editor
     /// places the pointer with `Warp`); false: back to normal.
     Relative(bool),
@@ -652,7 +657,7 @@ pub struct ColorPanel {
     pub locked: bool,
     pub cols: Vec<ColorColumn>,
     /// The text field being typed into: column, slider, its text, all of it selected.
-    pub editing: Option<(usize, usize, String, bool)>,
+    pub editing: Option<(usize, usize, Written)>,
     /// The eyedropper picks for this column (the panel is hidden meanwhile).
     pub sampling: Option<usize>,
     pub scale: f64,
@@ -745,12 +750,12 @@ pub enum RenameTarget {
 pub struct TextField {
     pub rect: [f64; 4],
     pub title: String,
-    pub text: String,
-    pub caret: usize,
-    /// Everything selected: the first character typed replaces it.
-    pub all: bool,
+    pub line: Written,
     pub target: RenameTarget,
 }
+
+/// How wide a text is in a text field, in pixels at scale 1.
+pub type Wide = std::sync::Arc<dyn Fn(&str) -> f64 + Send + Sync>;
 
 /// Which of the small menus it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1129,6 +1134,10 @@ pub struct Editor {
     active: Option<Id>,
     held: HashSet<u16>,
     vkc0_alone: bool,
+    /// How wide texts are, as the host writes them in text fields. Without it, clicks don't set the caret.
+    pub wide: Option<Wide>,
+    /// The button went down in a text field: when, the how manieth time there, where, and whether a drag selects now.
+    text_press: Option<(i64, u32, V, bool)>,
     gesture: Gesture,
     combo: Combo,
     snap: Option<Vec<Object>>,
@@ -1323,6 +1332,8 @@ impl Editor {
             active: None,
             held: HashSet::new(),
             vkc0_alone: false,
+            wide: None,
+            text_press: None,
             gesture: Gesture::None,
             combo: Combo::default(),
             snap: None,
@@ -2917,6 +2928,14 @@ impl Editor {
         }
         let old = self.cursor;
         self.cursor = p;
+        if self.text_press.is_some_and(|t| t.3)
+            && let Some(at) = self.text_at_pointer()
+        {
+            if let Some(w) = self.written() {
+                w.go(at, true);
+            }
+            self.dirty = true;
+        }
         if self.mag.on {
             // The magnifier follows the pointer.
             self.dirty = true;
@@ -3497,24 +3516,13 @@ impl Editor {
         }
         match &mut self.ui {
             Ui::Text(t) => {
-                if t.all {
-                    t.text.clear();
-                    t.caret = 0;
-                    t.all = false;
-                }
-                let at = t.text.char_indices().nth(t.caret).map(|(i, _)| i).unwrap_or(t.text.len());
-                t.text.insert(at, c);
-                t.caret += 1;
+                t.line.put(c.encode_utf8(&mut [0; 4]));
                 self.dirty = true;
             }
             Ui::Color(p) => {
-                if let Some((_, _, text, all)) = &mut p.editing {
+                if let Some((_, _, line)) = &mut p.editing {
                     if c.is_ascii_digit() || c == '.' {
-                        if *all {
-                            text.clear();
-                            *all = false;
-                        }
-                        text.push(c);
+                        line.put(c.encode_utf8(&mut [0; 4]));
                         self.dirty = true;
                     }
                 }
@@ -3523,81 +3531,97 @@ impl Editor {
         }
     }
 
-    fn text_key(&mut self, k: u16) {
-        if let Ui::Color(p) = &mut self.ui {
-            if let Some((col, i, text, all)) = &mut p.editing {
-                match k {
-                    vk::BACK => {
-                        if *all {
-                            text.clear();
-                            *all = false;
-                        } else {
-                            text.pop();
-                        }
-                        self.dirty = true;
-                    }
-                    vk::ENTER | vk::TAB => {
-                        let (col, i, val) = (*col, *i, text.parse::<f64>().ok());
-                        p.editing = None;
-                        if let Some(x) = val {
-                            self.set_color_part(col, i, x, true);
-                        }
-                        self.dirty = true;
-                    }
-                    _ => {}
-                }
-            }
-            return;
+    /// What is written in now: a text field, or the number of a color.
+    fn written(&mut self) -> Option<&mut Written> {
+        match &mut self.ui {
+            Ui::Text(t) => Some(&mut t.line),
+            Ui::Color(p) => p.editing.as_mut().map(|e| &mut e.2),
+            _ => None,
         }
-        let shift = self.shift();
-        let Ui::Text(t) = &mut self.ui else { return };
-        let len = t.text.chars().count();
-        match k {
-            vk::ENTER if shift && matches!(t.target, RenameTarget::Comment(_)) => {
-                // A comment's new line.
-                if t.all {
-                    t.text.clear();
-                    t.caret = 0;
+    }
+
+    fn text_key(&mut self, k: u16) {
+        let (ctrl, shift) = (self.ctrl() && !self.alt(), self.shift());
+        match (&mut self.ui, k) {
+            (Ui::Color(p), vk::ENTER | vk::TAB) => {
+                if let Some((col, i, line)) = p.editing.take() {
+                    if let Ok(x) = line.text.parse::<f64>() {
+                        self.set_color_part(col, i, x, true);
+                    }
+                    self.dirty = true;
                 }
-                let at = t.text.char_indices().nth(t.caret).map(|(i, _)| i).unwrap_or(t.text.len());
-                t.text.insert(at, '\n');
-                t.caret += 1;
-                t.all = false;
+                return;
+            }
+            // A comment's new line.
+            (Ui::Text(t), vk::ENTER) if shift && matches!(t.target, RenameTarget::Comment(_)) => {
+                t.line.put("\n");
                 self.fit_text_field();
                 self.dirty = true;
                 return;
             }
-            vk::ENTER => {
+            (Ui::Text(_), vk::ENTER) => {
                 self.finish_text(true);
                 return;
             }
-            vk::BACK => {
-                if t.all {
-                    t.text.clear();
-                    t.caret = 0;
-                } else if t.caret > 0 {
-                    let at = t.text.char_indices().nth(t.caret - 1).map(|(i, _)| i).unwrap();
-                    t.text.remove(at);
-                    t.caret -= 1;
-                }
-            }
-            vk::DELETE => {
-                if t.all {
-                    t.text.clear();
-                    t.caret = 0;
-                } else if t.caret < len {
-                    let at = t.text.char_indices().nth(t.caret).map(|(i, _)| i).unwrap();
-                    t.text.remove(at);
-                }
-            }
-            vk::LEFT => t.caret = if t.all { 0 } else { t.caret.saturating_sub(1) },
-            vk::RIGHT => t.caret = if t.all { len } else { (t.caret + 1).min(len) },
-            vk::HOME => t.caret = 0,
-            vk::END => t.caret = len,
-            _ => return,
+            _ => {}
         }
-        t.all = false;
+        match self.written().map_or(Did::Nothing, |w| w.key(k, ctrl, shift)) {
+            Did::Nothing => return,
+            Did::Copied(s) => self.effects.push(Effect::CopyText(s)),
+            Did::Paste => self.effects.push(Effect::PasteText),
+            _ => {}
+        }
         self.fit_text_field();
+        self.dirty = true;
+    }
+
+    /// Writes this in the text field that is open, in place of what is selected there.
+    pub fn put_text(&mut self, s: &str) {
+        let (lines, number) = (matches!(&self.ui, Ui::Text(t) if matches!(t.target, RenameTarget::Comment(_))), matches!(self.ui, Ui::Color(_)));
+        let s = s.replace("\r\n", "\n");
+        let s: String = s.trim_end_matches('\n').chars().map(|c| if c == '\n' && !lines || c == '\t' { ' ' } else { c }).filter(|c| (!c.is_control() || *c == '\n') && (!number || c.is_ascii_digit() || *c == '.')).collect();
+        if let Some(w) = self.written() {
+            w.put(&s);
+            self.fit_text_field();
+            self.dirty = true;
+        }
+    }
+
+    /// What is selected in the text field that is open.
+    pub fn picked_text(&mut self, cut: bool) -> Option<String> {
+        let w = self.written()?;
+        match w.key(if cut { vk::X } else { vk::C }, true, false) {
+            Did::Copied(s) => {
+                self.dirty = true;
+                Some(s)
+            }
+            _ => None,
+        }
+    }
+
+    /// The character of the open text field that is at the pointer.
+    fn text_at_pointer(&self) -> Option<usize> {
+        let (Ui::Text(t), Some(wide)) = (&self.ui, &self.wide) else { return None };
+        let at = (self.cursor - v(t.rect[0], t.rect[1])) * (1.0 / self.scale);
+        Some(t.line.at(((at.y - 35.0) / 20.0).max(0.0) as usize, at.x - 18.0, &|s| wide(s)))
+    }
+
+    /// The button goes down in the text field: the caret goes there, twice selects a word, three times everything.
+    fn text_down(&mut self) {
+        let Some(at) = self.text_at_pointer() else { return };
+        let near = |p: V| p.dist(self.cursor) < 4.0 * self.scale;
+        let n = self.text_press.filter(|(t, _, p, _)| self.now - t < 500 && near(*p)).map_or(1, |p| p.1 + 1);
+        self.text_press = Some((self.now, n, self.cursor, n == 1));
+        let shift = self.shift();
+        if let Some(w) = self.written() {
+            match n {
+                1 => w.go(at, shift),
+                2 => w.word_at(at),
+                _ => {
+                    w.key(vk::A, true, false);
+                }
+            }
+        }
         self.dirty = true;
     }
 
@@ -3642,9 +3666,7 @@ impl Editor {
             Ui::Text(_) => {
                 if m == Main::Btn(Btn::L) {
                     let inside = matches!(&self.ui, Ui::Text(t) if in_rect(t.rect, self.cursor));
-                    if !inside {
-                        self.finish_text(true);
-                    }
+                    if inside { self.text_down() } else { self.finish_text(true) }
                 }
                 return;
             }
@@ -3856,6 +3878,9 @@ impl Editor {
     }
 
     fn main_up(&mut self, m: Main) {
+        if let (Main::Btn(Btn::L), Some(t)) = (m, &mut self.text_press) {
+            t.3 = false;
+        }
         if self.gesture.main() == Some(m) {
             if self.creating() {
                 // Creating stays on when its key or button goes up: an Lmouse click ends it.
@@ -7668,7 +7693,7 @@ impl Editor {
                         }
                         if enabled && in_rect(col.fields[i], c) {
                             if let Ui::Color(p) = &mut self.ui {
-                                p.editing = Some((ci, i, format!("{:.0}", p.cols[ci].hsva[i]), true));
+                                p.editing = Some((ci, i, Written::new(&format!("{:.0}", p.cols[ci].hsva[i]))));
                             }
                             self.dirty = true;
                             return;
@@ -8054,8 +8079,7 @@ impl Editor {
         let (w, h) = (380.0 * s, 70.0 * s);
         let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
-        let caret = text.chars().count();
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, text, caret, all: true, target });
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, line: Written::new(&text), target });
         self.dirty = true;
     }
 
@@ -8071,7 +8095,7 @@ impl Editor {
         let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
         let title = format!("A comment for {} (Enter: add it; Shift+Enter: a new line)", o.name);
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, text: String::new(), caret: 0, all: false, target: RenameTarget::Comment(o.id) });
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title, line: Written::default(), target: RenameTarget::Comment(o.id) });
         self.dirty = true;
     }
 
@@ -8080,7 +8104,7 @@ impl Editor {
         let s = self.scale;
         let sb = self.screen[3];
         if let Ui::Text(t) = &mut self.ui {
-            let lines = t.text.matches('\n').count() as f64 + 1.0;
+            let lines = t.line.text.matches('\n').count() as f64 + 1.0;
             t.rect[3] = (70.0 + 20.0 * (lines - 1.0)) * s;
             if t.rect[1] + t.rect[3] > sb {
                 t.rect[1] = (sb - t.rect[3]).max(0.0);
@@ -8095,8 +8119,7 @@ impl Editor {
         let x = (self.cursor.x + 8.0 * s).min(self.screen[2] - w).max(self.screen[0]);
         let y = (self.cursor.y + 8.0 * s).min(self.screen[3] - h).max(self.screen[1]);
         let text = self.idek_name.clone();
-        let caret = text.chars().count();
-        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the space".into(), text, caret, all: true, target: RenameTarget::Idek });
+        self.ui = Ui::Text(TextField { rect: [x, y, w, h], title: "Rename the space".into(), line: Written::new(&text), target: RenameTarget::Idek });
         self.dirty = true;
     }
 
@@ -8118,7 +8141,7 @@ impl Editor {
         if !keep {
             return;
         }
-        let text = t.text.trim().to_string();
+        let text = t.line.text.trim().to_string();
         match t.target {
             RenameTarget::File => {
                 if !text.is_empty() && text != self.doc.name {

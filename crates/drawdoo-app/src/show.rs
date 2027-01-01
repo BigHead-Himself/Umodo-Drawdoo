@@ -115,6 +115,10 @@ impl Board {
         if self.ed.mag.on && self.over {
             self.magnifier(ui, &p, &t);
         }
+        if matches!(self.ed.ui, Open::Text(_)) {
+            let (ctx, font) = (ui.ctx().clone(), t.font());
+            self.ed.wide = Some(std::sync::Arc::new(move |s| ctx.fonts_mut(|f| f.layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x) as f64));
+        }
         self.popups(ui, &p, &t, &to);
         if self.ed.cheat {
             self.cheats(ui, &p, &t);
@@ -292,18 +296,18 @@ impl Board {
                 let r = xywh(f.rect);
                 self.frame(p, t, r);
                 p.text(r.min + vec2(12.0, 17.0), Align2::LEFT_CENTER, &f.title, t.small(), t.c.muted);
-                let n = f.text.split('\n').count() as f32;
+                let n = f.line.text.split('\n').count() as f32;
                 let b = Rect::from_min_size(r.min + vec2(10.0, 30.0), vec2(r.width() - 20.0, 30.0 + 20.0 * (n - 1.0)));
                 p.rect(b, 4.0, t.c.inset, Stroke::new(1.0, t.c.accent), StrokeKind::Inside);
                 let wide = |s: &str| p.layout_no_wrap(s.into(), t.font(), t.c.text).size().x;
-                if f.all && !f.text.is_empty() {
-                    p.rect_filled(Rect::from_min_size(b.min + vec2(7.0, 5.0), vec2(wide(&f.text) + 2.0, b.height() - 10.0)), 2.0, t.c.accent.gamma_multiply(0.3));
+                for (row, before, picked) in f.line.marked() {
+                    p.rect_filled(Rect::from_min_size(b.min + vec2(7.0 + wide(&before), 5.0 + 20.0 * row as f32), vec2(wide(&picked) + 2.0, 20.0)), 2.0, t.c.accent.gamma_multiply(0.3));
                 }
-                for (k, l) in f.text.split('\n').enumerate() {
+                for (k, l) in f.line.text.split('\n').enumerate() {
                     p.text(b.min + vec2(8.0, 15.0 + 20.0 * k as f32), Align2::LEFT_CENTER, l, t.font(), t.c.text);
                 }
-                let before: String = f.text.chars().take(f.caret).collect();
-                let (row, last) = (before.matches('\n').count() as f32, before.rsplit('\n').next().unwrap_or("").to_string());
+                let (row, last) = f.line.place();
+                let row = row as f32;
                 if ui.input(|i| i.time) % 1.0 < 0.6 {
                     let x = b.min.x + 8.5 + wide(&last);
                     p.vline(x, b.min.y + 6.0 + 20.0 * row..=b.min.y + 24.0 + 20.0 * row, Stroke::new(1.0, t.c.accent));

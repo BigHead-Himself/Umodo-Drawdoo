@@ -111,7 +111,7 @@ fn text(c: &Canvas, s: &str, x: f32, y: f32, size: f32, col: Color4f, bold: bool
     f.measure_str(s, None).0
 }
 
-fn text_w(s: &str, size: f32, bold: bool) -> f32 {
+pub fn text_w(s: &str, size: f32, bold: bool) -> f32 {
     font(size, bold).measure_str(s, None).0
 }
 
@@ -1129,24 +1129,25 @@ pub fn color_panel(c: &Canvas, p: &ColorPanel, cursor: V) {
             c.draw_circle((kx, t.center_y()), 5.5 * s, &paint(if enabled { TEXT } else { DIM }));
             let fr = r4(col.fields[i]);
             c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &paint(KEYBOX));
-            let editing = p.editing.as_ref().filter(|(kc, k, _, _)| *kc == ci && *k == i);
+            let editing = p.editing.as_ref().filter(|(kc, k, _)| *kc == ci && *k == i).map(|e| &e.2);
             let val = match editing {
-                Some((_, _, t, _)) => t.clone(),
+                Some(l) => l.text.clone(),
                 None if col.picture && i < 3 => format!("{:.2}", col.hsva[i]),
                 None => format!("{:.0}", col.hsva[i]),
             };
-            if let Some((_, _, _, all)) = editing {
+            if let Some(l) = editing {
                 let mut b = paint(ACCENT);
                 b.set_style(PaintStyle::Stroke);
                 b.set_stroke_width(s);
                 c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &b);
-                if *all {
-                    let w = text_w(&val, 13.0 * s, false);
-                    c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s, fr.top + 4.0 * s, w + 2.0 * s, fr.height() - 8.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
+                for (_, before, picked) in l.marked() {
+                    let (x, w) = (text_w(&before, 13.0 * s, false), text_w(&picked, 13.0 * s, false));
+                    c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s + x, fr.top + 4.0 * s, w + 2.0 * s, fr.height() - 8.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
                 }
             }
-            let w = text(c, &val, fr.left + 7.0 * s, fr.bottom - 7.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, false);
-            if editing.is_some() {
+            text(c, &val, fr.left + 7.0 * s, fr.bottom - 7.0 * s, 13.0 * s, if enabled { TEXT } else { DIM }, false);
+            if let Some(l) = editing {
+                let w = text_w(&l.place().1, 13.0 * s, false);
                 c.draw_line((fr.left + 8.0 * s + w, fr.top + 5.0 * s), (fr.left + 8.0 * s + w, fr.bottom - 5.0 * s), &paint(ACCENT));
             }
         }
@@ -1522,7 +1523,7 @@ pub fn text_field(c: &Canvas, t: &TextField, s: f64) {
     let r = r4(t.rect);
     panel(c, r, s);
     text(c, &t.title, r.left + 12.0 * s, r.top + 22.0 * s, 12.5 * s, DIM, false);
-    let lines: Vec<&str> = t.text.split('\n').collect();
+    let lines: Vec<&str> = t.line.text.split('\n').collect();
     let fr = Rect::from_xywh(r.left + 10.0 * s, r.top + 30.0 * s, r.width() - 20.0 * s, 30.0 * s + 20.0 * s * (lines.len() as f32 - 1.0));
     c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &paint(KEYBOX));
     let mut b = paint(ACCENT);
@@ -1530,19 +1531,17 @@ pub fn text_field(c: &Canvas, t: &TextField, s: f64) {
     b.set_stroke_width(s);
     c.draw_round_rect(fr, 4.0 * s, 4.0 * s, &b);
     let size = 14.0 * s;
-    if t.all && !t.text.is_empty() {
-        let w = text_w(&t.text, size, false);
-        c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s, fr.top + 5.0 * s, w + 2.0 * s, fr.height() - 10.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
+    for (row, before, picked) in t.line.marked() {
+        let (x, w) = (text_w(&before, size, false), text_w(&picked, size, false));
+        c.draw_rect(Rect::from_xywh(fr.left + 7.0 * s + x, fr.top + (5.0 + 20.0 * row as f32) * s, w + 2.0 * s, 20.0 * s), &paint(rgba(0.98, 0.92, 0.55, 0.30)));
     }
     // Lines 20 px apart (a comment's: Shift+Enter), the caret on its own line.
     for (k, l) in lines.iter().enumerate() {
         text(c, l, fr.left + 8.0 * s, fr.top + 21.0 * s + 20.0 * s * k as f32, size, TEXT, false);
     }
-    let before: String = t.text.chars().take(t.caret).collect();
-    let row = before.matches('\n').count() as f32;
-    let col = before.rsplit('\n').next().unwrap_or("");
-    let cx = fr.left + 8.5 * s + text_w(col, size, false);
-    let ty = fr.top + 20.0 * s * row;
+    let (row, before) = t.line.place();
+    let cx = fr.left + 8.5 * s + text_w(&before, size, false);
+    let ty = fr.top + 20.0 * s * row as f32;
     c.draw_line((cx, ty + 6.0 * s), (cx, ty + 24.0 * s), &paint(ACCENT));
 }
 

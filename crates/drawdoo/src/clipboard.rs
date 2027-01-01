@@ -186,6 +186,18 @@ fn utf16(b: &[u8]) -> String {
     String::from_utf16_lossy(&w)
 }
 
+/// The text on the clipboard.
+pub fn text(owner: F::HWND) -> Option<String> {
+    unsafe {
+        if !open(owner) {
+            return None;
+        }
+        let out = bytes(CF_UNICODETEXT).map(|b| utf16(&b));
+        D::CloseClipboard();
+        out
+    }
+}
+
 /// What the clipboard holds that can be a picture (None: nothing).
 pub fn read(owner: F::HWND) -> Option<Clip> {
     unsafe {

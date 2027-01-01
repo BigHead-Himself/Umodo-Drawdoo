@@ -1464,7 +1464,7 @@ fn space_n_renames_the_file_and_tab_n_shows_names() {
     tap(&mut e, vk::ESC);
     tap(&mut e, vk::INSERT);
     tap(&mut e, 0x49);
-    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::Idek && t.text == "idek-00007"));
+    assert!(matches!(&e.ui, Ui::Text(t) if t.target == drawdoo_edit::editor::RenameTarget::Idek && t.line.text == "idek-00007"));
     // Typed and Enter: the host is asked to rename the idek's folder.
     e.input(Input::Char('w'));
     tap(&mut e, vk::ENTER);
@@ -2850,4 +2850,57 @@ fn copy_image_is_on_every_pictures_menu_and_pasting_it_makes_another_one_like_it
     (pic.mode, pic.frame) = (drawdoo_edit::model::PicMode::Mirror, Some([[100.0, 100.0], [200.0, 0.0], [0.0, 100.0]]));
     e.paste_objects(&[o], false);
     assert_eq!(e.doc.objects.last().unwrap().picture.as_ref().unwrap().frame.unwrap()[0], [900.0, 450.0]);
+}
+
+#[test]
+fn a_text_field_knows_the_usual_keys() {
+    let mut e = ed();
+    drag_btn(&mut e, Btn::L, (100.0, 100.0), (300.0, 150.0));
+    e.wide = Some(std::sync::Arc::new(|s| s.chars().count() as f64 * 10.0));
+    tap(&mut e, vk::N);
+    for c in "the red lamp".chars() {
+        e.input(Input::Char(c));
+    }
+    let line = |e: &Editor| match &e.ui {
+        drawdoo_edit::editor::Ui::Text(t) => (t.line.text.clone(), t.line.picked()),
+        u => panic!("{u:?}"),
+    };
+    // Ctrl and an arrow jump over a word, with Shift they select it.
+    key(&mut e, vk::LCTRL, true);
+    tap(&mut e, vk::LEFT);
+    key(&mut e, vk::LSHIFT, true);
+    tap(&mut e, vk::LEFT);
+    key(&mut e, vk::LSHIFT, false);
+    assert_eq!(line(&e), ("the red lamp".into(), "red ".into()));
+    e.effects.clear();
+    tap(&mut e, vk::X);
+    assert_eq!(e.effects, [Effect::CopyText("red ".into())]);
+    e.effects.clear();
+    tap(&mut e, vk::V);
+    assert_eq!(e.effects, [Effect::PasteText]);
+    e.put_text("old\r\n");
+    assert_eq!(line(&e).0, "the oldlamp");
+    // Undone here, not in the drawing.
+    tap(&mut e, vk::Z);
+    tap(&mut e, vk::Z);
+    assert_eq!(line(&e).0, "the red lamp");
+    key(&mut e, vk::LCTRL, false);
+    // The mouse: a click, a drag, twice for a word.
+    let drawdoo_edit::editor::Ui::Text(t) = &e.ui else { panic!() };
+    let at = |n: f64| (t.rect[0] + 18.0 + n * 10.0, t.rect[1] + 45.0);
+    let (a, b, c) = (at(4.1), at(7.1), at(9.0));
+    e.input(Input::Move { x: a.0, y: a.1 });
+    e.input(Input::Button { b: Btn::L, down: true });
+    e.input(Input::Move { x: b.0, y: b.1 });
+    e.input(Input::Button { b: Btn::L, down: false });
+    assert_eq!(line(&e).1, "red");
+    e.input(Input::Move { x: c.0, y: c.1 });
+    for _ in 0..2 {
+        e.input(Input::Button { b: Btn::L, down: true });
+        e.input(Input::Button { b: Btn::L, down: false });
+    }
+    assert_eq!(line(&e).1, "lamp");
+    e.input(Input::Char('b'));
+    tap(&mut e, vk::ENTER);
+    assert_eq!(e.doc.objects[0].name, "the red b");
 }
