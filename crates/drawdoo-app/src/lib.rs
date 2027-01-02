@@ -28,7 +28,7 @@ use umodo_sdk::parts::pop::Ended;
 use umodo_sdk::parts::{self, Field, Pop};
 use umodo_sdk::run::{App, View};
 use umodo_sdk::ui::Ui;
-use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Panel, Run, Say, Section, SetBy, Setting, Taken};
+use umodo_sdk::{Area, AreaKind, Command, Context, Cx, Division, Edge, How, Manifest, Meanwhile, Panel, Run, Say, Section, SetBy, Setting, Taken};
 
 pub struct Drawdoo {
     ex: Explores,
@@ -42,7 +42,9 @@ pub struct Drawdoo {
     /// The board that was used last.
     last: Option<Area>,
     pub folder: PathBuf,
-    /// Free mode is to be ready: until then it is started if it isn't there.
+    /// Free mode is to be there all the time.
+    stays: bool,
+    /// It is to be ready: until then it is started if it isn't there.
     ready: Option<Instant>,
     tried: Option<Instant>,
     /// The space of this drawdoo is being renamed: in which area, and what is typed.
@@ -126,6 +128,7 @@ fn drawdoo() -> Drawdoo {
         boards: BTreeMap::new(),
         last: None,
         folder: PathBuf::new(),
+        stays: false,
         ready: None,
         tried: None,
         naming: None,
@@ -133,6 +136,17 @@ fn drawdoo() -> Drawdoo {
         fields: 0,
         free: Free::default(),
         began: None,
+    }
+}
+
+impl Drawdoo {
+    /// Starts free mode if it is to be there all the time.
+    fn get_ready(&mut self, cx: &Cx) {
+        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
+        self.stays = free::there() && on(json!({"name": "free-ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"}));
+        if self.stays {
+            self.ready = Some(Instant::now() + Duration::from_secs(10));
+        }
     }
 }
 
@@ -465,7 +479,6 @@ impl App for Drawdoo {
             commands,
             contexts,
             settings: vec![Setting::new("Free mode", "free-ready", "Ready at once", "It starts with Umodo, so that its hotkeys don't have to wait for it. Pictures that were left on the screen are there again", SetBy::Switch, true)],
-            awake: true,
             many_keys: true,
             takes,
             tips: vec![
@@ -481,10 +494,7 @@ impl App for Drawdoo {
     fn start(&mut self, cx: &mut Cx) {
         let of = |n: &str| cx.call("folder", json!({"of": n})).ok().and_then(|v| v.as_str().map(PathBuf::from));
         self.folder = of("drawdoos").unwrap_or_else(|| cx.own().join("drawdoos"));
-        let on = |with: Value| cx.call("setting", with).is_ok_and(|v| v == true);
-        if free::there() && on(json!({"name": "free-ready"})) && on(json!({"app": "umodo", "name": "hotkeys-on"})) {
-            self.ready = Some(Instant::now() + Duration::from_secs(10));
-        }
+        self.get_ready(cx);
         self.free.listen(cx);
     }
 
@@ -552,8 +562,16 @@ impl App for Drawdoo {
         Some(0.3)
     }
 
+    /// Free mode needs the app while it is to be ready, and while something of it is on the screen.
+    fn meanwhile(&mut self, _: &mut Cx) -> Option<Meanwhile> {
+        let state = self.free.state().filter(|_| self.free.tells()).unwrap_or(0);
+        let seen = free::VISIBLE | free::OBJECTS;
+        Some(Meanwhile { busy: self.stays || state & free::ACTIVE != 0 || state & seen == seen, ..Meanwhile::default() })
+    }
+
     fn event(&mut self, cx: &mut Cx, name: &str, with: &Value) {
         match name {
+            "settings" => self.get_ready(cx),
             "free" => {
                 // Broken off, it comes again, unless it never gets far.
                 if !self.free.hear(cx) && self.began.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {

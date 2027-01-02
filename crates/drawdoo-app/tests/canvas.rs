@@ -247,6 +247,26 @@ fn from_the_screen_to_a_canvas_and_back() {
     run(&mut q, "drawdoo", "leave", json!({}));
     until(&mut q, "its boxes can be used again", |q| !draws(q));
     assert_eq!(read(&own)[0].1, line);
+
+    // ----- the app stays while free mode is on, also without a window, and as long as something of it is on the screen
+    of(&to, |f| {
+        f.on = true;
+        f.say();
+    });
+    until(&mut q, "free mode is on once more", |_| w.held("drawdoo:").contains(&"drawdoo:on".to_string()));
+    w.away(&mut q);
+    let stays = |q: &mut Quiet| {
+        for _ in 0..4 {
+            w.second(q);
+        }
+        q.shell.apps.running.contains_key("drawdoo")
+    };
+    assert!(stays(&mut q));
+    of(&to, |f| f.lender.say(|n| (n.on, n.state) = (None, Some(VISIBLE | OBJECTS))));
+    until(&mut q, "it is off", |_| !w.held("drawdoo:").contains(&"drawdoo:on".to_string()));
+    assert!(stays(&mut q));
+    of(&to, |f| f.lender.say(|n| n.state = Some(VISIBLE)));
+    w.ends(&mut q, "drawdoo");
 }
 
 #[test]
